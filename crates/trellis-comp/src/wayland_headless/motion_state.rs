@@ -57,7 +57,10 @@ impl HeadlessWaylandState {
             return;
         }
         let wm = self.presented_wm_state();
-        let tags = wm.outputs.first().map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         let roots = self.window_roots();
         let has_content = |id: u64| {
             roots.iter().any(|(window, root)| {

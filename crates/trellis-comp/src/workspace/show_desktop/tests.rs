@@ -136,7 +136,12 @@ fn the_key_steps_through_and_back_and_nothing_has_moved() -> Result<(), ProtoErr
             assert_eq!(core.show_desktop(OUT), step, "{name}");
             let wm = core.export_wm_state();
             assert_eq!(wm.outputs.first().map(|o| o.show_desktop), Some(step));
-            assert_eq!(wm.outputs.first().map(|o| o.window_tags()), Some(0));
+            assert_eq!(
+                wm.outputs
+                    .first()
+                    .map(trellis_proto::OutputState::window_tags),
+                Some(0)
+            );
             assert_eq!(wm.fullscreen_window_on(OUT), None, "{name}");
             assert_eq!(shown(&core), Vec::<u64>::new(), "{name}");
             // The keyboard is nowhere, and keys that act on the focused window find none.
@@ -150,7 +155,11 @@ fn the_key_steps_through_and_back_and_nothing_has_moved() -> Result<(), ProtoErr
             }
             core.send_focused_to_tags(tag(5));
             // Everything else is exactly as it was, behind the desktop.
-            assert_eq!(behind_the_desktop(&core, focus), before, "{name} at {step:?}");
+            assert_eq!(
+                behind_the_desktop(&core, focus),
+                before,
+                "{name} at {step:?}"
+            );
         }
 
         assert_eq!(key(&mut core), ActionOutcome::RelayoutRequired, "{name}");
@@ -170,8 +179,8 @@ fn the_key_steps_through_and_back_and_nothing_has_moved() -> Result<(), ProtoErr
 }
 
 #[test]
-fn a_new_press_shows_the_widgets_or_goes_straight_back_from_either_step()
--> Result<(), ProtoError> {
+fn a_new_press_shows_the_widgets_or_goes_straight_back_from_either_step() -> Result<(), ProtoError>
+{
     let mut core = core()?;
     let (_, b) = (tiled(&mut core), tiled(&mut core));
     let before = arrangement(&core);
@@ -218,7 +227,11 @@ fn without_an_output_the_key_does_nothing() -> Result<(), ProtoError> {
 #[test]
 fn an_empty_desktop_steps_too_and_gives_nobody_the_focus() -> Result<(), ProtoError> {
     let mut core = core()?;
-    for step in [ShowDesktop::Widgets, ShowDesktop::Wallpaper, ShowDesktop::Off] {
+    for step in [
+        ShowDesktop::Widgets,
+        ShowDesktop::Wallpaper,
+        ShowDesktop::Off,
+    ] {
         assert_eq!(key(&mut core), ActionOutcome::RelayoutRequired);
         assert_eq!(core.show_desktop(OUT), step);
         assert_eq!(core.focused_window_id(), None);
@@ -259,8 +272,7 @@ fn a_new_window_in_view_ends_it_at_either_step_and_gets_the_focus() -> Result<()
 }
 
 #[test]
-fn a_new_window_that_takes_no_focus_ends_it_and_the_old_focus_is_back() -> Result<(), ProtoError>
-{
+fn a_new_window_that_takes_no_focus_ends_it_and_the_old_focus_is_back() -> Result<(), ProtoError> {
     let mut core = core()?;
     let (a, b) = (tiled(&mut core), tiled(&mut core));
     core.focus_window(Some(a));
@@ -440,8 +452,7 @@ fn showing_a_scratchpad_ends_it() -> Result<(), ProtoError> {
 }
 
 #[test]
-fn the_focus_goes_to_the_tags_choice_when_its_window_closed_meanwhile() -> Result<(), ProtoError>
-{
+fn the_focus_goes_to_the_tags_choice_when_its_window_closed_meanwhile() -> Result<(), ProtoError> {
     let mut core = core()?;
     let (a, b) = (tiled(&mut core), tiled(&mut core));
     assert_eq!(core.focused_window_id(), Some(b));
@@ -459,13 +470,7 @@ fn the_focus_goes_to_the_tags_choice_when_its_window_closed_meanwhile() -> Resul
 fn each_output_has_its_own_and_the_other_keeps_its_windows() -> Result<(), ProtoError> {
     let mut core = core()?;
     let a = tiled(&mut core);
-    core.connect_output(
-        OTHER,
-        Rect {
-            x: 1200,
-            ..SCREEN
-        },
-    );
+    core.connect_output(OTHER, Rect { x: 1200, ..SCREEN });
     assert!(core.view_tags_on(OTHER, tag(1)));
     let b = tiled(&mut core);
     assert_eq!(core.focused_window_id(), Some(b));
@@ -494,8 +499,8 @@ fn each_output_has_its_own_and_the_other_keeps_its_windows() -> Result<(), Proto
 }
 
 #[test]
-fn a_window_out_of_view_may_become_fullscreen_and_covers_when_it_is_back()
--> Result<(), ProtoError> {
+fn a_window_out_of_view_may_become_fullscreen_and_covers_when_it_is_back() -> Result<(), ProtoError>
+{
     let mut core = core()?;
     let (a, b) = (tiled(&mut core), tiled(&mut core));
     let _ = key(&mut core);

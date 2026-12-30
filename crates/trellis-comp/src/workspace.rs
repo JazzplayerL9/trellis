@@ -1113,7 +1113,9 @@ impl CompositorCore {
                 layout: out.layout,
                 focused_title: focused_win.map(|w| w.title.clone()),
                 focused_app_id: focused_win.map(|w| w.app_id.clone()),
-                show_desktop: out.desktop.map_or(ShowDesktop::Off, |view| view.step()),
+                show_desktop: out
+                    .desktop
+                    .map_or(ShowDesktop::Off, show_desktop::DesktopView::step),
             });
         }
 

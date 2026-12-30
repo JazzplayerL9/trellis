@@ -170,7 +170,9 @@ mod tests {
         for step in [ShowDesktop::Widgets, ShowDesktop::Wallpaper] {
             let wm = WmState {
                 outputs: vec![showing(step)],
-                windows: vec![window(&json!({ "output": "HDMI-A-1", "fullscreen": true }))?],
+                windows: vec![window(
+                    &json!({ "output": "HDMI-A-1", "fullscreen": true }),
+                )?],
                 ..WmState::default()
             };
             assert!(!is_covered(&wm, "HDMI-A-1"), "{step:?}");
@@ -179,7 +181,9 @@ mod tests {
         }
         let wm = WmState {
             outputs: vec![showing(ShowDesktop::Off)],
-            windows: vec![window(&json!({ "output": "HDMI-A-1", "fullscreen": true }))?],
+            windows: vec![window(
+                &json!({ "output": "HDMI-A-1", "fullscreen": true }),
+            )?],
             ..WmState::default()
         };
         assert!(is_covered(&wm, "HDMI-A-1"));
@@ -193,7 +197,10 @@ mod tests {
         assert_eq!(desktop_shown(&wm, "default"), ShowDesktop::Off);
         assert_eq!(desktop_shown(&wm, "gone"), ShowDesktop::Off);
         assert!(is_covered(&wm, "default"));
-        assert_eq!(desktop_shown(&WmState::default(), "default"), ShowDesktop::Off);
+        assert_eq!(
+            desktop_shown(&WmState::default(), "default"),
+            ShowDesktop::Off
+        );
         Ok(())
     }
 

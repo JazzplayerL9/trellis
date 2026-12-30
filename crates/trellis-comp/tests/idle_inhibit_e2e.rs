@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trellis_comp::stay_awake::{HeldInhibitor, InhibitGuard, ThreadedSleepBlocker, write_trigger};
 use smithay::backend::input::KeyState;
+use trellis_comp::stay_awake::{HeldInhibitor, InhibitGuard, ThreadedSleepBlocker, write_trigger};
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::TrellisConfig;
 use trellis_proto::stay_awake::{AwakeCommand, AwakeStatus, StayAwakeLevel, status_path};
@@ -367,7 +367,11 @@ fn an_inhibitor_counts_behind_a_shown_desktop() -> TestResult {
         assert_eq!(status.client_app_ids, vec!["firefox".to_owned()], "{step}");
         let before = h.lock_requests()?;
         settle(&mut queue, &mut client, Duration::from_millis(1300))?;
-        assert_eq!(h.lock_requests()?, before, "{step}: locked during the video");
+        assert_eq!(
+            h.lock_requests()?,
+            before,
+            "{step}: locked during the video"
+        );
     }
     let widgets_too = h.with(|s| s.state().shown_desktop().hides_widgets())?;
     assert!(widgets_too, "the second tap did not walk on");

@@ -43,11 +43,11 @@ use trellis_proto::ShowDesktop;
 use trellis_proto::conjure::WIDGET_NAMESPACE;
 
 use super::layer_shell::has_namespace;
+use super::{DEFAULT_HEADLESS_OUTPUT, HeadlessWaylandState};
 use crate::actions::{
     ActionOutcome, KeyModifiers, KeySymbol, evdev_to_key_symbol, evdev_to_modifier,
 };
 use crate::hold_gesture::Tap;
-use super::{DEFAULT_HEADLESS_OUTPUT, HeadlessWaylandState};
 
 impl HeadlessWaylandState {
     /// How far the output is showing its desktop instead of its windows.

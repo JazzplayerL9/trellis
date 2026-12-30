@@ -153,8 +153,8 @@ mod power_press;
 mod scene;
 mod screen_power;
 mod selections;
-mod show_desktop;
 mod shm_store;
+mod show_desktop;
 mod stacking;
 mod terminal_apps;
 mod wake_fds;
@@ -1019,7 +1019,10 @@ impl HeadlessWaylandState {
             return Vec::new();
         }
         let wm = self.core.export_wm_state();
-        let active_tags = wm.outputs.first().map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let active_tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         let cover = self.fullscreen_cover();
         let mut out = Vec::new();
         for level in [0, 1] {
@@ -1274,7 +1277,10 @@ impl HeadlessWaylandState {
             return Some(PointerHit::other(popup, origin));
         }
         let wm = self.core.export_wm_state();
-        let active_tags = wm.outputs.first().map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let active_tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         let cover = self.fullscreen_cover();
 
         // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.

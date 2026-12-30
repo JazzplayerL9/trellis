@@ -164,7 +164,7 @@ impl OutputState {
     /// shows its desktop. The bar keeps showing `selected_tags`, which do not change.
     #[must_use]
     pub const fn window_tags(&self) -> u16 {
-        if false {
+        if self.show_desktop.hides_windows() {
             0
         } else {
             self.selected_tags
@@ -523,7 +523,10 @@ mod tests {
         assert_eq!(old.show_desktop, ShowDesktop::Off);
         out.show_desktop = ShowDesktop::Wallpaper;
         let sent = serde_json::to_value(&out)?;
-        assert_eq!(sent.get("show_desktop"), Some(&serde_json::json!("wallpaper")));
+        assert_eq!(
+            sent.get("show_desktop"),
+            Some(&serde_json::json!("wallpaper"))
+        );
         assert_eq!(serde_json::from_value::<OutputState>(sent)?, out);
         Ok(())
     }

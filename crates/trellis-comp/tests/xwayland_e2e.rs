@@ -37,7 +37,9 @@ use smithay::reexports::x11rb::rust_connection::RustConnection;
 use smithay::reexports::x11rb::wrapper::ConnectionExt as _;
 use smithay::reexports::x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT};
 use trellis_comp::headless_render::Framebuffer;
-use trellis_comp::{CaptureTarget, HeadlessWaylandServer, KeyModifiers, KeySymbol, XWaylandRuntime};
+use trellis_comp::{
+    CaptureTarget, HeadlessWaylandServer, KeyModifiers, KeySymbol, XWaylandRuntime,
+};
 use trellis_proto::TrellisConfig;
 use trellis_proto::config::{RgbaColor, WindowRuleConfig};
 
@@ -1118,7 +1120,16 @@ fn an_x11_menu_goes_out_of_view_with_the_windows_when_the_desktop_is_shown() -> 
 
     let orange_at = |s: &HeadlessWaylandServer| {
         let (w, h) = s.state().output_size();
-        let mut fb = Framebuffer::new(w, h, RgbaColor { r: 0, g: 0, b: 0, a: 255 });
+        let mut fb = Framebuffer::new(
+            w,
+            h,
+            RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        );
         s.state().composite_shm_windows_only(&mut fb);
         fb.get_pixel(400, 450)
             .is_some_and(|c| (c.r, c.g, c.b) == (0xff, 0x88, 0x00))

@@ -178,6 +178,25 @@ Newest first. One short entry per piece of work: what changed, what is not done,
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
 
+### 2026-12-30 — Show desktop (branch `show-desktop`)
+
+`Super+Ctrl+D` takes the windows of the output out of view, the next press brings them back; with
+`Super+Ctrl` held, further taps of `D` walk on (widgets only, wallpaper only, windows). A view of
+the output, no state of any window (`workspace::show_desktop`); the hold is `hold_gesture`, made for
+other held shortcuts too. Protocol 0.1.9: `wm.outputs[].show_desktop`.
+
+- Checked: 11 end-to-end tests in `show_desktop_e2e`, one each in `frame_pacing_e2e`,
+  `idle_inhibit_e2e`, `capture_e2e`, `popup_e2e`, `xwayland_e2e` and the shell's `widgets_e2e`, and
+  unit tests in the core, `hold_gesture`, `actions`, `trellis-proto` and the shell; each new
+  end-to-end test seen failing once with the code broken (27 breaks, by hand). Clippy clean for
+  `trellis-proto`, `-comp`, `-shell`, `-ai`.
+- mutants NOT RUN: the package was waiting for this branch; `hold_gesture.rs` and
+  `workspace/show_desktop.rs` are the files to run it on. `verify.sh` not run on this branch.
+- Not done: more than one output in the server (the core keeps a step per output, the server has
+  one output); widget scripts keep running at the wallpaper step; nothing tried on hardware.
+- Seen on the way, not looked into: in the new `popup_e2e` test the pointer over the open menu
+  is given to the parent window, not to the menu.
+
 ### 2026-12-24, evening — Session 21 (branch `dev`)
 
 | Work | Checked | Commits |

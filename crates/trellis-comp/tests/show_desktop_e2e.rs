@@ -170,7 +170,7 @@ fn panel(scene: &mut Scene, namespace: &str, layer: Layer, right: bool, argb: u3
     let role = shell.get_layer_surface(&surface, None, layer, namespace.to_owned(), &qh, ());
     let bar = namespace == "trellis-bar";
     let width = i32::try_from(OUT_W)?;
-    let (size, at) = if bar {
+    let (extent, at) = if bar {
         role.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
         role.set_size(0, u32::try_from(bar_height)?);
         role.set_exclusive_zone(bar_height);
@@ -187,15 +187,15 @@ fn panel(scene: &mut Scene, namespace: &str, layer: Layer, right: bool, argb: u3
     role.set_keyboard_interactivity(KeyboardInteractivity::None);
     surface.commit();
     scene.roundtrip()?;
-    scene.fill(&surface, size, argb)?;
+    scene.fill(&surface, extent, argb)?;
     Ok(Panel {
         surface,
         _layer: role,
         at: Rect {
             x: at.0,
             y: at.1,
-            width: u32::try_from(size.0)?,
-            height: u32::try_from(size.1)?,
+            width: u32::try_from(extent.0)?,
+            height: u32::try_from(extent.1)?,
         },
     })
 }
@@ -306,7 +306,10 @@ fn held_it_walks_through_and_pressed_anew_it_goes_back() -> TestResult {
         focused(&d.scene)?.as_deref() == Some("right"),
         "the focus is lost",
     )?;
-    check(activated(&d.scene, &d.right), "right is not activated again")?;
+    check(
+        activated(&d.scene, &d.right),
+        "right is not activated again",
+    )?;
     check(
         d.scene.client.keyboard_on.as_ref() == Some(&d.right.surface),
         "right does not have the keyboard again",
@@ -407,6 +410,7 @@ fn one_modifier_let_go_is_enough_and_a_held_letter_does_not_walk() -> TestResult
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn windows_out_of_view_get_no_pointer_and_no_keys_and_no_key_acts_on_them() -> TestResult {
     let mut d = desk("desk-input", still())?;
     let right = d.scene.geometry("right")?;
@@ -533,10 +537,12 @@ fn a_new_window_ends_it_and_is_seen_among_the_others() -> TestResult {
         let_go(&mut d.scene, &mut d.keys)?;
         d.expect_desktop(presses == 1, "before it opens")?;
 
-        let configures = |scene: &Scene, win: &Window| {
-            scene.client.configures.get(&win.tag).map_or(0, Vec::len)
-        };
-        let had = (configures(&d.scene, &d.left), configures(&d.scene, &d.right));
+        let configures =
+            |scene: &Scene, win: &Window| scene.client.configures.get(&win.tag).map_or(0, Vec::len);
+        let had = (
+            configures(&d.scene, &d.left),
+            configures(&d.scene, &d.right),
+        );
         let third = d.scene.open("third")?;
         expect_step(&d.scene, ShowDesktop::Off, "a window opened")?;
         d.scene.answer(&third, GREEN)?;
@@ -556,7 +562,12 @@ fn a_new_window_ends_it_and_is_seen_among_the_others() -> TestResult {
             let covered = d.above.at.width * d.above.at.height;
             check(wrong <= covered, format!("{app}: {wrong} wrong, {at:?}"))?;
         }
-        expect_fill(&fb, d.above.at, CYAN, "the widgets are back with the windows")?;
+        expect_fill(
+            &fb,
+            d.above.at,
+            CYAN,
+            "the widgets are back with the windows",
+        )?;
         check(
             focused(&d.scene)?.as_deref() == Some("third"),
             "the new window does not have the focus",
@@ -725,7 +736,9 @@ fn a_fullscreen_window_uncovers_the_bar_and_covers_it_again() -> TestResult {
     check(cover(&d.scene)?, "it does not cover the screen again")?;
     let wm = d.scene.server()?.wm_state();
     check(
-        wm.windows.iter().any(|w| w.app_id == "right" && w.fullscreen),
+        wm.windows
+            .iter()
+            .any(|w| w.app_id == "right" && w.fullscreen),
         "it is no longer fullscreen",
     )?;
     check(

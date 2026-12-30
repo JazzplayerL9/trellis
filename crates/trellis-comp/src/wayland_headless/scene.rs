@@ -428,7 +428,10 @@ impl HeadlessWaylandState {
         nodes: &mut Vec<SceneNode<'a>>,
     ) {
         let cover = self.presented_cover();
-        let tags = wm.outputs.first().map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         for window in self.stacked(wm) {
             if !wanted(window) || (window.tag_mask & tags) == 0 {
                 continue;
@@ -507,7 +510,10 @@ impl HeadlessWaylandState {
         nodes: &mut Vec<SceneNode<'a>>,
     ) {
         let cover = self.presented_cover();
-        let tags = wm.outputs.first().map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         for ghost in self.layout_txn.ghosts() {
             if !wanted(ghost.id) || (ghost.tag_mask & tags) == 0 {
                 continue;

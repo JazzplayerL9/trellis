@@ -528,7 +528,10 @@ fn showing_the_desktop_shows_hidden_widgets_for_one_step_and_hides_them_again() 
     assert!(wait_until(|| gone(&h)));
 
     assert_eq!(step(&h)?, ShowDesktop::Widgets);
-    assert!(wait_until(|| h.at(FIRST)), "hidden widgets are shown to be looked at");
+    assert!(
+        wait_until(|| h.at(FIRST)),
+        "hidden widgets are shown to be looked at"
+    );
     assert!(ask(&socket, &look).is_ok_and(|reply| reply.hidden));
     assert_eq!(step(&h)?, ShowDesktop::Wallpaper);
     assert!(gone(&h));
@@ -545,7 +548,10 @@ fn showing_the_desktop_shows_hidden_widgets_for_one_step_and_hides_them_again() 
     h.end();
     assert!(wait_until(|| gone(&h)));
     h.run()?;
-    assert!(wait_until(|| h.at(FIRST)), "still the step for looking at them");
+    assert!(
+        wait_until(|| h.at(FIRST)),
+        "still the step for looking at them"
+    );
     let _ = step(&h)?;
     assert_eq!(step(&h)?, ShowDesktop::Off);
     assert!(wait_until(|| gone(&h)));
