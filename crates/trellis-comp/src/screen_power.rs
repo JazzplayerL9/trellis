@@ -72,7 +72,7 @@ const SUSPEND_JUMP: Duration = Duration::from_secs(1);
 pub struct ScreenFacts {
     /// Whether the session is locked.
     pub locked: bool,
-    /// Whether an app's idle inhibitor on a visible window is active.
+    /// Whether an app's idle inhibitor is active.
     pub app_inhibitor: bool,
     /// The manual stay-awake level.
     pub level: StayAwakeLevel,

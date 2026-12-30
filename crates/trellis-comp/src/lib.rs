@@ -45,6 +45,8 @@
 //! - [`ai_actions`]: carrying out the AI's desktop actions handed over by the supervisor.
 //! - [`stay_awake`]: app idle inhibitors, the manual stay-awake toggle (`trellis-awake`,
 //!   `Super+Shift+A` / `Super+Ctrl+A`) and the logind sleep block behind its `sleep` level.
+//! - [`night_light`]: a warmer screen at night (`[night_light]`, `trellis-night`,
+//!   `Super+Shift+N`), set in the display's gamma table by `--drm`.
 //! - [`scroll`]: touchpad and wheel events as clients need them, with the end of a scroll.
 //! - [`screen_power`]: when the displays go dark, what wakes them, and whether they wake
 //!   locked; [`awake_battery`] turns the `sleep` level off before a laptop runs flat, and
@@ -90,6 +92,7 @@ pub mod locked_hint;
 pub mod logind;
 pub mod look;
 pub mod media_keys;
+pub mod night_light;
 pub mod open_document;
 pub mod perf_stats;
 pub mod persistence;

@@ -40,12 +40,18 @@ impl HeadlessWaylandState {
     pub const fn set_wall_clock(&mut self, now: Option<DateTime<Utc>>) {
         self.light.clock = now;
         self.light.asked = None;
+        self.night_light.look_again();
     }
 
     /// The configured theme with the night's colors if it is night.
     #[must_use]
     pub fn shown_theme(&self) -> Cow<'_, ThemeConfig> {
         self.core.config().theme.under(self.light.now)
+    }
+
+    /// The time of day: the real clock, or the one a test has set.
+    pub(super) fn wall_now(&self) -> DateTime<Utc> {
+        self.light.clock.unwrap_or_else(Utc::now)
     }
 
     /// Forgets the last answer, because the config has changed.
@@ -59,7 +65,7 @@ impl HeadlessWaylandState {
     }
 
     pub(super) fn tick_daylight(&mut self) {
-        let now = self.light.clock.unwrap_or_else(Utc::now);
+        let now = self.wall_now();
         let due = self
             .light
             .asked

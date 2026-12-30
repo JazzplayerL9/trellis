@@ -207,21 +207,26 @@ impl Schedule {
         }
     }
 
-    /// Day or night at `at`, and how far the change to it has come. `zone` is what local times
-    /// are in.
+    /// Day or night at `at`, and how long ago that began if it began within `window` (`None`:
+    /// longer ago). The moment is found to within a 16000th of `window`. `zone` is what local
+    /// times are in.
+    ///
+    /// This is the one clock: the minute-long change of the `*_night` keys ([`Self::at`]) and
+    /// the slow change of the night light ([`crate::night_light`]) both ask it.
     #[must_use]
-    pub fn at<Z: TimeZone>(&self, at: DateTime<Utc>, zone: &Z) -> Daylight {
+    pub fn since_change<Z: TimeZone>(
+        &self,
+        at: DateTime<Utc>,
+        zone: &Z,
+        window: TimeDelta,
+    ) -> Phase {
         let night = self.is_night(at, zone);
-        let mut before = TimeDelta::seconds(i64::from(CHANGE_SECS));
+        let mut before = window;
         let long_ago = at.checked_sub_signed(before);
         if long_ago.is_none_or(|t| self.is_night(t, zone) == night) {
-            return Daylight {
-                night,
-                progress: 1.0,
-            };
+            return Phase { night, since: None };
         }
-        // Changed within the last minute: halve the interval until the moment is known to
-        // within a few milliseconds.
+        // Changed within the window: halve the interval until the moment is known.
         let mut since = TimeDelta::zero();
         for _ in 0..14 {
             let middle = (before + since) / 2;
@@ -234,12 +239,39 @@ impl Schedule {
                 before = middle;
             }
         }
+        Phase {
+            night,
+            since: Some(since),
+        }
+    }
+
+    /// Day or night at `at`, and how far the change to it has come. `zone` is what local times
+    /// are in.
+    #[must_use]
+    pub fn at<Z: TimeZone>(&self, at: DateTime<Utc>, zone: &Z) -> Daylight {
+        let window = TimeDelta::seconds(i64::from(CHANGE_SECS));
+        let phase = self.since_change(at, zone, window);
+        let Some(since) = phase.since else {
+            return Daylight {
+                night: phase.night,
+                progress: 1.0,
+            };
+        };
         let millis = u16::try_from(since.num_milliseconds()).unwrap_or(u16::MAX);
         Daylight {
-            night,
+            night: phase.night,
             progress: (f32::from(millis) / (f32::from(CHANGE_SECS) * 1000.0)).min(0.999),
         }
     }
+}
+
+/// Day or night, and how long it has been that if not for long ([`Schedule::since_change`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Phase {
+    /// `true` from sunset to sunrise.
+    pub night: bool,
+    /// Time since the last sunrise or sunset, if that was within the window asked about.
+    pub since: Option<TimeDelta>,
 }
 
 /// Day or night, and how far the change to it has come.
@@ -310,6 +342,12 @@ pub fn schedule(config: &DaylightConfig) -> Schedule {
 #[must_use]
 pub fn at(config: &DaylightConfig, at: DateTime<Utc>) -> Daylight {
     schedule(config).at(at, &Local)
+}
+
+/// Day or night at `at` on this machine, and since when if that is within `window`.
+#[must_use]
+pub fn phase(config: &DaylightConfig, at: DateTime<Utc>, window: TimeDelta) -> Phase {
+    schedule(config).since_change(at, &Local, window)
 }
 
 impl ThemeConfig {

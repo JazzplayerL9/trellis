@@ -4,8 +4,8 @@
 //! 1. While the window is shown, the idle lock does not fire after its timeout and an
 //!    `ext_idle_notification_v1` is never told "idled"; destroying the inhibitor restarts the
 //!    countdown and the lock fires after a full timeout.
-//! 2. An inhibitor only counts while its window is shown (not on a hidden tag), on a
-//!    subsurface it counts for its window, and a client that disconnects without destroying
+//! 2. An inhibitor counts on whichever tag its window is, on a subsurface it counts for its
+//!    window, and a client that disconnects without destroying
 //!    it stops counting.
 //! 3. The `Super+Shift+A` chord holds idle off by hand, Privacy Blackout hides app ids but
 //!    keeps stay-awake on, and the `trellis-awake` trigger file drives the `sleep` level,
@@ -342,8 +342,7 @@ fn a_fullscreen_window_holds_off_the_idle_lock() -> TestResult {
 }
 
 #[test]
-fn only_shown_windows_count_subsurfaces_count_for_their_window_and_dead_clients_stop() -> TestResult
-{
+fn an_inhibitor_counts_on_every_tag_and_ends_with_its_client() -> TestResult {
     let mut h = Harness::start("visible")?;
     let (mut queue, mut client, surface) = map_window(&h, "firefox")?;
     let qh = queue.handle();
@@ -359,11 +358,15 @@ fn only_shown_windows_count_subsurfaces_count_for_their_window_and_dead_clients_
     queue.roundtrip(&mut client)?;
     assert_eq!(h.status()?.client_app_ids, vec!["firefox".to_owned()]);
 
-    // Sent to tag 2 (hidden): no longer counts.
+    // A browser asks for one window and means all: from another tag it still counts.
     h.with(|s| s.simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Digit(2)))??;
     settle(&mut queue, &mut client, Duration::from_millis(40))?;
-    assert!(!h.status()?.client_inhibitor_active, "hidden tag");
-    assert!(h.with(|s| s.state().automatic_idle_for())? > Duration::ZERO);
+    let status = h.status()?;
+    assert!(status.client_inhibitor_active, "on another tag");
+    assert_eq!(status.client_app_ids, vec!["firefox".to_owned()]);
+    let before = h.lock_requests()?;
+    settle(&mut queue, &mut client, Duration::from_millis(1300))?;
+    assert_eq!(h.lock_requests()?, before, "locked during the video");
 
     // Viewing tag 2 shows it again.
     h.with(|s| s.simulate_key(KeyModifiers::SUPER, KeySymbol::Digit(2)))??;

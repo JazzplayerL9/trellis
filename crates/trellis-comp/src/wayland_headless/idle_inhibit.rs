@@ -3,8 +3,8 @@
 //! [`crate::stay_awake`]).
 //!
 //! An app inhibitor counts while its surface (or the root of its subsurface tree) is a mapped
-//! toplevel shown on its output's selected tags, or a layer-shell surface, and the session is
-//! not locked (sway's rules). Smithay only reports an explicit `destroy`, so dead surfaces are
+//! toplevel, on whichever tag, or a layer-shell surface, and the session is not locked. Why
+//! the tag does not matter is in [`crate::stay_awake`]. Smithay only reports an explicit `destroy`, so dead surfaces are
 //! dropped on every refresh, as niri does.
 
 use std::collections::BTreeSet;
@@ -72,12 +72,10 @@ impl HeadlessWaylandState {
         for surface in &self.idle_inhibitors {
             let root = root_surface(surface);
             if let Some(tracked) = self.toplevels.get(&root.id()) {
-                if self.core.is_window_shown(tracked.window_id) {
-                    any = true;
-                    ids.insert(sanitize_app_id(
-                        self.core.window_app_id(tracked.window_id).unwrap_or(""),
-                    ));
-                }
+                any = true;
+                ids.insert(sanitize_app_id(
+                    self.core.window_app_id(tracked.window_id).unwrap_or(""),
+                ));
             } else if self.layer_surfaces.iter().any(|l| *l.wl_surface() == root) {
                 any = true;
                 ids.insert("layer-shell".to_owned());

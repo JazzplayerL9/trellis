@@ -144,6 +144,7 @@ mod keyboard_focus;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
+mod night_light_state;
 mod pointer_constraint;
 mod pointer_drag;
 mod pointer_target;
@@ -429,6 +430,9 @@ pub struct HeadlessWaylandState {
     idle_inhibitors: Vec<WlSurface>,
     /// Manual stay-awake level and its logind sleep blocker ([`crate::stay_awake`]).
     stay_awake: crate::stay_awake::StayAwake,
+    /// The night light: its mode and the temperature the screens should show
+    /// ([`crate::night_light`]).
+    night_light: crate::night_light::NightLight,
     /// Whether the displays are dark, and the input swallowed while waking them.
     screen: crate::screen_power::ScreenPower,
     /// Automatic idle-lock requests so far ([`Self::idle_lock_requests`]).
@@ -566,6 +570,7 @@ impl HeadlessWaylandState {
             _idle_inhibit_state: idle_inhibit_state,
             idle_inhibitors: Vec::new(),
             stay_awake: crate::stay_awake::StayAwake::default(),
+            night_light: crate::night_light::NightLight::default(),
             screen: crate::screen_power::ScreenPower::new(Instant::now()),
             idle_lock_requests: 0,
             shm_buffers: HashMap::new(),
@@ -770,6 +775,7 @@ impl HeadlessWaylandState {
         let repeat_delay = i32::from(config.input.repeat_delay_ms);
         self.core.apply_config(config)?;
         self.ask_for_light();
+        self.night_light.look_again();
         self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
         self.idle_tracker.lock_triggered = false;
         self.idle_tracker.last_input_activity = Instant::now();
@@ -3226,6 +3232,7 @@ impl HeadlessWaylandServer {
                 self.state.apply_stay_awake(cmd);
                 self.state.surface_dirty = true;
             }
+            ActionOutcome::NightLightRequested(cmd) => self.state.apply_night_light(cmd),
             ActionOutcome::PowerMenuRequested => self.open_power_menu(),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("talk_to_ai") => self.talk_to_chat_panel(),
@@ -4401,6 +4408,7 @@ impl HeadlessWaylandServer {
         self.sync_chat_panel();
         self.sync_power_menu();
         self.poll_stay_awake_trigger();
+        self.state.tick_night_light();
         self.state.refresh_idle_inhibit();
         let idle_lock = self.state.tick_idle_notifications();
         if self.state.tick_screen_power() || idle_lock {

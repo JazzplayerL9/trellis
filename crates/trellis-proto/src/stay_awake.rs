@@ -319,7 +319,7 @@ pub struct AwakeStatus {
     /// Why the sleep inhibitor is not held while [`StayAwakeLevel::Sleep`] wants it (logind's
     /// error text, or "unavailable" on backends that never take one).
     pub sleep_inhibitor_error: Option<String>,
-    /// Whether an app's `zwp_idle_inhibitor_v1` on a visible window is holding idle off.
+    /// Whether an app's `zwp_idle_inhibitor_v1` is holding idle off, on any workspace.
     pub client_inhibitor_active: bool,
     /// `app_id`s of the windows whose inhibitors are active (deduplicated, sorted, capped at
     /// [`MAX_REPORTED_APP_IDS`]).

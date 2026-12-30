@@ -20,6 +20,8 @@
 //!   corners, shadows, wallpaper and animations.
 //! - **Day and night ([`daylight`], [`zone_place`]):** which of the `[theme]`'s day and night
 //!   values apply now, from the sun at the time zone's city.
+//! - **Night light ([`night_light`]):** the `[night_light]` section, a colour temperature as
+//!   channel factors and a gamma ramp, its course over an evening, and `trellis-night`'s words.
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
 //! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
@@ -77,6 +79,7 @@ pub mod launcher_config;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
 pub mod look_config;
+pub mod night_light;
 pub mod notifications_config;
 pub mod power;
 pub mod power_menu;

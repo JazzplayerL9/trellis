@@ -19,7 +19,8 @@ that every part of the desktop reads the same file.
 The definitions, with every limit, are in
 [`crates/trellis-proto/src/config.rs`](../crates/trellis-proto/src/config.rs).
 
-Contents: [look](#look) · [day and night](#day-and-night) · [display](#display) ·
+Contents: [look](#look) · [day and night](#day-and-night) · [night light](#night-light) ·
+[display](#display) ·
 [bar](#bar) · [tiling](#tiling) · [input](#input) · [window rules](#window-rules) ·
 [launcher](#launcher) · [notifications](#notifications) · [system tray](#system-tray) ·
 [lock, screen and stay-awake](#lock-screen-and-stay-awake) · [startup programs](#startup-programs) ·
@@ -77,6 +78,42 @@ and `longitude` if that matters. If the time zone has no city (`UTC`), the day i
 The two pictures fade into each other in the minute after sunrise or sunset, and the colours
 switch halfway through. After a resume, or on a dark or locked screen, the change is immediate.
 Two crops of the same scene with the same width or height are lined up with each other.
+
+## Night light
+
+```toml
+[night_light]
+enabled = false                 # true: a warmer screen from sunset to sunrise
+temperature = 4500              # kelvin at night, 1700 to 6500; lower is warmer, 6500 changes nothing
+transition_minutes = 30         # 1 to 180
+```
+
+Day and night are those of `[theme.daylight]` above: the same sunset turns the wallpaper and
+starts the night light. From sunset the screen gets warmer for `transition_minutes`, from
+sunrise it gets cooler again for as long. Red is never reduced, so no value makes the screen
+dark; at 1700 K there is no blue left and half of the green.
+
+A changed `temperature` shows as soon as the file is saved, faded at about 1000 K a second
+and never switched. The same goes for everything else that moves the colour at once: the
+commands below, a laptop opened after sunset.
+
+| Command | Key | Effect |
+| :-- | :-- | :-- |
+| `trellis-night on` | `Super+Shift+N` | Follow the clock from now on, also if `enabled` is `false`. |
+| `trellis-night off` | the same key again | Neutral colours until `on`. |
+| `trellis-night pause` | | Neutral colours until the next morning. |
+| `trellis-night warm` | | The night's temperature now, until the next sunrise: for choosing one by day. |
+| `trellis-night status` | | What it is doing and what the screen is set to. |
+
+A command lasts for the session, also across `trellis-reload`; a new login starts from
+`enabled`, and so does a change of `enabled` in the file.
+
+With `trellis-comp --drm` the colour is set in the display's gamma table: screenshots and
+screen capture stay neutral, the lock screen is warm too, and an idle screen costs nothing. A
+display without a gamma table is drawn warm instead (`trellis-night status` says which), which
+costs a little on every frame. Logging out sets the screen back to neutral. After a crash of
+the compositor the screen stays warm until Trellis or another desktop starts. In a window on
+another desktop (`--nested`) the night light does nothing. Not yet confirmed on hardware.
 
 ## Display
 
@@ -888,3 +925,6 @@ These keys are accepted, but nothing uses them yet:
 
 Set `TRELLIS_PERF_LOG=1` in the environment of `trellis-comp --drm` to log every ten seconds how often it
 woke, how many frames it drew and how much it copied and uploaded.
+
+Set `TRELLIS_NIGHT_LIGHT_SHADER=1` there to have the [night light](#night-light) drawn instead of
+set in the display's gamma table, to try that way on a display that has one.

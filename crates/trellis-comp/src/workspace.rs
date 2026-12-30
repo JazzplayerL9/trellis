@@ -921,6 +921,9 @@ impl CompositorCore {
                 ActionOutcome::StayAwakeRequested(trellis_proto::stay_awake::AwakeCommand::Blank)
             }
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
+            CompositorAction::ToggleNightLight => {
+                ActionOutcome::NightLightRequested(trellis_proto::night_light::NightCommand::Toggle)
+            }
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired

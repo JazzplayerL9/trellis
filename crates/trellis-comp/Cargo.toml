@@ -19,6 +19,10 @@ path = "src/main.rs"
 name = "trellis-awake"
 path = "src/bin/trellis_awake.rs"
 
+[[bin]]
+name = "trellis-night"
+path = "src/bin/trellis_night.rs"
+
 [features]
 default = ["nested", "drm-libseat"]
 nested = ["smithay/backend_winit", "smithay/renderer_gl"]
