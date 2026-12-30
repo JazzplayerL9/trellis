@@ -114,9 +114,10 @@ struct State {
 }
 
 impl State {
-    /// Follows the orders in `news`.
+    /// Follows the orders in `news`, but for the end of a pause: that is [`Self::resume`], for
+    /// when the events from before it have been handled.
     fn obey(&mut self, news: &News) {
-        self.paused = news.paused.unwrap_or(self.paused);
+        self.paused |= news.paused_meanwhile || news.paused == Some(true);
         if (self.paused || news.forget)
             && let Some(copying) = self.copying.take()
         {
@@ -128,6 +129,11 @@ impl State {
             self.history.forget();
             self.pastes.clear();
         }
+    }
+
+    /// Ends the pause, if `news` says so.
+    fn resume(&mut self, news: &News) {
+        self.paused = news.paused.unwrap_or(self.paused);
     }
 
     /// The clipboard changed: `offer` is what it holds now.
@@ -432,7 +438,9 @@ impl Dispatch<source::ExtDataControlSourceV1, ()> for State {
             source::Event::Send { mime_type, fd } if ours => state.paste(&mime_type, fd),
             source::Event::Cancelled => {
                 if ours {
+                    // Something else is in the clipboard, or nothing: what is kept is past.
                     state.owned = None;
+                    state.history.set_all_past();
                 }
                 source.destroy();
             }
@@ -596,21 +604,46 @@ impl Session {
             drop(guard);
         }
         // Before the events that were just read are looked at: the compositor sends an order
-        // before the change of the clipboard that it is about.
-        let next = match channel {
-            Some(channel) => {
-                let news = channel.take()?;
-                self.state.obey(&news);
-                news.connection
-            }
-            None => None,
-        };
+        // before the change of the clipboard that it is about. Only the end of a pause waits
+        // until after them.
+        let news = channel.map(Channel::take).transpose()?.unwrap_or_default();
+        self.state.obey(&news);
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(|err| lost(&err))?;
+        if self.state.paused && news.paused == Some(false) {
+            // A copy made during the pause was sent before its end, but may have come after the
+            // read above. It must be seen while still paused.
+            self.read_what_is_there()?;
+        }
+        self.state.resume(&news);
         self.state.step_pipes(Instant::now());
         self.flush()?;
-        Ok(next)
+        Ok(news.connection)
+    }
+
+    /// Reads and handles the events that have arrived, without waiting for any.
+    fn read_what_is_there(&mut self) -> Result<(), KeeperError> {
+        let lost = |err: &dyn std::fmt::Display| KeeperError::Lost(err.to_string());
+        // Bounded, for a compositor that never stops sending.
+        for _ in 0..256 {
+            if let Some(guard) = self.queue.prepare_read() {
+                match guard.read() {
+                    Ok(0) => return Ok(()),
+                    Ok(_) => {}
+                    Err(wayland_client::backend::WaylandError::Io(err))
+                        if err.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        return Ok(());
+                    }
+                    Err(err) => return Err(lost(&err)),
+                }
+            }
+            self.queue
+                .dispatch_pending(&mut self.state)
+                .map_err(|err| lost(&err))?;
+        }
+        Ok(())
     }
 
     /// Sends what is waiting to go out. A full socket is not an error; the rest goes later.
