@@ -516,9 +516,9 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
         Some(&(1, 1904, 1036))
     );
 
-    // 3. Map Window 2 -> master-stack splits 1908px (minus 6px inner gap = 1902px) at mfact=0.55!
-    //    Master = round(1902 * 0.55) = 1046px; Stack = 1902 - 1046 = 856px,
-    //    each minus 4px of border.
+    // 3. Map Window 2 -> master-stack splits 1914px (1908px and half the 6px inner gap on each
+    //    side, `trellis_layout::Gaps`) at mfact=0.55: 1053px + 861px. Each loses the 6px gap
+    //    (1047px, 855px) and 4px of border.
     let s2 = comp.create_surface(&qh, ());
     let x2 = wm_base.get_xdg_surface(&s2, &qh, 2);
     let t2 = x2.get_toplevel(&qh, 2);
@@ -531,7 +531,7 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
             .iter()
             .rev()
             .find(|(id, _, _)| *id == 1),
-        Some(&(1, 1042, 1036))
+        Some(&(1, 1043, 1036))
     );
     assert_eq!(
         state
@@ -539,7 +539,7 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
             .iter()
             .rev()
             .find(|(id, _, _)| *id == 2),
-        Some(&(2, 852, 1036))
+        Some(&(2, 851, 1036))
     );
 
     // 4. Destroy Window 2 -> Window 1 re-expands to full width.
@@ -631,7 +631,7 @@ fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
     let comp = state.compositor.clone().ok_or("wl_compositor")?;
     let wm_base = state.wm_base.clone().ok_or("xdg_wm_base")?;
 
-    // Map two real Wayland toplevel windows -> starts at mfact = 0.55 (1046 + 856).
+    // Map two real Wayland toplevel windows -> starts at mfact = 0.55 (1047 + 855).
     let s1 = comp.create_surface(&qh, ());
     let x1 = wm_base.get_xdg_surface(&s1, &qh, 1);
     let t1 = x1.get_toplevel(&qh, 1);
@@ -642,15 +642,15 @@ fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
     s2.commit();
     queue.roundtrip(&mut state)?;
 
-    // 1. Simulate Super+L (widen master by +0.05 -> mfact=0.60 -> 1141px + 761px,
+    // 1. Simulate Super+L (widen master by +0.05 -> mfact=0.60 -> 1142px + 760px,
     //    each minus 4px of border).
     assert_eq!(
         press_key(&shared_srv, KeyModifiers::SUPER, KeySymbol::Letter('l'))?,
         Some(ActionOutcome::RelayoutRequired)
     );
     queue.roundtrip(&mut state)?;
-    assert_eq!(latest_size(&state, 1), Some((1137, 1036)));
-    assert_eq!(latest_size(&state, 2), Some((757, 1036)));
+    assert_eq!(latest_size(&state, 1), Some((1138, 1036)));
+    assert_eq!(latest_size(&state, 2), Some((756, 1036)));
 
     // 2. Simulate Super+M (Monocle) -> both real Wayland windows expand to 1908x1040 (minus the border).
     assert_eq!(
@@ -1469,7 +1469,7 @@ fn gui_relaunch_waits_for_the_pre_reload_instance_to_exit() -> Result<(), Box<dy
     let old_pid = i32::try_from(old_instance.id())?;
     let ckpt = ReloadCheckpoint::new(
         0b1,
-        trellis_proto::LayoutKind::Tile,
+        trellis_proto::LayoutId::TILE,
         0.55,
         1,
         false,
@@ -1538,7 +1538,7 @@ fn cancelled_reload_unfreezes_spawning() -> Result<(), Box<dyn std::error::Error
     )?;
     let ckpt = ReloadCheckpoint::new(
         0b1,
-        trellis_proto::LayoutKind::Tile,
+        trellis_proto::LayoutId::TILE,
         0.55,
         1,
         false,

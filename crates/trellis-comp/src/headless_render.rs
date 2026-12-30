@@ -775,7 +775,7 @@ fn render_bar_tags(
         cursor_x = cursor_x.saturating_add(BAR_TAG_PITCH);
     }
     cursor_x = cursor_x.saturating_add(10);
-    let sym = output.layout.symbol();
+    let sym = output.layout_label();
     fb.draw_text(cursor_x, text_y, sym, text_scale, pal.muted);
     cursor_x.saturating_add(text_pixel_width(sym, text_scale).saturating_add(18))
 }

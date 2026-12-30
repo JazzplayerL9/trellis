@@ -3,7 +3,7 @@
 //! The geometry is worked out by `trellis-pointer` and the drag itself lives in the Wayland
 //! frontend (`wayland_headless::pointer_drag`); this part only answers and applies.
 
-use trellis_proto::{LayoutKind, Rect};
+use trellis_proto::{LayoutId, Rect};
 
 use super::CompositorCore;
 
@@ -25,7 +25,7 @@ impl CompositorCore {
                 && self
                     .outputs
                     .get(&win.output)
-                    .is_some_and(|out| out.layout == LayoutKind::Tile)
+                    .is_some_and(|out| out.layout == LayoutId::TILE)
         })
     }
 
@@ -64,13 +64,15 @@ impl CompositorCore {
             .filter(|win| &win.output == name && !win.floating && self.is_on_display(win.id))
             .count();
         (tiles > usize::from(out.nmaster)).then(|| {
-            // What the layout divides: the work area without the gaps.
+            // What the layout divides: the area `trellis-layout` tiles before it takes the
+            // gaps off, so the divider follows the pointer.
             let tiling = &self.config.tiling;
-            let gaps = u32::from(tiling.outer_gap_px)
-                .saturating_mul(2)
-                .saturating_add(u32::from(tiling.inner_gap_px));
-            let area = self.work_area_for(out.geometry, out.insets);
-            (out.mfact, area.width.saturating_sub(gaps))
+            let gaps = trellis_layout::Gaps {
+                inner: tiling.inner_gap_px,
+                outer: tiling.outer_gap_px,
+            };
+            let area = gaps.area(self.work_area_for(out.geometry, out.insets));
+            (out.mfact, area.width)
         })
     }
 
@@ -162,10 +164,10 @@ mod tests {
     fn only_tiles_side_by_side_on_screen_swap() -> Result<(), ProtoError> {
         let (mut core, ids) = core_with(2)?;
         let (a, b) = pair(&ids)?;
-        core.set_layout(LayoutKind::Monocle);
+        core.set_layout(LayoutId::MONOCLE);
         assert!(!core.swap_tiles(a, b));
         assert_eq!(core.master_split(a), None);
-        core.set_layout(LayoutKind::Tile);
+        core.set_layout(LayoutId::TILE);
         assert!(core.set_fullscreen(b, true));
         assert!(!core.swap_tiles(a, b));
         let _ = core.set_fullscreen(b, false);
@@ -183,9 +185,11 @@ mod tests {
         let (a, b) = pair(&ids)?;
         let share = |core: &CompositorCore| core.master_split(b).map_or(0.0, |(share, _)| share);
         let tiles = [a, b].map(|id| at(&core, id).map_or(0, |rect| rect.width));
+        // What the layout divides: both tiles, each with the gap taken off it added again.
+        let gap = u32::from(core.config().tiling.inner_gap_px);
         assert_eq!(
             core.master_split(a).map(|(_, width)| width),
-            Some(tiles.iter().sum())
+            Some(tiles.iter().sum::<u32>() + 2 * gap)
         );
         assert!(core.set_master_share(a, 0.7));
         assert!((share(&core) - 0.7).abs() < 1e-6);

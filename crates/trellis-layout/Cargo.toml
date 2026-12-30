@@ -1,0 +1,16 @@
+[package]
+name = "trellis-layout"
+description = "Tiling layouts as pure functions from windows and an area to rectangles, with a registry and the gap rule"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+trellis-proto.workspace = true

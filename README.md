@@ -389,6 +389,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
 | `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |
+| `trellis-layout` | The tiling layouts: windows and an area go in, rectangles come out. With the list of layouts, the rule for gaps and an example that draws a layout as text. Works without the rest of Trellis. |
 | `trellis-rhai-host` | The sandbox for widget scripts, and where widgets are stored. |
 | `trellis-boot-guard` | Boot fallback and the rescue console `trellis-rescue-tui`. |
 | `trellis-proto`, `trellis-client`, `trellis-test-support` | Shared types and settings, a small client, test helpers. |

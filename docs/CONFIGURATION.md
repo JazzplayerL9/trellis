@@ -110,10 +110,39 @@ not hide the bar of a running `trellis-shell` yet.
 [tiling]
 mfact = 0.55                    # width of the master area, 0.1 to 0.9
 nmaster = 1                     # windows in the master area, 1 to 16
+default_layout = "tile"         # the layout a workspace starts in; the names are in the table below
 inner_gap_px = 8                # 0 to 128
 outer_gap_px = 10
 enable_window_swallowing = true # an app started in a terminal takes the terminal's place
+
+[tiling.tag_layouts]            # other layouts for single tags, 1 to 9
+3 = "monocle"
+9 = "floating"
 ```
+
+A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`) stays on that workspace until you
+log out, also over a reload, and wins over these settings. A name that is no layout is reported
+in the compositor's log and `tile` is used. `outer_gap_px` is what stays free at the edge of
+the screen and `inner_gap_px` what stays free between two windows; the master area's share is
+counted from the middle of the gap beside it.
+
+The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one as text):
+
+| Name | Bar | What it does |
+| :--- | :--- | :--- |
+| `tile` | `[]=` | Master windows on the left, the others in a column on the right. |
+| `tile_left`, `tile_bottom`, `tile_top` | `=[]` `TTT` `LLL` | The same with the others on the left, at the bottom or at the top. |
+| `center` | `\|M\|` | The master in the middle, the others alternating left and right. With fewer than two others it is `tile`. |
+| `fair`, `fair_horizontal` | `###` `===` | A grid in which every window has about the same room, filled column after column or row after row. |
+| `dwindle`, `spiral` | `[\]` `[@]` | Every window takes half of what the one before left, toward the bottom right corner or winding inward. |
+| `corner_nw`, `corner_ne`, `corner_sw`, `corner_se` | ``[`]`` `[']` `[,]` `[.]` | The master in that corner, the others in a column beside it and a row under or over it. |
+| `magnifier` | `[+]` | The focused window large in the middle, the others in strips behind it. |
+| `monocle` | `[M]` | One window at a time, as large as the work area. |
+| `fullscreen` | `[F]` | One window at a time, over the bar too, without gaps. |
+| `columns`, `rows` | `\|\|\|` `=-=` | All windows side by side, or one above the other. |
+| `floating` | `><>` | No tiling: every window keeps its place. |
+
+Names are forgiving: `Tile-Left`, `centre` and `max` (for `monocle`) are understood.
 
 A window is fullscreen when its program asks for it (a video, `F11`, a game) or with
 `Super+Shift+F`; there is nothing to configure. It covers the bar. Notifications, the volume

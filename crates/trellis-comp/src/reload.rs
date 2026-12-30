@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
-use trellis_proto::{LayoutKind, Rect};
+use trellis_proto::{LayoutId, Rect};
 
 use crate::reload_guard::ReloadRequest;
 use crate::workspace::TagLayoutState;
@@ -118,7 +118,7 @@ pub struct ReloadCheckpoint {
     /// Active selected tag bitmask on the primary output.
     pub selected_tags: u16,
     /// Active tiling layout on the primary output.
-    pub layout: LayoutKind,
+    pub layout: LayoutId,
     /// Master-area split ratio (`0.1..=0.9`).
     pub mfact: f32,
     /// Master window count (`1..=16`).
@@ -143,7 +143,7 @@ impl ReloadCheckpoint {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         selected_tags: u16,
-        layout: LayoutKind,
+        layout: LayoutId,
         mfact: f32,
         nmaster: u8,
         user_privacy_blackout: bool,
@@ -549,7 +549,7 @@ mod tests {
         let dir = temp_runtime_dir("roundtrip");
         let ckpt = ReloadCheckpoint::new(
             0b0000_0010,
-            LayoutKind::Monocle,
+            LayoutId::MONOCLE,
             0.62,
             2,
             true,
@@ -595,10 +595,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The file a compositor from before layouts had open names wrote (protocol 0.1.8): the
+    /// user's desktop reloads from it into this version.
+    #[test]
+    fn a_checkpoint_written_before_open_layout_names_loads_with_every_layout() -> std::io::Result<()>
+    {
+        let dir = temp_runtime_dir("old-layouts");
+        let path = checkpoint_path(&dir);
+        if let Some(parent) = path.parent() {
+            trellis_proto::runtime_paths::ensure_private_dir(parent)?;
+        }
+        let text = format!(
+            r#"{{
+  "version": 1,
+  "created_unix_secs": {now},
+  "selected_tags": 2,
+  "layout": "monocle",
+  "mfact": 0.62,
+  "nmaster": 2,
+  "user_privacy_blackout": false,
+  "clipboard_masked": false,
+  "terminals": [],
+  "apps": [],
+  "per_tag_layouts": {{
+    "1": {{ "layout": "tile", "mfact": 0.55, "nmaster": 1 }},
+    "2": {{ "layout": "monocle", "mfact": 0.62, "nmaster": 2 }},
+    "4": {{ "layout": "floating", "mfact": 0.5, "nmaster": 3 }}
+  }}
+}}"#,
+            now = unix_now_secs()
+        );
+        std::fs::write(&path, text)?;
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+
+        let loaded =
+            take_reload_checkpoint(&dir).ok_or_else(|| std::io::Error::other("refused"))?;
+        assert_eq!(loaded.layout, LayoutId::MONOCLE);
+        let layouts: Vec<(u16, LayoutId, u8)> = loaded
+            .per_tag_layouts
+            .iter()
+            .map(|(mask, state)| (*mask, state.layout, state.nmaster))
+            .collect();
+        assert_eq!(
+            layouts,
+            [
+                (1, LayoutId::TILE, 1),
+                (2, LayoutId::MONOCLE, 2),
+                (4, LayoutId::FLOATING, 3)
+            ]
+        );
+
+        // And the core takes them over, workspace by workspace.
+        let mut core = crate::CompositorCore::new(trellis_proto::TrellisConfig::default())
+            .map_err(std::io::Error::other)?;
+        core.connect_output(
+            "eDP-1",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1200,
+            },
+        );
+        core.restore_output_view(
+            crate::tags::TagMask::from_raw(loaded.selected_tags),
+            loaded.layout,
+            loaded.mfact,
+            loaded.nmaster,
+            &loaded.per_tag_layouts,
+        );
+        for (mask, layout) in [
+            (2, LayoutId::MONOCLE),
+            (4, LayoutId::FLOATING),
+            (1, LayoutId::TILE),
+        ] {
+            core.view_tags(crate::tags::TagMask::from_raw(mask));
+            assert_eq!(core.primary_output_view().1, layout, "tags {mask}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
     fn privacy_checkpoint(apps: Vec<SavedGuiApp>) -> ReloadCheckpoint {
         ReloadCheckpoint::new(
             0b1,
-            LayoutKind::Tile,
+            LayoutId::TILE,
             0.55,
             1,
             true,
@@ -690,7 +771,7 @@ mod tests {
         let dir = temp_runtime_dir("stale");
         let mut stale = ReloadCheckpoint::new(
             1,
-            LayoutKind::Tile,
+            LayoutId::TILE,
             0.55,
             1,
             false,

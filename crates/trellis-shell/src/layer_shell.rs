@@ -590,7 +590,7 @@ fn paint_tags_and_layout(
         .saturating_add(9_u32.saturating_mul(TAG_PITCH))
         .saturating_sub(TAG_PILL_PAD_X));
     let sym_x = tags_end.saturating_add(p.px(SEGMENT_GAP) / 2);
-    let sym = active_out.layout.symbol();
+    let sym = active_out.layout_label();
     let w = p.label(sym_x, sym, theme.muted);
     sym_x.saturating_add(w).saturating_add(p.px(SEGMENT_GAP))
 }

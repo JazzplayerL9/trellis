@@ -4064,6 +4064,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "trellis-layout",
  "trellis-pointer",
  "trellis-proto",
  "trellis-shot",
@@ -4087,6 +4088,14 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "vello_cpu",
+]
+
+[[package]]
+name = "trellis-layout"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "trellis-proto",
 ]
 
 [[package]]

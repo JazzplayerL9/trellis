@@ -6,6 +6,8 @@
 //! checks (color syntax, numeric bounds, regex validity, tag bounds) so a typo by a human or
 //! an AI agent can never leave the compositor or shell in an inconsistent state.
 
+use std::collections::BTreeMap;
+
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,7 @@ pub use crate::launcher_config::{
     DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
     MAX_LAUNCHER_ARGS, MAX_LAUNCHER_LINES,
 };
+use crate::layout_id::LayoutId;
 pub use crate::notifications_config::{NotificationPosition, NotificationsConfig};
 pub use crate::session_config::SessionConfig;
 
@@ -652,6 +655,14 @@ pub struct TilingConfig {
     pub mfact: f32,
     /// Default number of windows in the master stack (`1..=16`).
     pub nmaster: u8,
+    /// The layout a workspace starts in, unless [`Self::tag_layouts`] names another for it. A
+    /// layout id such as `tile`, `monocle` or `floating`; one the compositor does not have is
+    /// reported in its log and `tile` is used.
+    pub default_layout: LayoutId,
+    /// The layout single workspaces start in, by tag number (`"1"` to `"9"`), for example
+    /// `3 = "monocle"`. A layout chosen later with a key is remembered until the session ends
+    /// and wins over this.
+    pub tag_layouts: BTreeMap<String, LayoutId>,
     /// Inner gap between tiled windows in logical pixels (`0..=128`).
     pub inner_gap_px: u16,
     /// Outer gap between tiled windows and output edges in logical pixels (`0..=128`).
@@ -670,6 +681,8 @@ impl Default for TilingConfig {
         Self {
             mfact: 0.55,
             nmaster: 1,
+            default_layout: LayoutId::TILE,
+            tag_layouts: BTreeMap::new(),
             inner_gap_px: 8,
             outer_gap_px: 10,
             focus_policy: FocusPolicy::FocusFollowsMouse,
@@ -680,6 +693,18 @@ impl Default for TilingConfig {
 }
 
 impl TilingConfig {
+    /// The layout a workspace that shows `tag_mask` starts in: the entry of
+    /// [`Self::tag_layouts`] if exactly one tag is shown and it has one, else
+    /// [`Self::default_layout`].
+    #[must_use]
+    pub fn layout_for_tags(&self, tag_mask: u16) -> LayoutId {
+        let single = tag_mask.is_power_of_two() && tag_mask.trailing_zeros() < 9;
+        single
+            .then(|| tag_mask.trailing_zeros().saturating_add(1).to_string())
+            .and_then(|tag| self.tag_layouts.get(&tag).copied())
+            .unwrap_or(self.default_layout)
+    }
+
     /// Validates `mfact`, `nmaster`, and gap pixel limits.
     ///
     /// # Errors
@@ -702,6 +727,14 @@ impl TilingConfig {
                     self.nmaster
                 ),
             });
+        }
+        for tag in self.tag_layouts.keys() {
+            if !matches!(tag.parse::<u8>(), Ok(1..=9)) || tag.len() != 1 {
+                return Err(ProtoError::Validation {
+                    field: format!("tiling.tag_layouts.{tag}"),
+                    reason: "the key is a tag number from 1 to 9".to_owned(),
+                });
+            }
         }
         if self.inner_gap_px > MAX_GAP_PX {
             return Err(ProtoError::Validation {
@@ -1760,6 +1793,53 @@ mod tests {
                 "expected `{bad}` to fail hex parsing"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn layouts_per_tag_come_from_the_settings_and_old_files_still_load() -> Result<(), ProtoError> {
+        // A file written before layouts could be chosen: only the keys of that time.
+        let old = TrellisConfig::parse_and_validate("[tiling]\nmfact = 0.6\nnmaster = 2\n")?;
+        assert_eq!(old.tiling.default_layout, LayoutId::TILE);
+        assert!(old.tiling.tag_layouts.is_empty());
+        assert_eq!(old.tiling.layout_for_tags(0b1), LayoutId::TILE);
+
+        let cfg = TrellisConfig::parse_and_validate(
+            "[tiling]\ndefault_layout = \"Monocle\"\n[tiling.tag_layouts]\n1 = \"tile\"\n9 = \"floating\"\n",
+        )?;
+        assert_eq!(cfg.tiling.default_layout, LayoutId::MONOCLE);
+        assert_eq!(cfg.tiling.layout_for_tags(0b1), LayoutId::TILE);
+        assert_eq!(cfg.tiling.layout_for_tags(0b10), LayoutId::MONOCLE);
+        assert_eq!(cfg.tiling.layout_for_tags(1 << 8), LayoutId::FLOATING);
+        // Two tags at once, no tag, and a bit that is no tag: the default.
+        assert_eq!(cfg.tiling.layout_for_tags(0b11), LayoutId::MONOCLE);
+        assert_eq!(cfg.tiling.layout_for_tags(0), LayoutId::MONOCLE);
+        assert_eq!(cfg.tiling.layout_for_tags(1 << 9), LayoutId::MONOCLE);
+
+        for bad_key in ["0", "10", "01", "one", "-1"] {
+            let text = format!("[tiling.tag_layouts]\n\"{bad_key}\" = \"tile\"\n");
+            assert!(
+                matches!(
+                    TrellisConfig::parse_and_validate(&text),
+                    Err(ProtoError::Validation { ref field, .. })
+                        if *field == format!("tiling.tag_layouts.{bad_key}")
+                ),
+                "{bad_key}"
+            );
+        }
+        for bad_name in ["", "two words", "../x"] {
+            let text = format!("[tiling]\ndefault_layout = \"{bad_name}\"\n");
+            assert!(
+                matches!(
+                    TrellisConfig::parse_and_validate(&text),
+                    Err(ProtoError::TomlParse(_))
+                ),
+                "{bad_name}"
+            );
+        }
+        // What is written back is read again.
+        let text = toml::to_string(&cfg)?;
+        assert_eq!(TrellisConfig::parse_and_validate(&text)?.tiling, cfg.tiling);
         Ok(())
     }
 

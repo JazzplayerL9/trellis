@@ -6,7 +6,7 @@
 //! tweak can ever trap the user or disable Privacy Blackout.
 
 use trellis_proto::stay_awake::{AwakeCommand, StayAwakeLevel};
-use trellis_proto::{LayoutKind, PrivacyState};
+use trellis_proto::{LayoutId, PrivacyState};
 
 /// Wayland `app_id` of the `Super+N` quick-note popup (`trellis-shell --note`).
 ///
@@ -196,7 +196,7 @@ pub enum CompositorAction {
     /// Adjust master window count `nmaster` by `delta` (clamped safely to `1..=16`).
     IncNmaster(i8),
     /// Switch the focused output's tiling layout.
-    SetLayout(LayoutKind),
+    SetLayout(LayoutId),
     /// Make the focused window fullscreen, or end that (`Super+Shift+F`).
     ToggleFullscreen,
     /// Request graceful close (`xdg_toplevel::close`) on the currently focused window.
@@ -337,13 +337,13 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false, KeySymbol::Letter('i' | 'I')) => Some(CompositorAction::IncNmaster(1)),
         (false, false, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::IncNmaster(-1)),
         (false, false, KeySymbol::Letter('t' | 'T')) => {
-            Some(CompositorAction::SetLayout(LayoutKind::Tile))
+            Some(CompositorAction::SetLayout(LayoutId::TILE))
         }
         (false, false, KeySymbol::Letter('m' | 'M')) => {
-            Some(CompositorAction::SetLayout(LayoutKind::Monocle))
+            Some(CompositorAction::SetLayout(LayoutId::MONOCLE))
         }
         (false, false, KeySymbol::Letter('f' | 'F')) => {
-            Some(CompositorAction::SetLayout(LayoutKind::Floating))
+            Some(CompositorAction::SetLayout(LayoutId::FLOATING))
         }
         (false, true, KeySymbol::Letter('f' | 'F')) => Some(CompositorAction::ToggleFullscreen),
         (false, false | true, KeySymbol::Letter('c' | 'C'))
@@ -595,9 +595,9 @@ mod tests {
             (s, Letter('l'), A::AdjustMfact(0.05)),
             (s, Letter('i'), A::IncNmaster(1)),
             (s, Letter('d'), A::IncNmaster(-1)),
-            (s, Letter('t'), A::SetLayout(LayoutKind::Tile)),
-            (s, Letter('m'), A::SetLayout(LayoutKind::Monocle)),
-            (s, Letter('f'), A::SetLayout(LayoutKind::Floating)),
+            (s, Letter('t'), A::SetLayout(LayoutId::TILE)),
+            (s, Letter('m'), A::SetLayout(LayoutId::MONOCLE)),
+            (s, Letter('f'), A::SetLayout(LayoutId::FLOATING)),
             (ss, Letter('f'), A::ToggleFullscreen),
             (ss, Letter('q'), A::CloseFocused),
             (s, Letter('r'), A::SpawnLauncher),
@@ -644,7 +644,7 @@ mod tests {
         );
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER, KeySymbol::Letter('m')),
-            Some(CompositorAction::SetLayout(LayoutKind::Monocle))
+            Some(CompositorAction::SetLayout(LayoutId::MONOCLE))
         );
         // The evdev path reaches the same action: LeftSuper (125) + N (49).
         let mut tracker = EvdevKeyTracker::default();

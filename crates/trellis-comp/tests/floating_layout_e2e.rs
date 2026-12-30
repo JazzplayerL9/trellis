@@ -15,7 +15,7 @@ use scene_support::{BLUE, GREEN, RED, Scene, TestResult, Window, check, expect_f
 use smithay::backend::input::ButtonState;
 use trellis_comp::reload::{ReloadCheckpoint, SavedGuiApp};
 use trellis_comp::{KeyModifiers, KeySymbol};
-use trellis_proto::{LayoutKind, Rect, TrellisConfig};
+use trellis_proto::{LayoutId, Rect, TrellisConfig};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::State;
 
 const LEFT: u32 = 0x110;
@@ -286,7 +286,7 @@ fn a_reload_keeps_the_layout_and_the_places() -> TestResult {
     scene.server()?.apply_reload_checkpoint(&loaded);
     let win = scene.open("back")?;
     scene.answer(&win, BLUE)?;
-    check(saved.layout == LayoutKind::Floating, "the layout")?;
+    check(saved.layout == LayoutId::FLOATING, "the layout")?;
     expect_at(&scene, "back", place, "after the reload")?;
     layout(&mut scene, 't')?;
     expect_at(&scene, "back", tile, "tiled")?;
