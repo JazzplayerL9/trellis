@@ -1,6 +1,6 @@
 # Maintainer: Trellis Desktop Contributors
 pkgname=trellis-desktop-local
-pkgver=0.1.0.r632.g66ab0f8
+pkgver=0.1.0.r636.g939da62
 pkgrel=1
 pkgdesc="Exploratory Rust + Wayland living desktop environment (local checkout build)"
 arch=('x86_64' 'aarch64')
