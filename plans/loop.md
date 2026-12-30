@@ -69,3 +69,13 @@ Rules:
 First: the wallpaper and screenshots, as they exist and can be measured.
 
 This replaces "call the script in the loop with a time limit" (Hyprland's 50 ms) in `best-of.md`, row 2.
+
+## Later, on the table: a real-time engine for physical things (2026-12-30)
+
+Not being built; waits for a real device to drive. The desktop itself does not need it. What keeps it easy to add:
+
+- It is a process of its own, so nothing in the compositor changes, and it goes on when the desktop reloads.
+- It talks to the desktop only through named values with an age (the same ones as in this plan): widgets read the newest value and never block it.
+- A model declares its rate, inputs, outputs and what is safe when a value is old or a deadline is missed. Compiled models only, no widget scripts.
+- The same interface on every kernel: best effort on a normal one, real time where the kernel offers it; late count and worst jitter are always shown.
+- The AI writes and deploys models with the user's approval and is never inside the loop. Danger to people needs a cutoff in hardware.
