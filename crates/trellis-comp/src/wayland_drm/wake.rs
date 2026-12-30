@@ -26,7 +26,7 @@
 //! - **Nothing with a deadline under [`IDLE_TICK`] waits for the idle tick:** layout
 //!   transactions (200 ms), animations, pending captures, a redraw that could not be drawn
 //!   yet, deferred relaunches, the chat panel's close limit (500 ms) and start-up
-//!   announcement, the power menu, a running AI level change, and state not yet handed to the supervisor all
+//!   announcement, the power menu, a running AI level change, a night light fade, and state not yet handed to the supervisor all
 //!   keep the fast tick. Everything else the tick drives has seconds of slack: idle
 //!   notifications and the idle lock, the dark-screen policy and its lock retries, the
 //!   battery valve (20 s), the stay-awake trigger file (the CLI waits 3 s), child reaping,
@@ -95,6 +95,8 @@ pub(super) struct TickActivity {
     pub(super) power_menu: bool,
     /// A window is dragged with the mouse, or its client has yet to answer the last step.
     pub(super) window_drag: bool,
+    /// The night light is fading to another temperature.
+    pub(super) night_light: bool,
     /// The wake sources could not be registered: clients are only heard on the tick, so it
     /// must stay as fast as it always was.
     pub(super) polling: bool,
@@ -114,6 +116,7 @@ impl TickActivity {
             || self.chat_panel
             || self.power_menu
             || self.window_drag
+            || self.night_light
             || self.polling
     }
 }
@@ -279,6 +282,7 @@ impl DrmRuntime {
             chat_panel: self.server.chat_panel_needs_ticks(),
             power_menu: self.server.power_menu_needs_ticks(),
             window_drag: state.drag_needs_ticks(),
+            night_light: state.night_light_fading() && self.active && !self.power.off,
             polling: self.wake.polling,
         }
     }
@@ -395,6 +399,10 @@ mod tests {
         let each = [
             TickActivity {
                 window_drag: true,
+                ..TickActivity::default()
+            },
+            TickActivity {
+                night_light: true,
                 ..TickActivity::default()
             },
             TickActivity {

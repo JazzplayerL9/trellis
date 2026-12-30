@@ -75,6 +75,7 @@ place of `Super`:
 
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
+    trellis-night \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
     trellis-workbench-mcp trellis-printer-link trellis-settings \
     trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
@@ -172,6 +173,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+A` | Stay awake: no idle lock |
 | `Super+Ctrl+A` | Stay awake: also no suspend, even with the lid closed |
 | `Super+Shift+B` | Screen off now |
+| `Super+Shift+N` | Night light on or off |
 | `Super+Ctrl+R` | Reload Trellis (press twice if it warns that a program would end) |
 | `Super+Ctrl+Shift+R` | Safe mode |
 | Power button / `Super+Escape` | Power menu: lock, sleep, restart, shut down, log out |
@@ -227,6 +229,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Volume and brightness overlay | Tested; not confirmed on hardware |
 | Startup programs, polkit agent | Tested; not confirmed on hardware |
 | Day and night wallpaper | Night picture and colours seen on hardware; the change at sunrise and sunset only tested |
+| Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`) | Tested without a screen; the display itself not yet seen on hardware; off by default; new |
 | Rounded corners, shadows, animations | Run on hardware; windows drawn by the GPU not checked separately |
 | Partial redraws (only changed parts are copied to the GPU) | Runs on hardware, just merged |
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
@@ -237,7 +240,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
 **Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures,
-configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
+configurable keys, screen sharing (XDG portals), and Wi-Fi and
 Bluetooth controls. A second screen only shows a copy of the first; extending the desktop is planned.
 
 **In progress:** see the [roadmap](./docs/ROADMAP.md).
@@ -385,7 +388,7 @@ repository offers it, or by asking for a private contact in an issue without det
 
 | Crate | What it is |
 | :-- | :-- |
-| `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake`. |
+| `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake` and `trellis-night`. |
 | `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, reads battery and audio. |
 | `trellis-shell` | Everything you see besides windows: bar, chat panel, note popup, drawer, widgets, and what the crates in the next row draw or do. Also `trellis-safe-shell`. |
 | `trellis-lock`, `trellis-tray`, `trellis-notify`, `trellis-draw` | The lock screen (also a program), the system tray, the notification service, and the drawing of text and shapes. Each works without the rest and has an example. |

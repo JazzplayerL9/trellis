@@ -97,6 +97,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 - Rounded corners, shadows, animations and borders with dmabuf windows
 - Layout transactions with dmabuf windows
 - The wallpaper and accent change at sunrise and sunset
+- Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`): everything a display shows. The gamma table and the fade, a screenshot staying neutral, the lock screen, sleep and resume, a VT switch, a second screen plugged in, reload, logout, and the drawn way with `TRELLIS_NIGHT_LIGHT_SHADER=1`
 - Notification buttons and clicks in the history; volume and brightness overlay
 - Tray menus and clicks
 - A real `llama-server`

@@ -165,6 +165,8 @@ pub struct TrellisConfig {
     pub launcher: LauncherConfig,
     /// Desktop notification popups (`[notifications]`), shown by `trellis-shell`.
     pub notifications: NotificationsConfig,
+    /// A warmer screen from sunset to sunrise (`[night_light]`); off by default.
+    pub night_light: crate::night_light::NightLightConfig,
 }
 
 impl Default for TrellisConfig {
@@ -232,6 +234,7 @@ impl Default for TrellisConfig {
             conjure: crate::conjure::ConjureConfig::default(),
             launcher: LauncherConfig::default(),
             notifications: NotificationsConfig::default(),
+            night_light: crate::night_light::NightLightConfig::default(),
         }
     }
 }
@@ -283,6 +286,7 @@ impl TrellisConfig {
         self.conjure.validate()?;
         self.launcher.validate()?;
         self.notifications.validate()?;
+        self.night_light.validate()?;
         Ok(())
     }
 

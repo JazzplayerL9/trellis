@@ -5,6 +5,7 @@
 //! evaluated *before* any user-configurable bindings so no misconfigured TOML file or AI
 //! tweak can ever trap the user or disable Privacy Blackout.
 
+use trellis_proto::night_light::NightCommand;
 use trellis_proto::stay_awake::{AwakeCommand, StayAwakeLevel};
 use trellis_proto::{LayoutKind, PrivacyState};
 
@@ -239,6 +240,8 @@ pub enum CompositorAction {
     /// Choose or move a window from the keyboard (`Super+arrows`, `Super+Tab`, ...): see
     /// [`crate::window_keys`] for the list and the chords.
     Window(crate::window_keys::WindowAction),
+    /// Turn the night light on or off (`Super+Shift+N`). See [`crate::night_light`].
+    ToggleNightLight,
 }
 
 impl CompositorAction {
@@ -293,6 +296,8 @@ pub enum ActionOutcome {
     StayAwakeRequested(AwakeCommand),
     /// Request the Wayland frontend to open the power menu (`Super+Escape`).
     PowerMenuRequested,
+    /// Apply this night light command in the Wayland frontend (`Super+Shift+N`).
+    NightLightRequested(NightCommand),
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
@@ -373,6 +378,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
             Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Sleep))
         }
         (false, true, KeySymbol::Letter('b' | 'B')) => Some(CompositorAction::BlankScreens),
+        (false, true, KeySymbol::Letter('n' | 'N')) => Some(CompositorAction::ToggleNightLight),
         (false, false, KeySymbol::Escape) => Some(CompositorAction::OpenPowerMenu),
         (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
         (false, true, KeySymbol::Return) => {
@@ -627,6 +633,7 @@ mod tests {
             (ss, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Idle)),
             (sc, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Sleep)),
             (ss, Letter('b'), A::BlankScreens),
+            (ss, Letter('n'), A::ToggleNightLight),
             (s, KeySymbol::Escape, A::OpenPowerMenu),
             (s, Return, A::SpawnTerminal),
             (ss, Return, A::ToggleScratchpad("terminal".to_owned())),
@@ -675,6 +682,39 @@ mod tests {
             chord.and_then(|(m, k)| resolve_keybind(m, k)),
             Some(CompositorAction::OpenNotePopup)
         );
+    }
+
+    #[test]
+    fn the_night_light_chord_is_exact_and_reaches_the_toggle_outcome()
+    -> Result<(), trellis_proto::ProtoError> {
+        for mods in [
+            KeyModifiers::SUPER_CTRL,
+            KeyModifiers::SUPER_CTRL_SHIFT,
+            KeyModifiers::SUPER_SHIFT.with_alt(),
+            KeyModifiers::NONE.with_shift(),
+        ] {
+            assert_eq!(resolve_keybind(mods, KeySymbol::Letter('n')), None);
+        }
+        let mut core = crate::CompositorCore::new(trellis_proto::TrellisConfig::default())?;
+        for key in ['n', 'N'] {
+            let action = resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter(key));
+            assert_eq!(action, Some(CompositorAction::ToggleNightLight));
+            assert_eq!(
+                action.map(|a| core.execute_action(a)),
+                Some(ActionOutcome::NightLightRequested(NightCommand::Toggle))
+            );
+        }
+        // The evdev path: LeftSuper (125) + LeftShift (42) + N (49).
+        let mut tracker = EvdevKeyTracker::default();
+        let _ = tracker.handle_evdev(125, true);
+        let _ = tracker.handle_evdev(42, true);
+        assert_eq!(
+            tracker
+                .handle_evdev(49, true)
+                .and_then(|(m, k)| resolve_keybind(m, k)),
+            Some(CompositorAction::ToggleNightLight)
+        );
+        Ok(())
     }
 
     #[test]
