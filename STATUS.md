@@ -210,6 +210,8 @@ checked. The full text of Session 19 and earlier is in the
   fails now): a choice made with the shortcut was dropped now and then, because the keeper saw the
   window end before it read the order (8 of 500); and a paste that came together with the end of
   the lock got nothing (2 of 40).
+- Accepted (fifth review of the clipboard list): if the session is locked again within microseconds
+  of an unlock, a program may be served a paste of an entry that it could read before the lock.
 - Not done: a copy or paste in a fullscreen terminal very likely still ends its fullscreen, because
   a new tiled window does so when it maps, not when it draws.
 
