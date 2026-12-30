@@ -112,7 +112,6 @@ use crate::actions::{
     WIDGETS_SHORTCUT,
 };
 use crate::headless_render::hit_test_bar_tag;
-use crate::key_table::KeyTable;
 use crate::locked_hint::LockedHint;
 use crate::logind::LogindBus;
 use crate::reload::{
@@ -142,6 +141,7 @@ mod dialogs;
 mod frame_pacing;
 mod fullscreen;
 mod idle_inhibit;
+mod key_sheet;
 mod keyboard_focus;
 mod layer_shell;
 mod layout_txn;
@@ -424,7 +424,7 @@ pub struct HeadlessWaylandState {
     /// Held shortcut keys and the `Super+Tab` cycle; see `window_keys`.
     window_keys: window_keys::WindowKeyState,
     /// The keyboard shortcuts in effect.
-    key_table: KeyTable,
+    shortcuts: key_sheet::Shortcuts,
     /// The lock we confirmed with `locked`; only it may end the session lock.
     confirmed_lock: Option<ConfirmedSessionLock>,
     /// Whether at least one lock surface has committed a frame during the active lock.
@@ -573,7 +573,7 @@ impl HeadlessWaylandState {
             lock_surfaces: Vec::new(),
             session_locked: false,
             window_keys: window_keys::WindowKeyState::default(),
-            key_table: KeyTable::built_in(),
+            shortcuts: key_sheet::Shortcuts::default(),
             confirmed_lock: None,
             lock_surface_committed: false,
             idle_tracker: IdleTracker::new(),
@@ -797,6 +797,7 @@ impl HeadlessWaylandState {
         let repeat_rate = i32::from(config.input.repeat_rate);
         let repeat_delay = i32::from(config.input.repeat_delay_ms);
         self.core.apply_config(config)?;
+        self.shortcuts.settings_applied = true;
         self.ask_for_light();
         self.night_light.look_again();
         self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
@@ -2907,6 +2908,8 @@ pub struct HeadlessWaylandServer {
     /// Program that locks the session, and the power menu's state.
     locker_program: PathBuf,
     power_menu: power_menu::PowerMenuLink,
+    /// The list of shortcuts, while it is open.
+    key_sheet: key_sheet::KeySheetLink,
     power_press: power_press::ButtonLink,
     /// Tells logind whether the session is locked; live backends only.
     locked_hint: Option<LockedHint>,
@@ -3043,6 +3046,7 @@ impl HeadlessWaylandServer {
             chat_panel: chat_panel::ChatPanelLink::default(),
             locker_program: PathBuf::from("trellis-shell"),
             power_menu: power_menu::PowerMenuLink::default(),
+            key_sheet: key_sheet::KeySheetLink::default(),
             power_press: power_press::ButtonLink::default(),
             locked_hint: None,
         })
@@ -3232,9 +3236,12 @@ impl HeadlessWaylandServer {
             self.display.flush_clients()?;
             return Ok(Some(ActionOutcome::RelayoutRequired));
         }
-        let Some(action) = self.state.key_table.resolve(mods, key) else {
+        let Some(action) = self.state.shortcuts.table.resolve(mods, key) else {
             return Ok(None);
         };
+        if action != CompositorAction::ToggleKeySheet {
+            self.close_key_sheet();
+        }
         let moves_focus = action.moves_focus();
         let outcome = match action {
             CompositorAction::ShowDesktop => match self.state.show_desktop_tap(mods, key) {
@@ -3286,6 +3293,7 @@ impl HeadlessWaylandServer {
             }
             ActionOutcome::NightLightRequested(cmd) => self.state.apply_night_light(cmd),
             ActionOutcome::PowerMenuRequested => self.open_power_menu(),
+            ActionOutcome::KeySheetRequested => self.toggle_key_sheet(),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("talk_to_ai") => self.talk_to_chat_panel(),
             ActionOutcome::ShellSignal("safe_mode") => {
@@ -4241,16 +4249,7 @@ impl HeadlessWaylandServer {
         let wanted_session = self
             .terminal_persistence
             .then(|| session.map_or_else(crate::persistence::new_session_name, str::to_owned));
-        let mut candidates: Vec<String> = Vec::new();
-        if let Ok(term) = std::env::var("TERMINAL")
-            && !term.trim().is_empty()
-        {
-            candidates.push(term);
-        }
-        for bin in ["foot", "kitty", "alacritty", "konsole", "wezterm"] {
-            candidates.push(bin.to_owned());
-        }
-        for bin in candidates {
+        for bin in key_sheet::terminal_programs() {
             let supports = crate::persistence::terminal_supports_sessions(&bin);
             if session.is_some() && self.terminal_persistence && !supports {
                 // Reattaching an existing session needs a terminal that can host it; a plain
@@ -4460,6 +4459,7 @@ impl HeadlessWaylandServer {
         self.state.tick_look();
         self.sync_chat_panel();
         self.sync_power_menu();
+        self.sync_key_sheet();
         self.poll_stay_awake_trigger();
         self.state.tick_night_light();
         self.state.refresh_idle_inhibit();

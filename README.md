@@ -108,7 +108,7 @@ sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
 ## First steps
 
 1. Choose "Trellis Desktop" on the login screen.
-2. `Super+Enter` opens a terminal, `Super+R` the launcher.
+2. `Super+Enter` opens a terminal, `Super+R` the launcher, `Super+S` the list of all shortcuts.
 3. `Super+2` shows tag 2; `Super+Shift+2` sends the window there.
 4. For the AI, sign in to [Claude Code](https://claude.com/claude-code) once (run `claude` in a
    terminal), then press `Super+Space`. Read [Security and privacy](#security-and-privacy) first.
@@ -131,7 +131,7 @@ enabled = true                             # speak replies; choose the voice in 
 
 ## Key bindings
 
-These are fixed for now. Letters are positions on a US keyboard.
+`Super+S` shows them on screen, as they are in effect. They are fixed for now. Letters are positions on a US keyboard.
 
 | Keys | Action |
 | :-- | :-- |
@@ -150,8 +150,8 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super+Shift+Space` | Float this window, or put it back into the tiling |
-| `Super` + left mouse button | Move a floating window; swap a tiled one with the tile you drag it onto |
-| `Super` + right mouse button | Resize a floating window at the nearest corner or side; between tiles, move the divider |
+| `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto |
+| `Super` + right drag | Resize a floating window at the nearest corner or side; between tiles, move the divider |
 | `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
 | `Super+Ctrl+D` | Show the desktop: the windows step out of view, and come back at the next press. Held, each further tap of `D` goes one step on: widgets only, wallpaper only, windows again |
 | **Tags** | |
@@ -168,6 +168,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+D` | The drawer with your widgets, open or close |
 | `Super+Shift+W` | Hide all widgets, or bring them back |
 | `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |
+| `Super+S` / `Super+F1` | All these shortcuts as a list; type to search it, `Escape` closes it |
 | **Session** | |
 | `Super+Shift+P` | Privacy Blackout on or off |
 | `Super+Shift+L` | Lock |
@@ -180,7 +181,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | Power button / `Super+Escape` | Power menu: lock, sleep, restart, shut down, log out |
 | `Super+Shift+E` | Log out, at once and without asking |
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
-| Volume, mute, microphone mute, brightness, play, next, previous, stop | What the key says, also while locked |
+| Media keys | Volume, mute, microphone mute, brightness, play, next, previous, stop; also while locked |
 | **On the cup in the bar** | |
 | Click | Stay awake: no idle lock, then no sleep either, then off |
 | Right-click | Its menu: for 30 minutes, 1 hour, 2 hours or no end; screen off; lock |

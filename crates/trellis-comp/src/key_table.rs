@@ -29,6 +29,7 @@
 //! the same description share a line.
 
 use trellis_proto::LayoutKind;
+use trellis_proto::key_sheet::{KeySheet, SheetGroup, SheetLine};
 use trellis_proto::stay_awake::StayAwakeLevel;
 
 use crate::actions::{CompositorAction, KeyModifiers, KeySymbol};
@@ -115,6 +116,25 @@ impl Shortcut {
         }
     }
 
+    /// [`Self::text`], with the program that opens where that is known.
+    fn words(&self, names: &SheetNames<'_>) -> String {
+        let program = match &self.keys {
+            Keys::One(_, CompositorAction::SpawnTerminal) => names.terminal,
+            Keys::One(_, CompositorAction::SpawnLauncher) => names.launcher,
+            _ => None,
+        };
+        let name = program
+            .and_then(|program| std::path::Path::new(program).file_name())
+            .map(|name| name.to_string_lossy());
+        name.map_or_else(
+            || self.text.to_owned(),
+            |name| {
+                let name: String = name.chars().filter(|c| !c.is_control()).take(24).collect();
+                format!("{} ({name})", self.text)
+            },
+        )
+    }
+
     /// The chord as people read it, with `main_key` as the name of the `Super` key:
     /// `Super+Shift+F`, `Super+1 … 9`.
     #[must_use]
@@ -153,7 +173,22 @@ fn key_name(key: KeySymbol) -> String {
         KeySymbol::Right => "→".to_owned(),
         KeySymbol::Up => "↑".to_owned(),
         KeySymbol::Down => "↓".to_owned(),
+        KeySymbol::Function(number) => format!("F{number}"),
     }
+}
+
+/// What the list for people says that is not in the table itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheetNames<'a> {
+    /// The name of the key the shortcuts call `Super`: another one in a nested session.
+    pub main_key: &'a str,
+    /// Trellis has the machine to itself, and so the keys without the main key as well: media
+    /// keys, power button, virtual terminals. A nested session leaves them to its host.
+    pub whole_machine: bool,
+    /// The program that opens as terminal, if known. A path is shortened to its name.
+    pub terminal: Option<&'a str>,
+    /// The launcher the user has set, if any.
+    pub launcher: Option<&'a str>,
 }
 
 /// The shortcuts in effect.
@@ -201,7 +236,7 @@ impl KeyTable {
     pub fn built_in() -> Self {
         use CompositorAction as A;
         use KeyGroup::{Open, Session, Tags, Windows};
-        use KeySymbol::{Escape, Return, Space, Tab};
+        use KeySymbol::{Escape, Function, Return, Space, Tab};
         use Keys::{Arrows, Digits, Elsewhere, One};
         use WindowAction as W;
         const NONE: KeyModifiers = KeyModifiers::NONE;
@@ -216,30 +251,30 @@ impl KeyTable {
             row(Windows, S, Arrows(W::Focus), "Window on that side, or the next screen"),
             row(Windows, S, One(Tab, A::Window(W::Switch { backward: false })), "Window used before; hold and tap on for more"),
             row(Windows, SS, One(Tab, A::Window(W::Switch { backward: true })), "The same, backwards"),
-            row(Windows, S, key('u', A::Window(W::FocusUrgent)), "Window that asks for attention"),
-            row(Windows, SS, Arrows(W::Swap), "Swap with the window on that side"),
+            row(Windows, S, key('u', A::Window(W::FocusUrgent)), "Urgent window"),
+            row(Windows, SS, Arrows(W::Swap), "Swap to that side"),
             row(Windows, SS, key('j', A::Window(W::SwapNext)), "Swap with the next window"),
-            row(Windows, SS, key('k', A::Window(W::SwapPrev)), "Swap with the previous window"),
+            row(Windows, SS, key('k', A::Window(W::SwapPrev)), "Swap with the one before"),
             row(Windows, SC, One(Return, A::Window(W::Promote)), "Make it the master window"),
             row(Windows, S, key('o', A::Window(W::SendToNextOutput)), "Send to the next screen"),
             row(Windows, S, key('c', A::CloseFocused), "Close the window"),
             row(Windows, SS, key('c', A::CloseFocused), "Close the window"),
             row(Windows, SS, key('q', A::CloseFocused), "Close the window"),
             row(Windows, SS, key('f', A::ToggleFullscreen), "Fullscreen on or off"),
-            hatch(Windows, SS, One(Space, A::ToggleFloating), "Float this window, or tile it again"),
+            hatch(Windows, SS, One(Space, A::ToggleFloating), "Float or tile the window"),
             row(Windows, S, key('h', A::AdjustMfact(-0.05)), "Master area narrower"),
             row(Windows, S, key('l', A::AdjustMfact(0.05)), "Master area wider"),
-            row(Windows, S, key('i', A::IncNmaster(1)), "One more window in the master area"),
-            row(Windows, S, key('d', A::IncNmaster(-1)), "One fewer window in the master area"),
+            row(Windows, S, key('i', A::IncNmaster(1)), "One more master window"),
+            row(Windows, S, key('d', A::IncNmaster(-1)), "One fewer master window"),
             row(Windows, S, key('t', A::SetLayout(LayoutKind::Tile)), "Tiled layout"),
             row(Windows, S, key('m', A::SetLayout(LayoutKind::Monocle)), "One window at a time"),
             row(Windows, S, key('f', A::SetLayout(LayoutKind::Floating)), "Floating layout"),
             row(Windows, SC, key('d', A::ShowDesktop), "Show the desktop; hold and tap on for more"),
-            row(Windows, S, Elsewhere(" + left mouse button"), "Move a window"),
-            row(Windows, S, Elsewhere(" + right mouse button"), "Resize a window"),
-            row(Windows, S, Elsewhere(", alone"), "Free the pointer from a game"),
+            row(Windows, S, Elsewhere(" + left drag"), "Move the window"),
+            row(Windows, S, Elsewhere(" + right drag"), "Resize the window"),
+            row(Windows, S, Elsewhere(", alone"), "Free a caught pointer"),
             row(Tags, S, Digits(A::ViewTag), "Show a tag"),
-            row(Tags, SC, Digits(A::ToggleViewTag), "Add a tag to the view, or remove it"),
+            row(Tags, SC, Digits(A::ToggleViewTag), "Add or remove a tag"),
             row(Tags, SS, Digits(A::SendFocusedToTag), "Send the window to a tag"),
             row(Tags, SC, One(Tab, A::Window(W::ViewLastTags)), "Tags shown before"),
             row(Open, S, One(Return, A::SpawnTerminal), "Terminal"),
@@ -250,6 +285,8 @@ impl KeyTable {
             row(Open, SS, key('d', A::SpawnDrawer), "Drawer with your widgets"),
             row(Open, SS, key('w', A::ToggleWidgets), "Hide or show all widgets"),
             row(Open, SS, One(Return, A::ToggleScratchpad("terminal".to_owned())), "Scratchpad terminal"),
+            row(Open, S, key('s', A::ToggleKeySheet), "This list"),
+            row(Open, S, One(Function(1), A::ToggleKeySheet), "This list"),
             hatch(Open, SS, key('g', A::ModifyOrGraftFocusedApp), ""),
             hatch(Session, SS, key('p', A::TogglePrivacyBlackout), "Privacy Blackout on or off"),
             hatch(Session, SS, key('l', A::LockSession), "Lock"),
@@ -263,7 +300,7 @@ impl KeyTable {
             hatch(Session, SCS, key('r', A::EnterSafeModeRollback), "Safe mode"),
             hatch(Session, SS, key('e', A::ExitSession), "Log out at once"),
             row(Session, CA, Elsewhere("+F1 … F12"), "Another virtual terminal"),
-            row(Session, NONE, Elsewhere("Volume, mute, microphone mute, brightness, play, next, previous, stop"), "What the key says"),
+            row(Session, NONE, Elsewhere("Media keys"), "Volume, microphone, brightness, music"),
         ];
         Self { shortcuts }
     }
@@ -289,6 +326,36 @@ impl KeyTable {
                 .find_map(|shortcut| shortcut.action(mods, key))
         };
         first(true).or_else(|| first(false))
+    }
+
+    /// The table as a list for people. Neighbours that do the same share an entry.
+    #[must_use]
+    pub fn sheet(&self, names: &SheetNames<'_>) -> KeySheet {
+        let groups = KeyGroup::ALL.into_iter().map(|group| {
+            let mut lines: Vec<SheetLine> = Vec::new();
+            for shortcut in self.shortcuts.iter().filter(|line| line.group == group) {
+                let ours = names.whole_machine || shortcut.mods.super_key();
+                if shortcut.text.is_empty() || !ours {
+                    continue;
+                }
+                let chord = shortcut.chord(names.main_key);
+                let text = shortcut.words(names);
+                match lines.last_mut() {
+                    Some(last) if last.text == text => last.chords.push(chord),
+                    _ => lines.push(SheetLine {
+                        chords: vec![chord],
+                        text,
+                    }),
+                }
+            }
+            SheetGroup {
+                title: group.title().to_owned(),
+                lines,
+            }
+        });
+        KeySheet {
+            groups: groups.filter(|group| !group.lines.is_empty()).collect(),
+        }
     }
 }
 

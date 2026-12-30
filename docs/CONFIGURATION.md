@@ -218,6 +218,17 @@ A game or 3D program can keep the pointer in its window or in place. Press `Supe
 click in the window to return it. The lock screen, a menu, the chat panel and switching windows free
 it too.
 
+### Keyboard shortcuts
+
+`Super+S` or `Super+F1` lists all shortcuts, grouped, in a window over the screen. Type to search
+by what they do or by key; `Escape`, the same shortcut or a click outside closes it. Another
+shortcut closes it too, and runs; one that chooses or moves a window has to be pressed again.
+What does not fit scrolls with the wheel, the arrow keys, `Page Up` and `Page Down`.
+
+The list comes from the running compositor, so it shows what is in effect: the terminal that
+opens, the launcher set in `[launcher] command`, and `Alt` in place of `Super` in a nested
+session. The shortcuts themselves cannot be changed yet.
+
 ### Power button
 
 A press opens the power menu; `Super+Escape` opens it too, whatever `power_button_menu` says. On

@@ -19,6 +19,7 @@ fn all_keys() -> Vec<KeySymbol> {
         KeySymbol::Up,
         KeySymbol::Down,
     ]);
+    keys.extend((0..=13).map(KeySymbol::Function));
     keys
 }
 
@@ -176,6 +177,13 @@ fn old_resolve_window_key(mods: KeyModifiers, key: KeySymbol) -> Option<WindowAc
         .map(|line| line.action)
 }
 
+/// The chords added since then, which had no meaning before.
+const NEW: [(KeyModifiers, KeySymbol); 3] = [
+    (KeyModifiers::SUPER, KeySymbol::Letter('s')),
+    (KeyModifiers::SUPER, KeySymbol::Letter('S')),
+    (KeyModifiers::SUPER, KeySymbol::Function(1)),
+];
+
 #[test]
 fn every_chord_does_what_it_did_before_the_table() {
     let table = KeyTable::built_in();
@@ -183,6 +191,14 @@ fn every_chord_does_what_it_did_before_the_table() {
     for mods in all_mods() {
         for key in all_keys() {
             let old = old_resolve_keybind(mods, key);
+            if NEW.contains(&(mods, key)) {
+                assert_eq!(old, None, "{mods:?}+{key:?} was free");
+                assert_eq!(
+                    table.resolve(mods, key),
+                    Some(CompositorAction::ToggleKeySheet)
+                );
+                continue;
+            }
             assert_eq!(table.resolve(mods, key), old, "{mods:?}+{key:?}");
             assert_eq!(crate::resolve_keybind(mods, key), old, "{mods:?}+{key:?}");
             bound += usize::from(old.is_some());
@@ -228,7 +244,9 @@ fn an_escape_hatch_wins_wherever_the_other_line_is() {
     }
     for mods in all_mods() {
         for key in all_keys() {
-            assert_eq!(table.resolve(mods, key), old_resolve_keybind(mods, key));
+            if !NEW.contains(&(mods, key)) {
+                assert_eq!(table.resolve(mods, key), old_resolve_keybind(mods, key));
+            }
         }
     }
     let hatches = table.shortcuts.iter().filter(|line| line.fixed).count();
@@ -298,8 +316,97 @@ fn a_chord_is_written_with_the_key_that_is_the_main_one() {
         "Alt+J",
         "Alt+Ctrl+Enter",
         "Alt+Shift+←/→/↑/↓",
-        "Alt + left mouse button",
+        "Alt + left drag",
     ] {
         assert!(has("Alt", chord), "{chord}");
     }
+}
+
+const NAMES: SheetNames<'_> = SheetNames {
+    main_key: "Super",
+    whole_machine: true,
+    terminal: None,
+    launcher: None,
+};
+
+/// The chords and texts of `sheet`.
+fn entries(sheet: &KeySheet) -> Vec<(String, String)> {
+    let lines = sheet.groups.iter().flat_map(|group| &group.lines);
+    lines
+        .flat_map(|line| {
+            line.chords
+                .iter()
+                .map(|chord| (chord.clone(), line.text.clone()))
+        })
+        .collect()
+}
+
+#[test]
+fn the_list_has_every_line_of_the_table_that_has_a_text() -> Result<(), serde_json::Error> {
+    let table = KeyTable::built_in();
+    let sheet = table.sheet(&NAMES);
+    let shown = entries(&sheet);
+    let mut expected = 0;
+    for shortcut in table
+        .shortcuts()
+        .iter()
+        .filter(|line| !line.text.is_empty())
+    {
+        let entry = (shortcut.chord("Super"), shortcut.text.to_owned());
+        assert!(shown.contains(&entry), "{entry:?}");
+        expected += 1;
+    }
+    assert_eq!(shown.len(), expected);
+    let close = sheet.groups.iter().flat_map(|group| &group.lines);
+    let close: Vec<_> = close
+        .filter(|line| line.text == "Close the window")
+        .collect();
+    assert_eq!(close.len(), 1, "chords that do the same share a line");
+    assert_eq!(close.first().map(|line| line.chords.len()), Some(3));
+    assert!(!trellis_proto::key_sheet::encode(&sheet)?.contains("Super+Shift+G"));
+    Ok(())
+}
+
+#[test]
+fn a_shortcut_that_changes_or_goes_changes_the_list() {
+    let mut table = KeyTable::built_in();
+    table.shortcuts.retain(|line| line.text != "Launcher");
+    for line in &mut table.shortcuts {
+        if line.text == "Terminal" {
+            line.keys = Keys::One(KeySymbol::Letter('z'), CompositorAction::SpawnTerminal);
+        }
+    }
+    let shown = entries(&table.sheet(&NAMES));
+    assert!(shown.contains(&("Super+Z".to_owned(), "Terminal".to_owned())));
+    assert!(
+        !shown
+            .iter()
+            .any(|(chord, _)| chord == "Super+R" || chord == "Super+Enter")
+    );
+    let enter = table.resolve(KeyModifiers::SUPER, KeySymbol::Return);
+    assert_eq!(enter, None);
+}
+
+#[test]
+fn a_nested_session_names_its_own_key_and_leaves_out_the_hosts() {
+    let sheet = KeyTable::built_in().sheet(&SheetNames {
+        main_key: "Alt",
+        whole_machine: false,
+        terminal: Some("/usr/bin/kitty"),
+        launcher: Some("fuzzel\n"),
+    });
+    let shown = entries(&sheet);
+    for (chord, text) in [
+        ("Alt+Enter", "Terminal (kitty)"),
+        ("Alt+R", "Launcher (fuzzel)"),
+    ] {
+        assert!(
+            shown.contains(&(chord.to_owned(), text.to_owned())),
+            "{shown:?}"
+        );
+    }
+    assert!(
+        shown.iter().all(|(chord, _)| chord.starts_with("Alt")),
+        "{shown:?}"
+    );
 }

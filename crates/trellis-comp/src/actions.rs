@@ -177,6 +177,8 @@ pub enum KeySymbol {
     Up,
     /// Down arrow key.
     Down,
+    /// Function key `F1` to `F12`.
+    Function(u8),
 }
 
 /// Typed action dispatched to [`crate::CompositorCore`] or emitted to `trellis-supervisor`.
@@ -258,6 +260,8 @@ pub enum CompositorAction {
     Window(crate::window_keys::WindowAction),
     /// Turn the night light on or off (`Super+Shift+N`). See [`crate::night_light`].
     ToggleNightLight,
+    /// Open or close the list of all shortcuts (`Super+S`, `Super+F1`).
+    ToggleKeySheet,
 }
 
 impl CompositorAction {
@@ -314,6 +318,8 @@ pub enum ActionOutcome {
     PowerMenuRequested,
     /// Apply this night light command in the Wayland frontend (`Super+Shift+N`).
     NightLightRequested(NightCommand),
+    /// Request the Wayland frontend to open or close the list of all shortcuts (`Super+S`).
+    KeySheetRequested,
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
@@ -477,6 +483,18 @@ pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
         49 => Some(KeySymbol::Letter('n')),
         50 => Some(KeySymbol::Letter('m')),
         57 => Some(KeySymbol::Space),
+        59 => Some(KeySymbol::Function(1)),
+        60 => Some(KeySymbol::Function(2)),
+        61 => Some(KeySymbol::Function(3)),
+        62 => Some(KeySymbol::Function(4)),
+        63 => Some(KeySymbol::Function(5)),
+        64 => Some(KeySymbol::Function(6)),
+        65 => Some(KeySymbol::Function(7)),
+        66 => Some(KeySymbol::Function(8)),
+        67 => Some(KeySymbol::Function(9)),
+        68 => Some(KeySymbol::Function(10)),
+        87 => Some(KeySymbol::Function(11)),
+        88 => Some(KeySymbol::Function(12)),
         _ => None,
     }
 }

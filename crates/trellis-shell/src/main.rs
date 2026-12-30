@@ -11,6 +11,7 @@ use trellis_shell::bar_loop::{BarOptions, run_bar};
 use trellis_shell::chat::run_chat_panel;
 use trellis_shell::gallery::{run_drawer, toggle_widgets};
 use trellis_shell::ipc_client::LiveShellState;
+use trellis_shell::key_sheet::run_key_sheet;
 use trellis_shell::launcher::{exec_app, run_terminal_launcher};
 use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
@@ -81,6 +82,11 @@ struct Cli {
     #[arg(long)]
     power_menu: bool,
 
+    /// Show the keyboard shortcuts (`Super+S`; started by `trellis-comp`, which writes the list to
+    /// its stdin).
+    #[arg(long)]
+    keys: bool,
+
     /// Show the desktop widgets (started with the session; see `trellis_shell::widgets`).
     #[arg(long)]
     widgets: bool,
@@ -95,7 +101,7 @@ struct Cli {
     widget_tool: bool,
 
     /// Explicit Wayland socket path for `--layer-shell`, `--widgets`, `--toggle-widgets`,
-    /// `--drawer`, `--chat` and `--power-menu` (defaults to `WAYLAND_DISPLAY`).
+    /// `--drawer`, `--chat`, `--power-menu` and `--keys` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
     wayland_socket: Option<PathBuf>,
 
@@ -153,6 +159,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if cli.lock {
         run_default_screen_locker()?;
+        return Ok(());
+    }
+
+    if cli.keys {
+        run_key_sheet(cli.wayland_socket.as_deref())?;
         return Ok(());
     }
 

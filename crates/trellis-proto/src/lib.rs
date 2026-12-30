@@ -42,6 +42,7 @@
 //! - **AI actions ([`ai_actions`]):** the closed list of things the desktop's AI may do, the
 //!   `[ai.actions]` permission groups, and the audit-log entry.
 //! - **Power menu ([`power_menu`]):** the lines between the compositor and its power menu.
+//! - **List of shortcuts ([`key_sheet`]):** what the compositor hands to the window that shows them.
 //! - **Installed applications ([`desktop_apps`]):** finding an application by desktop-file id.
 //!
 //! ## What This Crate Intentionally Does NOT Own
@@ -74,6 +75,7 @@ pub mod documents;
 pub mod error;
 pub mod file_change;
 pub mod ipc;
+pub mod key_sheet;
 pub mod known_apps;
 pub mod launcher_config;
 #[cfg(feature = "tokio")]
