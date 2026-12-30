@@ -2,7 +2,8 @@
 //!
 //! What must hold: what an X11 program copied can be pasted by X11 and Wayland programs after
 //! it closed, and what a Wayland program copied can be pasted by an X11 program after it
-//! closed. Uses `xclip`, `wl-copy` and `wl-paste`; without them, `Xwayland` or `xmessage`
+//! closed. What an X11 program copies while the session is locked reaches nobody, and the
+//! clipboard from before is there again afterwards, for X11 programs too. Uses `xclip`, `wl-copy` and `wl-paste`; without them, `Xwayland` or `xmessage`
 //! the test passes without checking anything, like the other X11 tests.
 
 use std::error::Error;
@@ -13,8 +14,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use clipboard_support::lock::Lock;
 use trellis_comp::{HeadlessWaylandServer, XWaylandRuntime};
 use trellis_proto::TrellisConfig;
+
+mod clipboard_support;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -170,6 +174,34 @@ impl Fixture {
 
     /// Lets `copier` copy `text`, gives the keeper time to read it, and ends the program.
     fn copy_then_close(&mut self, copier: &mut Command, text: &str) -> TestResult {
+        let mut child = self.copy(copier, text)?;
+        child.kill()?;
+        let _ = child.wait();
+        // The clipboard goes empty and the keeper takes over.
+        self.wait(Duration::from_millis(1000))
+    }
+}
+
+/// Everything the test uses is installed.
+fn can_run() -> bool {
+    ["Xwayland", "xmessage", "xclip", "wl-copy", "wl-paste"]
+        .into_iter()
+        .all(binary_available)
+}
+
+impl Fixture {
+    /// An X11 program that copies what it is given.
+    fn xclip(&self) -> Command {
+        let mut xclip = Command::new("xclip");
+        xclip
+            .args(["-selection", "clipboard", "-in", "-quiet"])
+            .env("DISPLAY", &self.x_display)
+            .env_remove("WAYLAND_DISPLAY");
+        xclip
+    }
+
+    /// Starts `copier` with `text` and gives the keeper time to read it.
+    fn copy(&mut self, copier: &mut Command, text: &str) -> Result<Child, Box<dyn Error>> {
         let mut child = copier
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -179,29 +211,44 @@ impl Fixture {
             stdin.write_all(text.as_bytes())?;
         }
         self.wait(Duration::from_millis(1500))?;
-        child.kill()?;
-        let _ = child.wait();
-        // The clipboard goes empty and the keeper takes over.
-        self.wait(Duration::from_millis(1000))
+        Ok(child)
     }
 }
 
 #[test]
+fn an_x11_program_cannot_change_the_clipboard_while_locked() -> TestResult {
+    if !can_run() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start()?;
+    let mut xclip = fx.xclip();
+    let mut first = fx.copy(&mut xclip, "before")?;
+
+    // Its program closes while locked, and another one copies.
+    let lock = Lock::close(&mut fx.server)?;
+    first.kill()?;
+    let _ = first.wait();
+    fx.wait(Duration::from_millis(300))?;
+    let mut second = fx.copy(&mut xclip, "while locked")?;
+    lock.open(&mut fx.server)?;
+    fx.wait(Duration::from_millis(1000))?;
+    let pasted = (fx.wayland_paste(), fx.x11_paste());
+    let _ = second.kill();
+    let _ = second.wait();
+    assert_eq!(pasted.0?, "before", "to Wayland");
+    assert_eq!(pasted.1?, "before", "to X11");
+    Ok(())
+}
+
+#[test]
 fn copies_stay_when_their_program_closes_from_and_to_x11() -> TestResult {
-    if !["Xwayland", "xmessage", "xclip", "wl-copy", "wl-paste"]
-        .into_iter()
-        .all(binary_available)
-    {
+    if !can_run() {
         return Ok(());
     }
     let mut fx = Fixture::start()?;
 
     // An X11 program copies and closes.
-    let mut xclip = Command::new("xclip");
-    xclip
-        .args(["-selection", "clipboard", "-in", "-quiet"])
-        .env("DISPLAY", &fx.x_display)
-        .env_remove("WAYLAND_DISPLAY");
+    let mut xclip = fx.xclip();
     fx.copy_then_close(&mut xclip, "from-x11")?;
     assert_eq!(
         fx.x11_paste()?,

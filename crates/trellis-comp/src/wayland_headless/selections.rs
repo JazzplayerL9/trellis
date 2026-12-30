@@ -5,8 +5,8 @@
 //!   last, pasted with the middle button.
 //!
 //! Both follow the same rules. A client is offered a selection only while it has the keyboard,
-//! and an X11 program can read one only while an X11 window has it; nobody but the lock screen
-//! while the session is locked. Data goes straight from one program to the other; the
+//! and an X11 program can read one only while an X11 window has it; nobody at all while the
+//! session is locked. Who may set one is in `selection_policy`. Data goes straight from one program to the other; the
 //! compositor does not keep any.
 //!
 //! One rule differs: copying lifts the mask that Privacy Blackout leaves on the clipboard for
@@ -20,7 +20,6 @@
 
 use std::os::unix::io::OwnedFd;
 
-use smithay::delegate_primary_selection;
 use smithay::input::Seat;
 use smithay::reexports::wayland_server::{Client, DisplayHandle};
 use smithay::wayland::selection::data_device::{
@@ -39,6 +38,35 @@ use super::HeadlessWaylandState;
 
 /// The most pastes that may wait for an X11 program at a time.
 const MAX_PENDING_X11_SENDS: usize = 64;
+
+/// The selections as far as X11 programs have a part in them.
+#[derive(Debug, Default)]
+pub struct X11Selections {
+    /// Bounded queue of Wayland-client paste requests targeting an X11 clipboard owner,
+    /// drained on the `XWayland` calloop thread inside [`crate::XWaylandRuntime::dispatch`]
+    /// so [`HeadlessWaylandState`] stays `Send`.
+    pub(crate) pending_sends: Vec<(SelectionTarget, String, OwnedFd)>,
+    clipboard: X11Selection,
+    primary: X11Selection,
+}
+
+/// What is needed to give X11 programs a selection from before a lock back.
+#[derive(Debug, Default)]
+struct X11Selection {
+    /// The types of the last selection by a Wayland program, `None` if it was cleared.
+    types: Option<Vec<String>>,
+    /// An X11 program took the selection while the session was locked.
+    taken_while_locked: bool,
+}
+
+impl X11Selections {
+    const fn of(&mut self, ty: SelectionTarget) -> &mut X11Selection {
+        match ty {
+            SelectionTarget::Clipboard => &mut self.clipboard,
+            SelectionTarget::Primary => &mut self.primary,
+        }
+    }
+}
 
 /// Offers both selections to `client`, which got the keyboard, and to nobody else.
 pub(super) fn set_selection_focus(
@@ -68,12 +96,14 @@ impl HeadlessWaylandState {
     /// Publishes an X11 selection to native Wayland clients.
     pub(crate) fn on_x11_new_selection(&mut self, ty: SelectionTarget, mime_types: Vec<String>) {
         if self.session_locked {
+            self.x11_selections.of(ty).taken_while_locked = true;
             return;
         }
         if ty == SelectionTarget::Clipboard {
             self.tell_keeper(false);
             if let Some(keeper) = &mut self.keeper {
                 keeper.owns_clipboard = false;
+                keeper.choice.a_program_copied();
             }
         }
         let (display, seat) = (&self.display_handle, &self.seat);
@@ -86,6 +116,44 @@ impl HeadlessWaylandState {
             }
             SelectionTarget::Primary => set_primary_selection(display, seat, mime_types, ()),
         }
+    }
+
+    /// The session was unlocked: a selection that an X11 program took meanwhile is taken from it
+    /// again. X11 programs get the one from before, or none if that was by an X11 program too,
+    /// which can no longer deliver it.
+    pub(super) fn settle_x11_selections(&mut self) {
+        for ty in [SelectionTarget::Clipboard, SelectionTarget::Primary] {
+            let selection = self.x11_selections.of(ty);
+            if !std::mem::take(&mut selection.taken_while_locked) {
+                continue;
+            }
+            let types = selection.types.clone();
+            let by_x11 = match ty {
+                SelectionTarget::Clipboard => current_data_device_selection_userdata(&self.seat),
+                SelectionTarget::Primary => current_primary_selection_userdata(&self.seat),
+            }
+            .is_some();
+            self.on_x11_cleared_selection(ty);
+            if let Some(xwm) = &mut self.xwm
+                && let Err(err) = xwm.new_selection(ty, types.filter(|_| !by_x11))
+            {
+                debug!(error = %err, selection = ?ty, "X11 programs kept a selection from the lock");
+            }
+        }
+    }
+
+    /// Whether the clipboard holds nothing. Smithay tells only when it is asked for the
+    /// content, so this asks for a type that nobody has.
+    pub(super) fn clipboard_is_empty(&self) -> bool {
+        use smithay::wayland::selection::data_device::SelectionRequestError::NoSelection;
+        let Ok(nowhere) = std::fs::OpenOptions::new().write(true).open("/dev/null") else {
+            return false;
+        };
+        let nothing = "application/x-trellis-nothing".to_owned();
+        matches!(
+            request_data_device_client_selection(&self.seat, nothing, nowhere.into()),
+            Err(NoSelection)
+        )
     }
 
     /// Clears a Wayland selection only if it is currently owned by the `XWayland` bridge.
@@ -130,7 +198,7 @@ impl HeadlessWaylandState {
 
     /// Drops any pending Wayland→X11 transfer FDs and clears any X11-owned Wayland selection.
     pub(crate) fn on_x11_disconnected_selection(&mut self) {
-        self.pending_x11_selection_sends.clear();
+        self.x11_selections.pending_sends.clear();
         self.on_x11_cleared_selection(SelectionTarget::Clipboard);
         self.on_x11_cleared_selection(SelectionTarget::Primary);
     }
@@ -145,32 +213,34 @@ impl SelectionHandler for HeadlessWaylandState {
         source: Option<SelectionSource>,
         _seat: Seat<Self>,
     ) {
-        let by_a_program = source
-            .as_ref()
-            .is_some_and(super::clipboard_keeper::is_a_programs_copy);
+        let by_the_keeper = self.keeper.as_ref().is_some_and(|keeper| keeper.setting);
+        let by_a_program = source.is_some() && !by_the_keeper;
         if ty == SelectionTarget::Clipboard {
             // An empty selection set by a program is a clear on purpose; one that is gone with
             // its program never comes through here.
-            self.tell_keeper(source.is_none());
+            self.tell_keeper(source.is_none() && !by_the_keeper);
             if let Some(keeper) = &mut self.keeper {
-                keeper.owns_clipboard = source.is_some() && !by_a_program;
+                keeper.owns_clipboard = source.is_some() && by_the_keeper;
+                if !by_the_keeper {
+                    keeper.choice.a_program_copied();
+                }
             }
         }
         // Only a real new copy (a source with content) lifts the post-blackout mask; clearing
         // the clipboard (`source == None`) must not.
         // Nor may the keeper's offer of what a closed program had copied: that is no copy by
-        // the user. Anything not known to be a program's counts as the keeper's.
+        // the user.
         if ty == SelectionTarget::Clipboard && by_a_program {
             self.core.privacy_gate_mut().notify_user_clipboard_copy();
         }
+        let mimes = source.map(|s| s.mime_types());
+        self.x11_selections.of(ty).types.clone_from(&mimes);
         if !self.session_locked
             && self.x11_display.is_some()
             && let Some(ref mut xwm) = self.xwm
+            && let Err(err) = xwm.new_selection(ty, mimes)
         {
-            let mimes = source.map(|s| s.mime_types());
-            if let Err(err) = xwm.new_selection(ty, mimes) {
-                debug!(error = %err, selection = ?ty, "failed forwarding a selection to X11Wm");
-            }
+            debug!(error = %err, selection = ?ty, "failed forwarding a selection to X11Wm");
         }
     }
 
@@ -185,8 +255,8 @@ impl SelectionHandler for HeadlessWaylandState {
         if self.session_locked || self.x11_display.is_none() || self.xwm.is_none() {
             return;
         }
-        if self.pending_x11_selection_sends.len() < MAX_PENDING_X11_SENDS {
-            self.pending_x11_selection_sends.push((ty, mime_type, fd));
+        if self.x11_selections.pending_sends.len() < MAX_PENDING_X11_SENDS {
+            self.x11_selections.pending_sends.push((ty, mime_type, fd));
         } else {
             warn!("dropping Wayland->X11 selection request: pending queue full");
         }
@@ -198,4 +268,3 @@ impl PrimarySelectionHandler for HeadlessWaylandState {
         &self.primary_selection_state
     }
 }
-delegate_primary_selection!(HeadlessWaylandState);

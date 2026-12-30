@@ -25,6 +25,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{TraversalAction, with_surface_tree_upward};
 use smithay::wayland::viewporter::ViewportCachedState;
+use trellis_proto::clipboard_list::CLIPBOARD_LIST_NAMESPACE;
 use trellis_proto::config::BarEdge;
 use trellis_proto::{Rect, WindowSummary, WmState};
 
@@ -264,6 +265,21 @@ impl HeadlessWaylandState {
         self.x11_menu_nodes(&mut nodes);
         self.popup_nodes(&look.for_popup(), &mut nodes);
         nodes.extend(layers);
+        nodes
+    }
+
+    /// [`Self::scene`] as screenshots, screen sharing and the AI get it: without the clipboard
+    /// list, which shows a line of everything that was copied.
+    #[must_use]
+    pub fn capture_scene(&self) -> Vec<SceneNode<'_>> {
+        let private: Vec<ObjectId> = self
+            .layer_surfaces
+            .iter()
+            .filter(|surface| layer_shell::has_namespace(surface, CLIPBOARD_LIST_NAMESPACE))
+            .map(|surface| surface.wl_surface().id())
+            .collect();
+        let mut nodes = self.scene();
+        nodes.retain(|node| !node.surfaces.iter().any(|s| private.contains(&s.id)));
         nodes
     }
 
@@ -704,7 +720,12 @@ impl HeadlessWaylandState {
     /// Draws the scene's `wl_shm` surfaces onto `fb` without the pointer. Windows that only
     /// have GPU buffers are skipped (there are no pixels for the CPU to read).
     pub fn composite_shm_windows_only(&self, fb: &mut Framebuffer) {
-        for node in self.scene() {
+        Self::composite_shm_nodes(self.scene(), fb);
+    }
+
+    /// Draws the `wl_shm` surfaces of `nodes` onto `fb`.
+    pub(super) fn composite_shm_nodes(nodes: Vec<SceneNode<'_>>, fb: &mut Framebuffer) {
+        for node in nodes {
             if !node.surfaces.iter().any(SceneSurface::is_shm) {
                 continue;
             }
