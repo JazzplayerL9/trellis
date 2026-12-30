@@ -175,7 +175,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.clipboard {
         // Before anything that was copied arrives; nothing is logged about what does not take,
         // as nobody reads it, and the keeper gives no more than a line of each entry.
-        let _ = trellis_clip::shield::harden_process();
+        let _ = trellis_sandbox::harden::harden_process();
         run_clipboard_list(cli.at, cli.say)?;
         return Ok(());
     }

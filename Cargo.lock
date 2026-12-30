@@ -4264,6 +4264,7 @@ dependencies = [
  "trellis-notify",
  "trellis-proto",
  "trellis-rhai-host",
+ "trellis-sandbox",
  "trellis-supervisor",
  "trellis-test-support",
  "trellis-tray",

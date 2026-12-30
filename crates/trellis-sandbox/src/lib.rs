@@ -33,6 +33,8 @@
 //!   sockets, no `AF_INET`/`AF_INET6` unless allowed, no `io_uring`, no `ptrace`, no x32.
 //! - **Descriptor handoff ([`handoff`])**: moves the supervisor's pre-connected socket from
 //!   stdin to fd ≥ 3, seals every other descriptor before `exec`, and lets the helper claim it.
+//! - **Hardening ([`harden`])**: for a process that holds something private (what was copied):
+//!   no core dump, no debugger, no new privileges. It is not applied to helpers.
 //! - **Dialing ([`dialing`])**: for a trusted process that connects to known TCP ports itself.
 //! - **Launcher contract ([`args`])**: the versioned command line of `trellis-sandbox-exec`.
 //! - **The launcher binary (`trellis-sandbox-exec`)**: applies all of the above to itself,
@@ -60,6 +62,7 @@ pub mod args;
 pub mod dialing;
 pub mod enforce;
 pub mod handoff;
+pub mod harden;
 pub mod policy;
 pub mod seccomp;
 
