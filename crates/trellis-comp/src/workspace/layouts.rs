@@ -359,6 +359,52 @@ mod tests {
     }
 
     #[test]
+    fn a_request_changes_the_output_it_names_and_no_other() -> Result<(), ProtoError> {
+        let mut core = core("")?;
+        let right = Rect { x: 1920, ..SCREEN };
+        core.connect_output("HDMI-A-1", right);
+        let focused = core.focused_output.clone();
+        assert_eq!(focused.as_deref(), Some("eDP-1"));
+        let layouts = |core: &CompositorCore| -> Vec<(String, String)> {
+            let outputs = core.export_wm_state().outputs.into_iter();
+            outputs
+                .map(|out| (out.name, out.layout.to_string()))
+                .collect()
+        };
+        let both = |edp: &str, hdmi: &str| {
+            vec![
+                ("HDMI-A-1".to_owned(), hdmi.to_owned()),
+                ("eDP-1".to_owned(), edp.to_owned()),
+            ]
+        };
+        let mut ask = |change, output: &str| {
+            let output = output.to_owned();
+            let changed = core.change_layout(&LayoutRequest { change, output });
+            (changed, layouts(&core))
+        };
+        let max = LayoutChange::Set(LayoutId::literal("max"));
+        assert_eq!(ask(max, "HDMI-A-1"), (true, both("tile", "monocle")));
+        assert_eq!(
+            ask(LayoutChange::Previous, "eDP-1"),
+            (true, both("floating", "monocle"))
+        );
+        assert_eq!(
+            ask(LayoutChange::Next, "HDMI-A-1"),
+            (true, both("floating", "fullscreen"))
+        );
+        let nonesuch = LayoutChange::Set(LayoutId::literal("nonesuch"));
+        for (change, output) in [
+            (max, "DP-9"),
+            (LayoutChange::Next, "DP-9"),
+            (nonesuch, "eDP-1"),
+        ] {
+            assert_eq!(ask(change, output), (false, both("floating", "fullscreen")));
+        }
+        assert_eq!(core.focused_output, focused);
+        Ok(())
+    }
+
+    #[test]
     fn a_layout_that_does_not_exist_is_tile_everywhere() -> Result<(), ProtoError> {
         let mut core =
             core("[tiling]\ndefault_layout = \"nonesuch\"\n[tiling.tag_layouts]\n2 = \"max\"\n")?;

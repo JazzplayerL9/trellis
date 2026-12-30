@@ -26,7 +26,7 @@ use trellis_proto::config::{BarEdge, BarStyle};
 use wayland_client::protocol::{wl_shm, wl_surface};
 
 use super::{BarHitRegions, BarWidgetHit, LayerBarState, MAX_BUFFER_SCALE, TextSource};
-use super::{hit_test_bar_widgets, hit_test_tray};
+use super::{hit_test_bar_widgets, hit_test_tray, layout_menu, shown_output};
 use crate::canvas::Canvas;
 use crate::status_icons::describe;
 use crate::stay_awake;
@@ -52,6 +52,8 @@ const MAX_TEXT_W: u32 = 420;
 pub(super) enum Target {
     /// Volume, power, tools or AI status.
     Widget(BarWidgetHit),
+    /// The picture of the layout.
+    Layout,
     /// Stay-awake cup.
     Awake,
     /// The notification bell.
@@ -77,6 +79,9 @@ pub(super) fn target_at(x: f64, regions: &BarHitRegions) -> Option<(Target, (u32
     let inside = |span: &(u32, u32)| x >= f64::from(span.0) && x < f64::from(span.1);
     if let Some(span) = regions.notify.filter(inside) {
         return Some((Target::Bell, span));
+    }
+    if let Some(span) = regions.layout.filter(inside) {
+        return Some((Target::Layout, span));
     }
     regions
         .awake
@@ -163,6 +168,7 @@ impl LayerBarState {
         if self.menu.is_some() {
             self.dismiss_tooltip();
             self.sync_awake_menu();
+            self.sync_layout_menu();
             return;
         }
         let due = self
@@ -191,8 +197,9 @@ impl LayerBarState {
         let (target, span) = target_at(self.hover.x?, &self.hit_regions)?;
         let guard = self.shared.lock().ok()?;
         let snap = &guard.snapshot;
-        // The bell is an icon in every style, and the cup's words don't say what a click does.
-        let always = matches!(target, Target::Bell | Target::Awake);
+        // The bell and the layout are pictures in every style, and the cup's words don't say what
+        // a click does.
+        let always = matches!(target, Target::Bell | Target::Awake | Target::Layout);
         if snap.config.bar.style == BarStyle::Text && !always {
             return None;
         }
@@ -202,6 +209,10 @@ impl LayerBarState {
             Target::Widget(BarWidgetHit::Power) => describe::power(&snap.power),
             Target::Widget(BarWidgetHit::Tools) => describe::TOOLS.to_owned(),
             Target::Widget(BarWidgetHit::Ai) => describe::ai(&snap.ai, blackout),
+            Target::Layout => {
+                let usable = self.runtime_dir.is_some() && guard.stay_awake.is_some();
+                layout_menu::tooltip(shown_output(&snap.wm)?.layout, usable)
+            }
             Target::Bell => describe::notifications(self.popups.badge()?),
             Target::Awake => {
                 stay_awake::tooltip(guard.stay_awake.as_ref(), blackout, stay_awake::boot_secs())

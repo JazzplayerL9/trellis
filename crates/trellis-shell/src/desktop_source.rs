@@ -6,7 +6,8 @@
 //! `ext-foreign-toplevel-list-v1`) would let the bar run under another compositor; it would know
 //! less, and says so in its [`Caps`], so that the bar leaves a part out instead of guessing.
 //!
-//! The bar cannot change the desktop yet (its tags are not clickable), so neither can a source.
+//! A source only tells. What the bar can ask for (another layout, for one) goes to Trellis's
+//! compositor by a way of its own (`layer_shell/requests.rs`).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

@@ -230,8 +230,11 @@ mod tests {
             assert!(registry.contains(old), "{old}");
             assert_eq!(registry.info(old).map(|info| info.id), Some(old));
         }
+        let mut short = Vec::new();
         for info in registry.infos() {
-            assert!(!info.name.is_empty(), "{}", info.id);
+            assert!(!info.short_name().is_empty(), "{}", info.id);
+            assert!(!short.contains(&info.short_name()), "twice: {}", info.name);
+            short.push(info.short_name());
             assert!(
                 !info.symbol.is_empty() && info.symbol.is_ascii() && info.symbol.len() <= 5,
                 "{}: the symbol `{}` fits a bar with a plain font",
