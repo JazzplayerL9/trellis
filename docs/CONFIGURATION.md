@@ -468,14 +468,20 @@ program is gone.
 - Taking an entry pastes nothing; paste as usual.
 
 `·` stands for spaces at the start and end of a line and for more than one in a row, `↵` for the end
-of a line. The same thing copied again moves to the top.
+of a line, and `�` for characters that cannot be seen or only look like a space. Files are shown by
+name, unless the copy also has a text that is not just their paths: then that text is shown, as a
+terminal would get it. The same thing copied again moves to the top.
 
 **What is kept, and who sees it.**
 
-- Everything is in memory only: nothing is written to disk or to a log, and the AI does not see it. It
-  is gone when you log out. (Large pictures may be swapped out, if the system limits locked memory;
-  see `ulimit -l`.) The list is left out of screenshots, screen capture and what the AI sees of the
-  screen.
+- Trellis keeps it in memory only: it writes nothing of it to a file or a log, and the AI does not see
+  it. It is gone when you log out. The list is left out of screenshots, screen capture and what the AI
+  sees of the screen.
+- **Hibernation writes all memory to disk**, the copies included, and so does suspend-then-hibernate
+  after its time. Only an encrypted swap protects them there. `clear_on_lock = true` drops them
+  before, if the screen is locked before the computer sleeps.
+- Without hibernation, large copies may be swapped out if the system limits locked memory
+  (`ulimit -l`), and so may the lines shown in the open list.
 - A copy that a password manager marks as secret (`x-kde-passwordManagerHint`, set by KeePassXC and
   others) is never read or listed. This cannot be switched off. A password copied from a program that
   sets no such mark cannot be told from other text, and is in the list.
@@ -493,6 +499,9 @@ of a line. The same thing copied again moves to the top.
   X11 programs: what they clear comes back.
 - It relies on `kernel.yama.ptrace_scope` being 1 or more (the default on Arch). At 0, any of your
   programs can look into the others, and so read the clipboard too.
+- Also at 1, a program of yours that runs outside a sandbox can read what windows show: it can open
+  their shared memory through the compositor's entry in `/proc` (`/proc/<pid>/fd`). That includes the
+  list while it is open, and neither the capture rules nor Privacy Blackout stop it.
 
 ## Startup programs
 

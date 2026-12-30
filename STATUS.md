@@ -201,10 +201,13 @@ survives locking, and copy and paste are off while locked.
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
 | The keeper holds a list (`[clipboard] entries`, `enabled`, `clear_on_lock`) and serves it to a window; it may replace only an empty clipboard, its own offer, or what the user chose to replace: the race of the second review is gone. Nobody is offered or can set a selection while locked, X11 included | end to end with Wayland and X11 programs, headless | `1409d28` |
-| The window: `trellis-shell --clipboard`, one tap or hold and walk, search, `Delete`, "Clear all", small pictures; left out of captures | 12 end-to-end tests with the real window and keeper, headless; looked at as a picture | `fc53181` |
+| The window: `trellis-shell --clipboard`, one tap or hold and walk, search, `Delete`, "Clear all", small pictures; left out of captures | end-to-end tests with the real window and keeper, headless; looked at as a picture | `fc53181` |
 | X11 programs hear of a new selection at once. Before, a paste in an X11 program could find nothing until other X11 traffic came along (Smithay 0.7 does not flush the request); older than this branch | 48 runs under load without a failure, about 1 in 15 before | `f2dd9bd` |
 
-- Each new end-to-end test was seen failing with the code broken, by hand. mutants NOT RUN: asked not
+- Each new end-to-end test was seen failing with the code broken, by hand (two of them only after the
+  security review). Not caught by any test, as each is a second barrier: the list's own check for the
+  lock (locking turns on Privacy Blackout too) and the keeper's wait for the unlocking (the compositor
+  waits as well). mutants NOT RUN: asked not
   to on this branch. `verify.sh` as a whole not run.
 - Not done: a program that got an offer before the lock can still ask a *living* program for its
   content while locked (Smithay hands that through), and X11 programs can among themselves; the
@@ -213,7 +216,15 @@ survives locking, and copy and paste are off while locked.
 - A `trellis-reload` is enough in a session that already runs a keeper: the old one does not understand
   the new orders and ends, and the session starts the installed one (read in the code, not tried).
   The copy it kept is lost then. In a session from before the keeper, log in once.
-- Next: a security review of this branch, then hardware.
+- Security review of the list: "ship after fixes". Fixed: the window gets its Wayland connection as it
+  is started instead of looking for the socket; it is known by that and not by a namespace, so no other
+  program can hide from captures; text that comes with files is shown; a choice that the compositor
+  refuses changes nothing; clicks go by what was drawn; locking ends pastes under way; three small ones.
+  Documented only: hibernation writes the copies to disk. **Open:** any unsandboxed program of the
+  user can read windows' shared memory through `/proc/<pid>/fd` of `trellis-comp`; making it
+  non-dumpable is a step of its own, as it may affect `trellis-reload`. The other windows that
+  the compositor starts (power menu, list of shortcuts, chat) still connect by path.
+- Next: hardware.
 
 ### 2026-12-30 — Clipboard keeper (branch `clipboard`)
 
