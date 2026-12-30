@@ -106,6 +106,7 @@ For the AI, in this order:
 - [ ] Remaining `zbus` integrations: NetworkManager, BlueZ, AT-SPI semantic UI bridge, backlight, `wlr-gamma-control` night light, keyring
 - [x] `ext-session-lock-v1` compositor protocol in `trellis-comp` (auto-Privacy Blackout + lock-surface commit tracking + isolated Wayland E2E)
 - [x] `ext-idle-notify-v1` + PAM/`fprintd` screen locker client + `trellis-safe-shell` fallback locker & recovery UI
+- [x] Show desktop (`Super+Ctrl+D`): a view of the output without its windows, then without its widgets; held, further taps walk on, and a new press goes back (headless-tested; hardware check pending)
 - [x] Stay awake: `zwp_idle_inhibit_manager_v1`, `trellis-awake`, `Super+Shift+A` / `Super+Ctrl+A`, logind block inhibitor for the `sleep` level, bar indicator (headless-tested; hardware check pending)
 - [x] The stay-awake cup always on the bar, with clicks and a menu, and levels that end by themselves (`trellis-awake on --for 1h`) (headless-tested; hardware check pending)
 - [x] Dark screen while awake (`privacy.screen_off_awake_secs`, `trellis-awake blank`, `Super+Shift+B`; wakes unlocked with stay-awake on, locked with it off) and the battery valve that turns the `sleep` level off (headless-tested; hardware check pending)

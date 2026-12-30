@@ -8,7 +8,7 @@
 //! # What is held off, and when
 //! | Source | Idle lock | Idle screen-off | `ext-idle-notify` "idled" | Suspend / lid close |
 //! | :--- | :---: | :---: | :---: | :---: |
-//! | An app's idle inhibitor on a visible window | held | held | held (except `ignore_inhibit` input-idle notifications) | **not** held |
+//! | An app's idle inhibitor, on any workspace | held | held | held (except `ignore_inhibit` input-idle notifications) | **not** held |
 //! | `trellis-awake on` (`idle` level) | held | after `screen_off_awake_secs`, wakes unlocked | held | not held |
 //! | `trellis-awake sleep` (`sleep` level) | held | after `screen_off_awake_secs`, wakes unlocked | held | **held** (logind block inhibitor on `sleep:idle:handle-lid-switch`) |
 //!
@@ -18,7 +18,7 @@
 //! Only *automatic* actions are affected: `Super+Shift+L` and `trellis-shell --lock` still
 //! lock, and the lock screen still powers the displays off after
 //! `privacy.screen_off_locked_secs` (the lock screen covers every window, so no app inhibitor
-//! is visible then). Locking the session or engaging Privacy Blackout does not end
+//! counts then). Locking the session or engaging Privacy Blackout does not end
 //! stay-awake; the logind inhibitor stays held through both.
 //!
 //! A level can have an end (`--for 1h`, the bar's menu). [`StayAwake`] keeps it and turns itself
@@ -29,19 +29,29 @@
 //! When inhibition ends, the idle-lock countdown starts again from that moment, so the
 //! desktop never locks the instant a video ends.
 //!
+//! # An app's inhibitor counts on every workspace
+//! Until 2026-12-30 it counted only while its window was shown, as in sway. That fails with
+//! browsers. Chromium (`ui/ozone/platform/wayland/host/zwp_idle_inhibit_manager.cc`,
+//! BSD-3-Clause, behaviour only) keeps one inhibitor for the whole browser, on the window that
+//! had the focus when the last video started. With a video in each of two windows on two
+//! workspaces, the other window never asks, and its workspace locked in the middle of the video.
+//! On KDE and GNOME browsers can ask over D-Bus instead (`org.freedesktop.ScreenSaver`,
+//! `org.gnome.SessionManager`), which has no window and so holds everywhere. The price: a video
+//! that plays out of sight keeps the screen on. The bar's cup says which app it is.
+//!
 //! # Research (Rule #5)
 //! - **sway** (`sway/desktop/idle_inhibit_v1.c`, `sway_idle_inhibit_v1_is_active` /
 //!   `_check_active`, MIT): an application inhibitor counts only while its view is visible
 //!   (`view_is_visible`); with no view it is assumed invisible; a mapped layer surface on an
 //!   enabled output counts; while the session is locked only inhibitors on the lock surface
 //!   count. The result is "any active inhibitor" fed to `wlr_idle_notifier_v1_set_inhibited`,
-//!   which re-arms idle timers when inhibition ends. Trellis follows all four rules (without
-//!   lock-surface inhibitors, which the Trellis lock screen never creates).
+//!   which re-arms idle timers when inhibition ends. Trellis follows them except for the first
+//!   (see above), and without lock-surface inhibitors, which its lock screen never creates.
 //! - **niri** (`src/niri.rs`, `refresh_idle_inhibit`, GPL-3.0-or-later, behaviour only): keeps
 //!   a set of inhibiting surfaces, drops dead ones with `is_alive()` on every refresh (Smithay
 //!   reports `uninhibit` only for an explicit `destroy`, not for a client that disconnects),
 //!   and counts one only if it is shown on some output. Trellis refreshes the same way, every
-//!   pump.
+//!   pump, but does not ask whether it is shown.
 //! - **Hyprland** (`src/input/IdleInhibitor.cpp`, `recheckIdleInhibitorStatus`, BSD-3-Clause,
 //!   behaviour only): an inhibitor counts if its view is mapped (and not fully transparent),
 //!   searching each window's whole surface tree, so an inhibitor on a subsurface (a video

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use trellis_proto::{
-    LayoutKind, OutputState, ProtoError, Rect, TrellisConfig, WindowSummary, WmState,
+    LayoutKind, OutputState, ProtoError, Rect, ShowDesktop, TrellisConfig, WindowSummary, WmState,
 };
 
 use crate::actions::{ActionOutcome, CompositorAction, NOTE_POPUP_APP_ID, NoteTarget};
@@ -20,6 +20,7 @@ use crate::tags::TagMask;
 mod drag_ops;
 mod floating;
 mod fullscreen;
+mod show_desktop;
 mod window_ops;
 
 pub use window_ops::WindowPlacement;
@@ -89,6 +90,8 @@ struct ManagedOutput {
     last_focused_by_tag: BTreeMap<u16, u64>,
     /// Remembers `(layout, mfact, nmaster)` independently per tag-mask bitset.
     per_tag_layout: BTreeMap<u16, TagLayoutState>,
+    /// Set while the output shows its desktop instead of its windows; see [`show_desktop`].
+    desktop: Option<show_desktop::DesktopView>,
 }
 
 impl ManagedOutput {
@@ -276,6 +279,7 @@ impl CompositorCore {
                 mfact: self.config.tiling.mfact,
                 last_focused_by_tag: BTreeMap::new(),
                 per_tag_layout: BTreeMap::new(),
+                desktop: None,
             });
 
         if self.focused_output.is_none() {
@@ -365,6 +369,11 @@ impl CompositorCore {
         let decision = self.rules.evaluate(&spec.app_id, &spec.title, spec.kind);
 
         let tags = decision.tag_override.unwrap_or(selected_tags);
+        if tags.intersects(selected_tags) {
+            // A window that opens in view is seen, among the others and with their focus
+            // rules, whether or not it takes the focus itself.
+            let _ = self.end_show_desktop(&output_name);
+        }
         let geometry = if decision.floating && decision.center_on_map {
             center_rect(work_area, spec.initial_size.0, spec.initial_size.1)
         } else {
@@ -558,7 +567,15 @@ impl CompositorCore {
 
     /// Sets active focus to `window_id` (clearing its urgency flag and recording it in the
     /// output's per-tag focus history).
+    ///
+    /// A window on an output that shows its desktop brings the windows of that output back.
     pub fn focus_window(&mut self, window_id: Option<u64>) {
+        if let Some(win) = window_id.and_then(|id| self.windows.get(&id))
+            && let Some(out) = self.outputs.get_mut(&win.output)
+            && win.tags.intersects(out.selected_tags)
+        {
+            out.desktop = None;
+        }
         if let Some(id) = window_id
             && let Some((out_name, win_tags)) = self.windows.get_mut(&id).map(|win| {
                 win.urgent = false;
@@ -679,6 +696,8 @@ impl CompositorCore {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        // Going to a tag, the same one too, is asking for its windows.
+        let _ = self.leave_show_desktop(out_name);
         let default_mfact = self.config.tiling.mfact;
         let default_nmaster = self.config.tiling.nmaster;
         if let Some(fid) = self.focused_window
@@ -707,6 +726,7 @@ impl CompositorCore {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        let was_desktop = self.leave_show_desktop(out_name).is_some();
         let default_mfact = self.config.tiling.mfact;
         let default_nmaster = self.config.tiling.nmaster;
         if let Some(fid) = self.focused_window
@@ -725,7 +745,8 @@ impl CompositorCore {
         let keep_current = self
             .focused_window
             .is_some_and(|fid| self.is_window_visible_on(fid, out_name));
-        if !keep_current {
+        // With the desktop shown nobody had the focus; a window of another output keeps it.
+        if !keep_current && (!was_desktop || self.focused_window.is_none()) {
             self.focused_window = self.preferred_visible_window_on(out_name);
         }
         self.relayout_all();
@@ -802,7 +823,13 @@ impl CompositorCore {
 
     /// Cycles focus forward (`forward = true`) or backward (`forward = false`) across visible
     /// windows on the focused output.
+    ///
+    /// On an output that shows its desktop the windows come back instead, with the focus where
+    /// it was.
     pub fn cycle_focus(&mut self, forward: bool) {
+        if self.end_show_desktop_in_focus() {
+            return;
+        }
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
@@ -913,6 +940,9 @@ impl CompositorCore {
             CompositorAction::OpenNotePopup => self.note_popup_outcome(),
             CompositorAction::SpawnDrawer => ActionOutcome::SpawnDrawerRequested,
             CompositorAction::ToggleWidgets => ActionOutcome::ToggleWidgetsRequested,
+            CompositorAction::ShowDesktop => self
+                .toggle_show_desktop()
+                .map_or(ActionOutcome::NoOp, |_| ActionOutcome::RelayoutRequired),
             CompositorAction::LockSession => ActionOutcome::LockSessionRequested,
             CompositorAction::ToggleStayAwake(level) => ActionOutcome::StayAwakeRequested(
                 trellis_proto::stay_awake::AwakeCommand::Toggle(level),
@@ -931,6 +961,7 @@ impl CompositorCore {
     /// Toggles visibility of all windows assigned to named scratchpad `name`, moving shown
     /// scratchpads onto the currently focused output and active tags.
     pub fn toggle_scratchpad(&mut self, name: &str) {
+        let _ = self.end_show_desktop_in_focus();
         let focused_out = self.focused_output.clone();
         let active_tags = focused_out
             .as_ref()
@@ -1082,6 +1113,7 @@ impl CompositorCore {
                 layout: out.layout,
                 focused_title: focused_win.map(|w| w.title.clone()),
                 focused_app_id: focused_win.map(|w| w.app_id.clone()),
+                show_desktop: out.desktop.map_or(ShowDesktop::Off, |view| view.step()),
             });
         }
 
@@ -1157,7 +1189,8 @@ impl CompositorCore {
     }
 
     /// Whether window `id` is shown on its own output: on a selected tag there, not a hidden
-    /// scratchpad and not swallowed. Unknown ids are `false`. (A window stacked behind a
+    /// scratchpad and not swallowed, and the output is not showing its desktop instead
+    /// ([`Self::show_desktop`]). Unknown ids are `false`. (A window stacked behind a
     /// monocle or fullscreen window on the same tag still counts as shown.)
     #[must_use]
     pub fn is_window_shown(&self, id: u64) -> bool {
@@ -1173,7 +1206,12 @@ impl CompositorCore {
     }
 
     fn is_window_visible_on(&self, id: u64, output_name: &str) -> bool {
-        let Some(selected) = self.outputs.get(output_name).map(|o| o.selected_tags) else {
+        let Some(selected) = self
+            .outputs
+            .get(output_name)
+            .filter(|o| o.desktop.is_none())
+            .map(|o| o.selected_tags)
+        else {
             return false;
         };
         self.windows.get(&id).is_some_and(|w| {

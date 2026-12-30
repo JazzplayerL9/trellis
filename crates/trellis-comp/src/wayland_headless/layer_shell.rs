@@ -284,7 +284,8 @@ impl HeadlessWaylandState {
     /// the pointer use this order. A client is known by its namespace alone, so another program
     /// that calls itself the chat panel gets the same place.
     ///
-    /// A widget, whose looks an AI wrote, comes before everything else on its layer.
+    /// A widget, whose looks an AI wrote, comes before everything else on its layer. While the
+    /// output shows only its wallpaper the widgets are left out (see `show_desktop`).
     fn free_layers_in_paint_order(
         &self,
         above: bool,
@@ -292,7 +293,7 @@ impl HeadlessWaylandState {
         let mut found: Vec<(&LayerSurface, &CapturedShmBuffer, Layer)> = self
             .layer_surfaces
             .iter()
-            .filter(|ls| !is_trellis_bar(ls))
+            .filter(|ls| !is_trellis_bar(ls) && !self.is_hidden_widget(ls))
             .filter_map(|ls| {
                 let layer = cached_state(ls).layer;
                 let buf = self.shm_for(&ls.wl_surface().id())?;

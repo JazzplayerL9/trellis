@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use trellis_proto::{OutputState, Rect, WindowSummary, WmState};
+use trellis_proto::{OutputState, Rect, ShowDesktop, WindowSummary, WmState};
 
 /// How long the screen must be covered before they leave.
 pub const LEAVE_AFTER: Duration = Duration::from_millis(200);
@@ -22,18 +22,30 @@ pub const RETURN_AFTER: Duration = Duration::from_millis(700);
 /// Either it says it is fullscreen, or it is a floating window at least as large as the output,
 /// as games make them. A tiled one is not meant: where there is no bar, every single window is as
 /// large as the screen.
+///
+/// None does while the output shows its desktop instead of its windows.
 #[must_use]
 pub fn is_covered(wm: &WmState, name: &str) -> bool {
+    output_named(wm, name)
+        .is_some_and(|output| wm.windows.iter().any(|window| covers(window, output)))
+}
+
+/// How far the output `name` is showing its desktop instead of its windows (`Super+Ctrl+D`).
+#[must_use]
+pub fn desktop_shown(wm: &WmState, name: &str) -> ShowDesktop {
+    output_named(wm, name).map_or(ShowDesktop::Off, |output| output.show_desktop)
+}
+
+fn output_named<'a>(wm: &'a WmState, name: &str) -> Option<&'a OutputState> {
     // A lone output is the one the widgets are on, whatever it is called.
-    let output = match wm.outputs.as_slice() {
+    match wm.outputs.as_slice() {
         [only] => Some(only),
         several => several.iter().find(|o| o.name == name),
-    };
-    output.is_some_and(|output| wm.windows.iter().any(|window| covers(window, output)))
+    }
 }
 
 fn covers(window: &WindowSummary, output: &OutputState) -> bool {
-    let on_view = window.output == output.name && window.tag_mask & output.selected_tags != 0;
+    let on_view = window.output == output.name && window.tag_mask & output.window_tags() != 0;
     let state = (window.fullscreen, window.floating);
     on_view && fills(window.geometry, state, output.geometry)
 }
@@ -78,6 +90,13 @@ impl Aside {
             self.other_since = None;
         }
         self.aside
+    }
+
+    /// The windows are out of view at the user's wish: nothing to make way for, and no reason
+    /// to wait and see whether that lasts.
+    pub const fn stand_down(&mut self) {
+        self.aside = false;
+        self.other_since = None;
     }
 
     /// When [`Self::update`] may turn without anything else happening.
@@ -139,6 +158,61 @@ mod tests {
         assert!(is_covered(&wm, "HDMI-A-1") && !is_covered(&wm, "default"));
         assert!(!is_covered(&wm, "gone"));
         Ok(())
+    }
+
+    #[test]
+    fn nothing_covers_an_output_that_shows_its_desktop() -> TestResult {
+        let showing = |step| OutputState {
+            name: "HDMI-A-1".to_owned(),
+            show_desktop: step,
+            ..OutputState::default()
+        };
+        for step in [ShowDesktop::Widgets, ShowDesktop::Wallpaper] {
+            let wm = WmState {
+                outputs: vec![showing(step)],
+                windows: vec![window(&json!({ "output": "HDMI-A-1", "fullscreen": true }))?],
+                ..WmState::default()
+            };
+            assert!(!is_covered(&wm, "HDMI-A-1"), "{step:?}");
+            // A lone output is the widgets' one under any name.
+            assert_eq!(desktop_shown(&wm, "eDP-1"), step);
+        }
+        let wm = WmState {
+            outputs: vec![showing(ShowDesktop::Off)],
+            windows: vec![window(&json!({ "output": "HDMI-A-1", "fullscreen": true }))?],
+            ..WmState::default()
+        };
+        assert!(is_covered(&wm, "HDMI-A-1"));
+        // With two outputs, each answers for itself; one that is gone shows nothing special.
+        let wm = WmState {
+            outputs: vec![OutputState::default(), showing(ShowDesktop::Wallpaper)],
+            windows: vec![window(&json!({}))?],
+            ..WmState::default()
+        };
+        assert_eq!(desktop_shown(&wm, "HDMI-A-1"), ShowDesktop::Wallpaper);
+        assert_eq!(desktop_shown(&wm, "default"), ShowDesktop::Off);
+        assert_eq!(desktop_shown(&wm, "gone"), ShowDesktop::Off);
+        assert!(is_covered(&wm, "default"));
+        assert_eq!(desktop_shown(&WmState::default(), "default"), ShowDesktop::Off);
+        Ok(())
+    }
+
+    #[test]
+    fn standing_down_is_at_once_and_waits_for_nothing() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut aside = Aside::default();
+        assert!(!aside.update(true, ms(0)));
+        assert!(aside.update(true, ms(200)));
+        // Halfway back when the user asks for the desktop.
+        assert!(aside.update(false, ms(300)));
+        aside.stand_down();
+        assert_eq!(aside.due(), None);
+        assert!(!aside.update(false, ms(301)));
+        // The window is back: they leave after the usual patience, counted from then.
+        assert!(!aside.update(true, ms(400)));
+        assert!(!aside.update(true, ms(599)));
+        assert!(aside.update(true, ms(600)));
     }
 
     #[test]

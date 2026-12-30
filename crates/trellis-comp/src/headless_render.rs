@@ -636,7 +636,7 @@ fn render_windows(
     let look = WindowLook::from_theme(&snapshot.config.theme, scale);
     let border_px = u32::from(snapshot.config.theme.border_px);
     for win in &snapshot.wm.windows {
-        if win.output != output.name || (win.tag_mask & output.selected_tags) == 0 {
+        if win.output != output.name || (win.tag_mask & output.window_tags()) == 0 {
             continue;
         }
         let focused = snapshot.wm.focused_window_id == Some(win.id);

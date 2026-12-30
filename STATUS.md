@@ -107,6 +107,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 - Each entry of the power menu. During the first reload into this version a press may still switch the computer off
 - The battery cost of the tools drawer, and timers of widgets kept only there
 - Fullscreen: an X11 game, and what shows above a fullscreen window
+- Show desktop (`Super+Ctrl+D`): a press and the next press; holding `Super+Ctrl` and tapping `D` through all three steps; the fade with real windows; widgets hidden with `Super+Shift+W` shown for the widgets step; a browser video keeping the screen on behind it; an open X11 menu
 - The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; `LockedHint` with the real logind
 
 ## Open problems

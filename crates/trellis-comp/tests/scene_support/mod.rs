@@ -21,8 +21,8 @@ use trellis_comp::headless_render::Framebuffer;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{Rect, TrellisConfig};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-    wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use wayland_protocols::ext::session_lock::v1::client::{
@@ -81,6 +81,11 @@ pub struct Client {
     pub locked: bool,
     pub seat: Option<wl_seat::WlSeat>,
     pub pointer: Option<wl_pointer::WlPointer>,
+    pub keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// The surface that has the keyboard.
+    pub keyboard_on: Option<wl_surface::WlSurface>,
+    /// Every key event: `(evdev code, pressed)`.
+    pub keys: Vec<(u32, bool)>,
     pub activation: Option<xdg_activation_v1::XdgActivationV1>,
     pub cursor_shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
     /// Tokens from `xdg_activation_token_v1.done`.
@@ -160,6 +165,29 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
     }
 }
 
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } => state.keyboard_on = Some(surface),
+            wl_keyboard::Event::Leave { .. } => state.keyboard_on = None,
+            wl_keyboard::Event::Key {
+                key, state: how, ..
+            } => {
+                let pressed = how == WEnum::Value(wl_keyboard::KeyState::Pressed);
+                state.keys.push((key, pressed));
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
     fn event(
         state: &mut Self,
@@ -179,6 +207,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "wl_seat" => {
                     let seat: wl_seat::WlSeat = registry.bind(name, 8, qh, ());
                     state.pointer = Some(seat.get_pointer(qh, ()));
+                    state.keyboard = Some(seat.get_keyboard(qh, ()));
                     state.seat = Some(seat);
                 }
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),

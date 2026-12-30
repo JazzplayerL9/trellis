@@ -198,7 +198,7 @@ impl HeadlessWaylandState {
     /// (Wayland) or buffer size (X11) a resized window must answer with.
     pub(super) fn record_layout(&mut self, waits: &HashMap<u64, ReadyWhen>) {
         let wm = self.core.export_wm_state();
-        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let active_tags = wm.outputs.first().map_or(1_u16, trellis_proto::OutputState::window_tags);
         let roots = self.window_roots();
         let entries: Vec<LayoutEntry> = wm
             .windows
@@ -427,7 +427,7 @@ impl HeadlessWaylandState {
     /// are freed, with animations off).
     fn commit_layout_transaction(&mut self) {
         let wm = self.core.export_wm_state();
-        let tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let tags = wm.outputs.first().map_or(1_u16, trellis_proto::OutputState::window_tags);
         for ghost in self.show_pending_layout() {
             if (ghost.tag_mask & tags) == 0 {
                 self.release_snapshot(ghost.snapshot);

@@ -600,6 +600,17 @@ they are, hidden widgets run nothing, and one that is conjured or shown meanwhil
 hidden across `trellis-reload`, and are back after you log in again. Like all of Trellis' keys this
 one cannot be changed yet.
 
+`Super+Ctrl+D` shows the desktop. Pressed and let go of, it takes every window of the screen out
+of view, so that the widgets can be seen and used, and the next press brings the windows back,
+each where it was and with the focus where it was. While `Super+Ctrl` stay down, each further tap
+of `D` goes one step on instead: from the widgets to the bare wallpaper, then back to the windows,
+and round again. Letting go changes nothing, and the next press after that always goes back to the
+windows. Widgets hidden with `Super+Shift+W` are shown for the step with the widgets and hidden
+again after it. The bar stays. Nothing is minimised and no window changes: opening a window,
+going to a window or a tag, or a program that brings its window forward for you (a click on a
+link, a notification's button) ends it. Windows out of view get no input and draw at most once a
+second; a video in one keeps the screen on.
+
 With `step_aside`, floating widgets leave the screen once a window has covered all of it for a fifth
 of a second, and return 0.7 seconds after it no longer does. A window counts if it is fullscreen, or
 floating and as large as the screen. Only the screen that the widgets are on matters.

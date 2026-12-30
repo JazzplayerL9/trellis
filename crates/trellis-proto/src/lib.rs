@@ -113,7 +113,7 @@ pub use power::{
     SleepLockDirective, SleepLockEvent, SleepLockMachine, SleepLockPhase,
 };
 pub use state::{
-    AiProviderMode, AiStatusState, HealthEvent, HealthRingBuffer, HealthSeverity, LayoutKind,
+    AiProviderMode, AiStatusState, HealthEvent, HealthRingBuffer, HealthSeverity, LayoutKind, ShowDesktop,
     OutputState, PrivacyState, PrivacyTrigger, Rect, StateDelta, StateSnapshot, VoiceState,
     WindowSummary, WmState,
 };

@@ -15,7 +15,7 @@ use crate::state::{PrivacyState, WmState};
 pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 0,
     minor: 1,
-    patch: 8,
+    patch: 9,
 };
 
 /// Semantic version negotiated during [`crate::ipc::IpcRequest::Hello`] handshakes.

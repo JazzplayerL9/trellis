@@ -4,8 +4,8 @@
 //! 1. While the window is shown, the idle lock does not fire after its timeout and an
 //!    `ext_idle_notification_v1` is never told "idled"; destroying the inhibitor restarts the
 //!    countdown and the lock fires after a full timeout.
-//! 2. An inhibitor only counts while its window is shown (not on a hidden tag), on a
-//!    subsurface it counts for its window, and a client that disconnects without destroying
+//! 2. An inhibitor counts on whichever tag its window is, on a subsurface it counts for its
+//!    window, and a client that disconnects without destroying
 //!    it stops counting.
 //! 3. The `Super+Shift+A` chord holds idle off by hand, Privacy Blackout hides app ids but
 //!    keeps stay-awake on, and the `trellis-awake` trigger file drives the `sleep` level,
@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use trellis_comp::stay_awake::{HeldInhibitor, InhibitGuard, ThreadedSleepBlocker, write_trigger};
+use smithay::backend::input::KeyState;
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::TrellisConfig;
 use trellis_proto::stay_awake::{AwakeCommand, AwakeStatus, StayAwakeLevel, status_path};
@@ -341,9 +342,40 @@ fn a_fullscreen_window_holds_off_the_idle_lock() -> TestResult {
     Ok(())
 }
 
+/// A video goes on playing behind a shown desktop (`Super+Ctrl+D`), at either step: the
+/// program that asks to stay awake is still heard, and the screen does not lock.
 #[test]
-fn only_shown_windows_count_subsurfaces_count_for_their_window_and_dead_clients_stop() -> TestResult
-{
+fn an_inhibitor_counts_behind_a_shown_desktop() -> TestResult {
+    let h = Harness::start("desktop")?;
+    let (mut queue, mut client, surface) = map_window(&h, "firefox")?;
+    let qh = queue.handle();
+    let manager = client.inhibit_manager.clone().ok_or("no inhibit manager")?;
+    let _inhibitor = manager.create_inhibitor(&surface, &qh, ());
+    queue.roundtrip(&mut client)?;
+    assert_eq!(h.status()?.client_app_ids, vec!["firefox".to_owned()]);
+
+    // A further tap of the same hold each time: the keys are never seen going up here.
+    let d = KeySymbol::Letter('d');
+    for step in ["widgets", "wallpaper"] {
+        h.with(|s| s.simulate_key(KeyModifiers::SUPER_CTRL, d))??;
+        h.with(|s| s.forward_key_event(32 + 8, KeyState::Released))??;
+        settle(&mut queue, &mut client, Duration::from_millis(40))?;
+        let hidden = h.with(|s| s.state().shown_desktop().hides_windows())?;
+        assert!(hidden, "{step}: the windows are in view");
+        let status = h.status()?;
+        assert!(status.client_inhibitor_active, "{step}");
+        assert_eq!(status.client_app_ids, vec!["firefox".to_owned()], "{step}");
+        let before = h.lock_requests()?;
+        settle(&mut queue, &mut client, Duration::from_millis(1300))?;
+        assert_eq!(h.lock_requests()?, before, "{step}: locked during the video");
+    }
+    let widgets_too = h.with(|s| s.state().shown_desktop().hides_widgets())?;
+    assert!(widgets_too, "the second tap did not walk on");
+    Ok(())
+}
+
+#[test]
+fn an_inhibitor_counts_on_every_tag_and_ends_with_its_client() -> TestResult {
     let mut h = Harness::start("visible")?;
     let (mut queue, mut client, surface) = map_window(&h, "firefox")?;
     let qh = queue.handle();
@@ -359,11 +391,15 @@ fn only_shown_windows_count_subsurfaces_count_for_their_window_and_dead_clients_
     queue.roundtrip(&mut client)?;
     assert_eq!(h.status()?.client_app_ids, vec!["firefox".to_owned()]);
 
-    // Sent to tag 2 (hidden): no longer counts.
+    // A browser asks for one window and means all: from another tag it still counts.
     h.with(|s| s.simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Digit(2)))??;
     settle(&mut queue, &mut client, Duration::from_millis(40))?;
-    assert!(!h.status()?.client_inhibitor_active, "hidden tag");
-    assert!(h.with(|s| s.state().automatic_idle_for())? > Duration::ZERO);
+    let status = h.status()?;
+    assert!(status.client_inhibitor_active, "on another tag");
+    assert_eq!(status.client_app_ids, vec!["firefox".to_owned()]);
+    let before = h.lock_requests()?;
+    settle(&mut queue, &mut client, Duration::from_millis(1300))?;
+    assert_eq!(h.lock_requests()?, before, "locked during the video");
 
     // Viewing tag 2 shows it again.
     h.with(|s| s.simulate_key(KeyModifiers::SUPER, KeySymbol::Digit(2)))??;

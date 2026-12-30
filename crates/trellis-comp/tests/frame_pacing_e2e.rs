@@ -142,6 +142,74 @@ fn a_window_on_a_hidden_tag_is_throttled_and_asks_for_no_redraw() -> TestResult 
 /// buffer. Nothing changes on screen, so no frame is drawn; the answer must come all the same,
 /// or the video stands still until something else redraws. It comes at most once per
 /// `CALLBACK_INTERVAL`, and a hidden window gets no such service.
+/// Behind a shown desktop (`Super+Ctrl+D`) a window is paced exactly like one on a hidden tag:
+/// about one callback a second, no redraw for its commits, and at full rate again when the
+/// windows are back.
+#[test]
+fn a_window_behind_a_shown_desktop_is_throttled_and_asks_for_no_redraw() -> TestResult {
+    let mut rig = Rig::start("pace-desktop", still(), OUT, 1)?;
+    let (win, mut pool) = shown(&mut rig, "spinner")?;
+    let press = |rig: &mut Rig| -> TestResult {
+        let mut server = rig.server()?;
+        let _ = server.simulate_key(KeyModifiers::SUPER_CTRL, KeySymbol::Letter('d'))?;
+        // The keys go up again: the next press is a new one.
+        for code in [32, 29, 125] {
+            server.inject_evdev_key(code, false)?;
+        }
+        drop(server);
+        rig.roundtrip()
+    };
+    press(&mut rig)?;
+    check(
+        rig.server()?.state().shown_desktop().hides_windows(),
+        "the windows are still in view",
+    )?;
+    check(
+        !rig.server()?.state().layout_transaction_pending(),
+        "a transaction is pending",
+    )?;
+    clear_redraws(&rig)?;
+
+    let started = Instant::now();
+    let got = spin(&mut rig, &win, &mut pool, 60)?;
+    let allowed = 1 + u32::try_from(started.elapsed().as_secs())?;
+    check(
+        (1..=allowed).contains(&got),
+        format!(
+            "{got} callbacks to a window out of view in {:?}",
+            started.elapsed()
+        ),
+    )?;
+    check(!redraw_wanted(&rig)?, "its commit asked for a redraw")?;
+    let stored = rig.stored("spinner")?;
+    check(
+        stored.rgba == pool.rgba(0, false)?,
+        "its frame is stale for when it comes back",
+    )?;
+    // Not starved either: a second later the next callback comes, with no frame drawn.
+    let before = rig.frames_done(&win);
+    std::thread::sleep(Duration::from_millis(1100));
+    rig.server()?.send_overdue_frame_callbacks()?;
+    rig.roundtrip()?;
+    check(
+        rig.frames_done(&win) == before + 1,
+        "no overdue callback after a second",
+    )?;
+
+    press(&mut rig)?;
+    check(
+        !rig.server()?.state().shown_desktop().hides_windows(),
+        "the windows are not back",
+    )?;
+    clear_redraws(&rig)?;
+    let got = spin(&mut rig, &win, &mut pool, 20)?;
+    check(
+        got == 20,
+        format!("{got} callbacks for 20 frames once shown again"),
+    )?;
+    check(redraw_wanted(&rig)?, "a shown commit asked for no redraw")
+}
+
 #[test]
 fn a_frame_request_without_a_buffer_is_answered_without_a_redraw() -> TestResult {
     let mut rig = Rig::start("pace-bufferless", still(), OUT, 1)?;
