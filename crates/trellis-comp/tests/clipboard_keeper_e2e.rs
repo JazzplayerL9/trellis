@@ -696,7 +696,7 @@ fn choose_the_third(desktop: &mut Desktop) -> TestResult {
         desktop.server.inject_evdev_key(47, false)?;
     }
     desktop.server.inject_evdev_key(125, false)?;
-    let _ = desktop.server.pump_once()?;
+    desktop.server.pump_once()?;
     check(!desktop.server.clipboard_list_open(), "nothing was chosen")
 }
 

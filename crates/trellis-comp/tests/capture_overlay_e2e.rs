@@ -66,5 +66,6 @@ fn an_overlay_with_the_name_of_the_clipboard_list_is_captured() -> TestResult {
     let _ = server.simulate_key(KeyModifiers::SUPER, KeySymbol::Letter('v'))?;
     check(server.clipboard_list_open(), "the list did not open")?;
     let taken = server.simulate_key(KeyModifiers::NONE, KeySymbol::Down)?;
+    drop(server);
     check(taken.is_some(), "the overlay got a key meant for the list")
 }
