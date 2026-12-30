@@ -4,7 +4,7 @@
 mod power_support;
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::backend::input::AxisSource;
 use trellis_comp::headless_render::Framebuffer;
@@ -90,7 +90,11 @@ fn typing_filters_at_once_and_deleting_brings_everything_back() -> TestResult {
     let h = Harness::start("filter")?;
     let all = open(&h, S)?;
     h.tap(KEY_A)?;
-    let some = changed(&h, &all)?;
+    // Not only the words typed: the end of the list is gone.
+    let end = |picture: &[u8]| picture.get(picture.len() / 2..).map(<[u8]>::to_vec);
+    let shorter = || picture(&h).is_some_and(|now| end(&now) != end(&all));
+    assert!(wait_until(shorter), "the list is the same");
+    let some = picture(&h).ok_or("no picture")?;
     h.tap(BACKSPACE)?;
     let back = changed(&h, &some)?;
     assert!(back == all, "the same picture as before");
@@ -181,7 +185,10 @@ fn it_is_given_the_table_in_effect_and_closes_when_that_changes() -> TestResult 
     assert!(is_open(&h));
     config.launcher.command = Some(vec!["/usr/bin/fuzzel".to_owned()]);
     h.server()?.state_mut().apply_config(config)?;
+    let applied = Instant::now();
     assert!(wait_until(|| !is_open(&h)), "what it shows is out of date");
+    // Not because it never appeared, which ends it as well, but later.
+    assert!(applied.elapsed() < Duration::from_secs(3));
 
     let _ = std::fs::remove_file(h.file("given"));
     press(&h, S)?;
