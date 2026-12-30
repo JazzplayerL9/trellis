@@ -636,3 +636,12 @@ No code was copied; the GPL projects were read for behaviour only.
 | **Hyprland**, **sway**, **niri** | BSD-3-Clause, MIT, GPL-3.0-or-later *(read, nothing to follow)* | None has it: an empty workspace, the scratchpad or a special workspace stand in. They confirmed that a tiling compositor should do it by changing what is in view, not by a state per window. |
 | **EWMH** `_NET_SHOWING_DESKTOP`, **KDE** `org_kde_plasma_window_management.show_desktop` | *(specifications)* | The only published ways for a client to ask for it or learn of it. Not offered: X11 programs do not need it under a Wayland compositor, and the KDE protocol belongs to Plasma's shell. `wm.outputs[].show_desktop` in the state graph tells Trellis' own programs. |
 
+---
+
+## The table of shortcuts and its window (`trellis-comp`: `key_table`, `wayland_headless::key_sheet`; `trellis-shell`: `key_sheet`, 2026-12-30)
+
+No code was copied.
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **Awesome** (`lib/awful/hotkeys_popup/widget.lua`, `awful.key`) | GPL-2.0-or-later *(behaviour only)* | The model followed: a shortcut is declared with its group and description, and the window is made from the shortcuts in effect. `Super+S` opens it, groups are in columns, a long group goes on in the next column, shortcuts with one description share an entry, one without a description is left out, a click closes it, and another shortcut closes it and runs. Different here: it scrolls instead of turning pages, and typing filters. |

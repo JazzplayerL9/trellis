@@ -1,13 +1,18 @@
-//! Immutable escape hatches, classic `dwl` keybindings, and typed compositor actions.
+//! Immutable escape hatches, classic `dwl` keybindings, and typed compositor actions. Which
+//! chord does what is in [`crate::key_table`].
 //!
 //! Security invariant: **Immutable escape hatches** (Privacy Blackout toggle, Safe-Mode
 //! rollback chord, AI console, Workshop voice toggle, Modify/Graft focused app) are always
 //! evaluated *before* any user-configurable bindings so no misconfigured TOML file or AI
 //! tweak can ever trap the user or disable Privacy Blackout.
 
+use std::sync::LazyLock;
+
 use trellis_proto::night_light::NightCommand;
 use trellis_proto::stay_awake::{AwakeCommand, StayAwakeLevel};
 use trellis_proto::{LayoutKind, PrivacyState};
+
+use crate::key_table::KeyTable;
 
 /// Wayland `app_id` of the `Super+N` quick-note popup (`trellis-shell --note`).
 ///
@@ -172,6 +177,8 @@ pub enum KeySymbol {
     Up,
     /// Down arrow key.
     Down,
+    /// Function key `F1` to `F12`.
+    Function(u8),
 }
 
 /// Typed action dispatched to [`crate::CompositorCore`] or emitted to `trellis-supervisor`.
@@ -253,6 +260,8 @@ pub enum CompositorAction {
     Window(crate::window_keys::WindowAction),
     /// Turn the night light on or off (`Super+Shift+N`). See [`crate::night_light`].
     ToggleNightLight,
+    /// Open or close the list of all shortcuts (`Super+S`, `Super+F1`).
+    ToggleKeySheet,
 }
 
 impl CompositorAction {
@@ -309,6 +318,8 @@ pub enum ActionOutcome {
     PowerMenuRequested,
     /// Apply this night light command in the Wayland frontend (`Super+Shift+N`).
     NightLightRequested(NightCommand),
+    /// Request the Wayland frontend to open or close the list of all shortcuts (`Super+S`).
+    KeySheetRequested,
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
@@ -322,86 +333,13 @@ pub const WIDGETS_SHORTCUT: &str = "Super+Shift+W";
 /// The chord for [`CompositorAction::ShowDesktop`], as the documentation names it.
 pub const SHOW_DESKTOP_SHORTCUT: &str = "Super+Ctrl+D";
 
-/// Resolves a physical or simulated `(KeyModifiers, KeySymbol)` chord into a
-/// [`CompositorAction`].
+/// Resolves the chord `mods + key` with the built-in table ([`KeyTable::built_in`]).
 ///
-/// Immutable escape hatches are always checked first and cannot be overridden.
+/// A running compositor asks the table it holds instead; this is for callers without one.
 #[must_use]
 pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorAction> {
-    if !mods.super_key() || mods.alt() {
-        return None;
-    }
-
-    // 1. Immutable Escape Hatches (highest priority).
-    match (mods.ctrl(), mods.shift(), key) {
-        (false, true, KeySymbol::Letter('p' | 'P')) => {
-            return Some(CompositorAction::TogglePrivacyBlackout);
-        }
-        (true, true, KeySymbol::Letter('r' | 'R')) => {
-            return Some(CompositorAction::EnterSafeModeRollback);
-        }
-        (false, false, KeySymbol::Space) => return Some(CompositorAction::ToggleAiConsole),
-        (false, true, KeySymbol::Space) => return Some(CompositorAction::ToggleFloating),
-        (true, false, KeySymbol::Space) => return Some(CompositorAction::TalkToAi),
-        (false, true, KeySymbol::Letter('g' | 'G')) => {
-            return Some(CompositorAction::ModifyOrGraftFocusedApp);
-        }
-        (false, true, KeySymbol::Letter('e' | 'E')) => {
-            return Some(CompositorAction::ExitSession);
-        }
-        (true, false, KeySymbol::Letter('r' | 'R')) => {
-            return Some(CompositorAction::ReloadSession);
-        }
-        (false, true, KeySymbol::Letter('l' | 'L')) => {
-            return Some(CompositorAction::LockSession);
-        }
-        _ => {}
-    }
-
-    // 2. Classic `dwl` Window Manager Bindings.
-    match (mods.ctrl(), mods.shift(), key) {
-        (false, false, KeySymbol::Digit(d @ 1..=9)) => Some(CompositorAction::ViewTag(d)),
-        (true, false, KeySymbol::Digit(d @ 1..=9)) => Some(CompositorAction::ToggleViewTag(d)),
-        (false, true, KeySymbol::Digit(d @ 1..=9)) => Some(CompositorAction::SendFocusedToTag(d)),
-        (false, false, KeySymbol::Letter('j' | 'J')) => Some(CompositorAction::FocusNext),
-        (false, false, KeySymbol::Letter('k' | 'K')) => Some(CompositorAction::FocusPrev),
-        (false, false, KeySymbol::Letter('h' | 'H')) => Some(CompositorAction::AdjustMfact(-0.05)),
-        (false, false, KeySymbol::Letter('l' | 'L')) => Some(CompositorAction::AdjustMfact(0.05)),
-        (false, false, KeySymbol::Letter('i' | 'I')) => Some(CompositorAction::IncNmaster(1)),
-        (false, false, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::IncNmaster(-1)),
-        (false, false, KeySymbol::Letter('t' | 'T')) => {
-            Some(CompositorAction::SetLayout(LayoutKind::Tile))
-        }
-        (false, false, KeySymbol::Letter('m' | 'M')) => {
-            Some(CompositorAction::SetLayout(LayoutKind::Monocle))
-        }
-        (false, false, KeySymbol::Letter('f' | 'F')) => {
-            Some(CompositorAction::SetLayout(LayoutKind::Floating))
-        }
-        (false, true, KeySymbol::Letter('f' | 'F')) => Some(CompositorAction::ToggleFullscreen),
-        (false, false | true, KeySymbol::Letter('c' | 'C'))
-        | (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
-        (false, false, KeySymbol::Letter('r' | 'R')) => Some(CompositorAction::SpawnLauncher),
-        (false, false, KeySymbol::Letter('n' | 'N')) => Some(CompositorAction::OpenNotePopup),
-        (false, true, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::SpawnDrawer),
-        (false, true, KeySymbol::Letter('w' | 'W')) => Some(CompositorAction::ToggleWidgets),
-        (true, false, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::ShowDesktop),
-        (false, true, KeySymbol::Letter('a' | 'A')) => {
-            Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Idle))
-        }
-        (true, false, KeySymbol::Letter('a' | 'A')) => {
-            Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Sleep))
-        }
-        (false, true, KeySymbol::Letter('b' | 'B')) => Some(CompositorAction::BlankScreens),
-        (false, true, KeySymbol::Letter('n' | 'N')) => Some(CompositorAction::ToggleNightLight),
-        (false, false, KeySymbol::Escape) => Some(CompositorAction::OpenPowerMenu),
-        (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
-        (false, true, KeySymbol::Return) => {
-            Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))
-        }
-        // Chords without another meaning: the window keys (`crate::window_keys`).
-        _ => crate::window_keys::resolve_window_key(mods, key).map(CompositorAction::Window),
-    }
+    static BUILT_IN: LazyLock<KeyTable> = LazyLock::new(KeyTable::built_in);
+    BUILT_IN.resolve(mods, key)
 }
 
 /// Stateful tracker translating raw Linux `evdev` scancodes (press/release) into
@@ -545,6 +483,18 @@ pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
         49 => Some(KeySymbol::Letter('n')),
         50 => Some(KeySymbol::Letter('m')),
         57 => Some(KeySymbol::Space),
+        59 => Some(KeySymbol::Function(1)),
+        60 => Some(KeySymbol::Function(2)),
+        61 => Some(KeySymbol::Function(3)),
+        62 => Some(KeySymbol::Function(4)),
+        63 => Some(KeySymbol::Function(5)),
+        64 => Some(KeySymbol::Function(6)),
+        65 => Some(KeySymbol::Function(7)),
+        66 => Some(KeySymbol::Function(8)),
+        67 => Some(KeySymbol::Function(9)),
+        68 => Some(KeySymbol::Function(10)),
+        87 => Some(KeySymbol::Function(11)),
+        88 => Some(KeySymbol::Function(12)),
         _ => None,
     }
 }

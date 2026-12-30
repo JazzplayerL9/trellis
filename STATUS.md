@@ -180,6 +180,13 @@ Newest first. One short entry per piece of work: what changed, what is not done,
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
 
+### 2026-12-30 — List of shortcuts (branch `key-sheet`)
+
+| Work | Checked | Commits |
+| :-- | :-- | :-- |
+| All shortcuts are one table, a value the compositor holds (`trellis-comp::key_table`); `resolve_keybind` and the README are checked against it. To add a shortcut, add one line there | every combination of modifiers and keys against the old code | `1182abb` |
+| `Super+S` / `Super+F1`: a window with that table (`trellis-shell --keys`), handed over by the compositor; type to filter, scrolls on small screens | tests of `trellis-proto`, `trellis-comp` and `trellis-shell`; end to end with the real window, headless. Not seen on hardware or in a nested session. Not done: changing shortcuts, a way in by mouse. mutants NOT RUN: the queue for heavy jobs is shared with other builders | `key-sheet` |
+
 ### 2026-12-30 — Window keys (branch `window-keys`)
 
 | Work | Checked | Commits |
