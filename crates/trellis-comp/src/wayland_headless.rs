@@ -506,11 +506,7 @@ impl HeadlessWaylandState {
         let dmabuf_state = DmabufState::new();
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
-        let repeat_delay = i32::from(core.config().input.repeat_delay_ms);
-        let repeat_rate = i32::from(core.config().input.repeat_rate);
-        let keyboard = seat
-            .add_keyboard(XkbConfig::default(), repeat_delay, repeat_rate)
-            .map_err(|err| HeadlessError::WaylandInit(format!("add_keyboard failed: {err}")))?;
+        let keyboard = Self::add_keyboard(&mut seat, core.config())?;
         let pointer = seat.add_pointer();
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
@@ -602,6 +598,17 @@ impl HeadlessWaylandState {
             client_cursor: crate::cursor::CursorShape::default(),
             light: daylight_state::Light::default(),
         })
+    }
+
+    /// Gives `seat` its keyboard, with the key repeat from the settings.
+    fn add_keyboard(
+        seat: &mut Seat<Self>,
+        config: &TrellisConfig,
+    ) -> Result<KeyboardHandle<Self>, HeadlessError> {
+        let repeat_delay = i32::from(config.input.repeat_delay_ms);
+        let repeat_rate = i32::from(config.input.repeat_rate);
+        seat.add_keyboard(XkbConfig::default(), repeat_delay, repeat_rate)
+            .map_err(|err| HeadlessError::WaylandInit(format!("add_keyboard failed: {err}")))
     }
 
     fn alloc_serial(&mut self) -> Serial {
