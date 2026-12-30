@@ -311,7 +311,12 @@ fn a_copied_picture_is_shown_small() -> TestResult {
     let count = |desktop: &Desktop| {
         let shown = picture(desktop).unwrap_or_default();
         let color = [250, 0, 250, 255];
-        shown.chunks_exact(4).filter(|p| **p == color).count()
+        shown
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| **p == color)
+            .count()
     };
     let shown = desktop.work(&mut run, WAIT, |desktop, _| count(desktop) > 200)?;
     check(shown, "there is no picture")?;
