@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::TrellisConfig;
+use crate::layout_id::LayoutId;
 use crate::power::{AudioState, PowerState};
 
 /// Default maximum number of health diagnostics kept in memory by [`HealthRingBuffer`].
@@ -28,31 +29,6 @@ pub struct Rect {
     pub width: u32,
     /// Height in logical pixels.
     pub height: u32,
-}
-
-/// Active tiling layout algorithm on an output (`dwl`-style).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum LayoutKind {
-    /// Classic `dwl` master-and-stack layout (`[]=`).
-    #[default]
-    Tile,
-    /// All visible windows maximized to the output work area (`[M]`).
-    Monocle,
-    /// All windows freely positioned and sized (`><>`).
-    Floating,
-}
-
-impl LayoutKind {
-    /// Returns the classic concise `dwl` status-bar symbol for this layout.
-    #[must_use]
-    pub const fn symbol(self) -> &'static str {
-        match self {
-            Self::Tile => "[]=",
-            Self::Monocle => "[M]",
-            Self::Floating => "><>",
-        }
-    }
 }
 
 /// How far "show desktop" has cleared an output (`Super+Ctrl+D` steps through these in order).
@@ -146,8 +122,13 @@ pub struct OutputState {
     pub occupied_tags: u16,
     /// Bitmask of tags that have at least one urgent window on this output.
     pub urgent_tags: u16,
-    /// Active layout on this output.
-    pub layout: LayoutKind,
+    /// Id of the active layout on this output. An open name since protocol 0.2.0 (before: one
+    /// of `tile`, `monocle`, `floating`).
+    pub layout: LayoutId,
+    /// A few ASCII characters that stand for the active layout, for example `[]=`. Empty from a
+    /// compositor older than protocol 0.2.0; use [`Self::layout_label`].
+    #[serde(default)]
+    pub layout_symbol: String,
     /// Active window title on this output, if any.
     pub focused_title: Option<String>,
     /// Active window `app_id` on this output, if any.
@@ -172,6 +153,19 @@ impl OutputState {
     }
 }
 
+impl OutputState {
+    /// What to write where the active layout cannot be drawn: its symbol, or its id if the
+    /// compositor sent no symbol.
+    #[must_use]
+    pub fn layout_label(&self) -> &str {
+        if self.layout_symbol.is_empty() {
+            self.layout.as_str()
+        } else {
+            &self.layout_symbol
+        }
+    }
+}
+
 impl Default for OutputState {
     fn default() -> Self {
         Self {
@@ -185,7 +179,8 @@ impl Default for OutputState {
             selected_tags: 0b0000_0001,
             occupied_tags: 0,
             urgent_tags: 0,
-            layout: LayoutKind::Tile,
+            layout: LayoutId::TILE,
+            layout_symbol: "[]=".to_owned(),
             focused_title: None,
             focused_app_id: None,
             show_desktop: ShowDesktop::Off,
@@ -462,10 +457,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_symbols_match_dwl_conventions() {
-        assert_eq!(LayoutKind::Tile.symbol(), "[]=");
-        assert_eq!(LayoutKind::Monocle.symbol(), "[M]");
-        assert_eq!(LayoutKind::Floating.symbol(), "><>");
+    fn a_state_from_before_open_layout_names_still_reads() -> Result<(), serde_json::Error> {
+        // What protocol 0.1.8 sent: a closed name, no symbol and no list of layouts.
+        let old = r#"{"focused_output":"eDP-1","focused_window_id":null,"outputs":[{"name":"eDP-1",
+            "geometry":{"x":0,"y":0,"width":1920,"height":1200},"selected_tags":1,
+            "occupied_tags":0,"urgent_tags":0,"layout":"monocle","focused_title":null,
+            "focused_app_id":null}],"windows":[]}"#;
+        let wm: WmState = serde_json::from_str(old)?;
+        let out = wm.outputs.first();
+        assert_eq!(out.map(|o| o.layout), Some(LayoutId::MONOCLE));
+        assert_eq!(out.map(OutputState::layout_label), Some("monocle"));
+
+        // And what is sent now still has `layout` as a plain string for tools that read it.
+        let mut now = OutputState::default();
+        assert_eq!(now.layout_label(), "[]=");
+        now.layout = LayoutId::FLOATING;
+        let json = serde_json::to_value(&now)?;
+        assert_eq!(json.get("layout"), Some(&serde_json::json!("floating")));
+        Ok(())
     }
 
     #[test]

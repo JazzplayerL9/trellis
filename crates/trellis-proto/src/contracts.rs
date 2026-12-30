@@ -12,10 +12,14 @@ use crate::error::ProtoError;
 use crate::state::{PrivacyState, WmState};
 
 /// Current wire and trait contract version for `trellis-proto`.
+///
+/// 0.2.0: [`crate::state::OutputState::layout`] is an open [`crate::LayoutId`] instead of one of
+/// three names, so a client built for 0.1 could meet a name it cannot read. Pre-1.0 the minor
+/// number says so and the handshake refuses the pair.
 pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 0,
-    minor: 1,
-    patch: 9,
+    minor: 2,
+    patch: 0,
 };
 
 /// Semantic version negotiated during [`crate::ipc::IpcRequest::Hello`] handshakes.

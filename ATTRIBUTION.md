@@ -636,3 +636,18 @@ No code was copied; the GPL projects were read for behaviour only.
 | **Hyprland**, **sway**, **niri** | BSD-3-Clause, MIT, GPL-3.0-or-later *(read, nothing to follow)* | None has it: an empty workspace, the scratchpad or a special workspace stand in. They confirmed that a tiling compositor should do it by changing what is in view, not by a state per window. |
 | **EWMH** `_NET_SHOWING_DESKTOP`, **KDE** `org_kde_plasma_window_management.show_desktop` | *(specifications)* | The only published ways for a client to ask for it or learn of it. Not offered: X11 programs do not need it under a Wayland compositor, and the KDE protocol belongs to Plasma's shell. `wm.outputs[].show_desktop` in the state graph tells Trellis' own programs. |
 
+## Tiling layouts (`trellis-layout`; `trellis-comp`: `workspace::layouts`, 2026-12-30)
+
+How others do it was read from their source on 2026-12-30 and written down as rules in our own
+words (the notes are in the `//!` docs of `trellis-layout` and of each layout). The crate was
+built from those rules. No code was copied, and no GPL source was opened while it was written.
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Awesome** (`lib/awful/layout/init.lua`, `suit/tile.lua`, `tag.lua`) | GPL-2.0-or-later *(behavior only; zero code copied)* | A layout is a function from the windows and an area to rectangles and knows nothing about gaps: the host shrinks the area first and every rectangle afterwards. A layout that fails changes nothing. Each tag has its own layout, master share, master count and column count; the others are spread over columns in order, and room that is not needed can be kept free. |
+| **Hyprland** (`src/layout/algorithm/`, `src/config/lua/layout/`) | BSD-3-Clause *(behavior reference only; zero code copied)* | A layout is registered under a name and gets helpers that cut rectangles; an answer that cannot be used falls back to a built-in layout; a workspace rule names the layout a workspace starts in; layouts take messages. |
+| **`dwm`** / **`dwl`** | MIT / GPL-3.0-only *(behavior only; zero code copied)* | Master and stack, monocle with the focused window on top, and the symbols `[]=`, `[M]`, `><>`. |
+| **Awesome** (documented behaviour of `awful.layout.suit`: `tile.*`, `fair`, `spiral`, `corner`, `magnifier`, `max`) | GPL-2.0-or-later *(behavior only; zero code copied, source not opened while building)* | The family of layouts: tile on four sides named after the side of the others, the fair grids, dwindle and spiral, the four corners, magnifier, max and max over the whole screen; column count, the fill policy and a master count of zero. |
+| **Hyprland** (master layout `orientation = center`; the example layout `columns`) | BSD-3-Clause *(behavior reference only; zero code copied)* | `center`: the master in the middle with the others alternating to both sides, and `tile` below a least number of others. `columns` and `rows`. |
+| **sway** (`sway/tree/arrange.c`) | MIT *(read for comparison; nothing used)* | Gaps shrink before tiles vanish: noted for the later step on sizes that do not fit. |
+

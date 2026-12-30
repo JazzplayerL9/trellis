@@ -217,7 +217,7 @@ impl CompositorCore {
                 .get(&tags.bits())
                 .copied()
                 .unwrap_or(TagLayoutState {
-                    layout: trellis_proto::LayoutKind::Tile,
+                    layout: trellis_proto::LayoutId::TILE,
                     mfact: self.config.tiling.mfact,
                     nmaster: self.config.tiling.nmaster,
                 }),

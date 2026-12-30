@@ -9,8 +9,8 @@
 //! **Pure window-management core** (no Wayland, heavily unit- and mutation-tested):
 //! - [`tags`]: 9-bitmask per-monitor tag arithmetic (`1..=9`, multi-tag views, never-empty
 //!   selected-tag invariant).
-//! - [`layout`]: Pure, overflow-safe `dwl` geometry solver (master-stack with `nmaster` /
-//!   `mfact`, monocle, floating, inner/outer gaps, and dialog centering).
+//! - [`layout`]: where a floating window without a place goes. The tiling layouts, their
+//!   registry and the gap rule are the `trellis-layout` crate, which works without Trellis.
 //! - [`rules`]: Compiled regex TOML window rules + automatic dialog/modal/PiP floating.
 //! - [`privacy`]: Compositor-authoritative [`privacy::PrivacyGate`]: independent user-hotkey
 //!   and (latched) screen-lock triggers, post-blackout clipboard masking, and a per-protocol

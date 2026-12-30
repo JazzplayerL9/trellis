@@ -1,5 +1,5 @@
 use trellis_proto::config::WindowRuleConfig;
-use trellis_proto::{LayoutKind, ProtoError, Rect, TrellisConfig, WmState};
+use trellis_proto::{LayoutId, ProtoError, Rect, TrellisConfig, WmState};
 
 use super::*;
 use crate::actions::{ActionOutcome, CompositorAction};
@@ -106,9 +106,9 @@ fn the_key_steps_through_and_back_and_nothing_has_moved() -> Result<(), ProtoErr
     type Arrange = fn(&mut CompositorCore);
     let arrangements: [(&str, Arrange); 5] = [
         ("tiled", |_| {}),
-        ("monocle", |core| core.set_layout(LayoutKind::Monocle)),
+        ("monocle", |core| core.set_layout(LayoutId::MONOCLE)),
         ("floating layout", |core| {
-            core.set_layout(LayoutKind::Floating);
+            core.set_layout(LayoutId::FLOATING);
         }),
         ("a dialog raised over tiles", |core| {
             let first = dialog(core);

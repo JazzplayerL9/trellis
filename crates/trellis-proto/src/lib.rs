@@ -14,6 +14,8 @@
 //!   structured diagnostics.
 //! - **Bounded IPC Framing ([`ipc`]):** Client role identification and size-capped
 //!   newline-delimited JSON encoding/decoding used over local Unix domain sockets.
+//! - **Layout names ([`layout_id`]):** the open id of a tiling layout; the layouts themselves are
+//!   the `trellis-layout` crate.
 //! - **Stay awake ([`stay_awake`]):** the levels, trigger words, file paths and status format
 //!   shared by the compositor, `trellis-awake` and the bar.
 //! - **Look limits ([`look_config`]):** bounds and checks for the `[theme]` keys behind rounded
@@ -76,6 +78,7 @@ pub mod file_change;
 pub mod ipc;
 pub mod known_apps;
 pub mod launcher_config;
+pub mod layout_id;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
 pub mod look_config;
@@ -111,13 +114,14 @@ pub use config::{
 pub use contracts::{CURRENT_PROTOCOL_VERSION, CompositorBackend, ConfigStore, ProtocolVersion};
 pub use error::ProtoError;
 pub use ipc::{ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent};
+pub use layout_id::{LayoutId, LayoutIdError};
 pub use power::{
     AudioState, BatteryStatus, MAX_AUDIO_VOLUME_PCT, MAX_BATTERY_PCT, PowerProfile, PowerState,
     SleepLockDirective, SleepLockEvent, SleepLockMachine, SleepLockPhase,
 };
 pub use state::{
-    AiProviderMode, AiStatusState, HealthEvent, HealthRingBuffer, HealthSeverity, LayoutKind,
-    OutputState, PrivacyState, PrivacyTrigger, Rect, ShowDesktop, StateDelta, StateSnapshot,
-    VoiceState, WindowSummary, WmState,
+    AiProviderMode, AiStatusState, HealthEvent, HealthRingBuffer, HealthSeverity, OutputState,
+    PrivacyState, PrivacyTrigger, Rect, ShowDesktop, StateDelta, StateSnapshot, VoiceState,
+    WindowSummary, WmState,
 };
 pub use tool_lifecycle::{ConceptCard, ToolRecord, ToolRegistry, ToolStage, ToolSurfaceMode};

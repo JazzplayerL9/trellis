@@ -7,12 +7,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
+use trellis_layout::Registry;
+use trellis_proto::config::TilingConfig;
 use trellis_proto::{
-    LayoutKind, OutputState, ProtoError, Rect, ShowDesktop, TrellisConfig, WindowSummary, WmState,
+    LayoutId, OutputState, ProtoError, Rect, ShowDesktop, TrellisConfig, WindowSummary, WmState,
 };
 
 use crate::actions::{ActionOutcome, CompositorAction, NOTE_POPUP_APP_ID, NoteTarget};
-use crate::layout::{LayoutParams, center_rect, solve_layout};
+use crate::layout::center_rect;
 use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
@@ -20,6 +22,7 @@ use crate::tags::TagMask;
 mod drag_ops;
 mod floating;
 mod fullscreen;
+mod layouts;
 mod show_desktop;
 mod window_keys;
 mod window_ops;
@@ -67,8 +70,8 @@ impl OutputInsets {
 /// each tag view (`1..=9`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TagLayoutState {
-    /// Active layout algorithm on this workspace (`Tile`, `Monocle`, or `Floating`).
-    pub layout: LayoutKind,
+    /// Id of the layout of this workspace (`tile`, `monocle`, `floating`, ...).
+    pub layout: LayoutId,
     /// Master-stack split ratio (`0.1..=0.9`) on this workspace.
     pub mfact: f32,
     /// Number of windows in the master area (`1..=16`) on this workspace.
@@ -83,7 +86,7 @@ struct ManagedOutput {
     /// once a real layer-shell client claims space).
     insets: Option<OutputInsets>,
     selected_tags: TagMask,
-    layout: LayoutKind,
+    layout: LayoutId,
     nmaster: u8,
     mfact: f32,
     /// Remembers the last focused window ID per tag-mask bitset so switching workspaces
@@ -107,19 +110,21 @@ impl ManagedOutput {
         );
     }
 
-    fn load_tag_layout(&mut self, tags: TagMask, default_mfact: f32, default_nmaster: u8) {
+    /// Loads what was remembered for `tags`; a workspace seen for the first time starts with
+    /// the settings' values.
+    fn load_tag_layout(&mut self, tags: TagMask, tiling: &TilingConfig, registry: &Registry) {
         let saved = self
             .per_tag_layout
             .get(&tags.bits())
             .copied()
-            .unwrap_or(TagLayoutState {
-                layout: LayoutKind::Tile,
-                mfact: default_mfact,
-                nmaster: default_nmaster,
+            .unwrap_or_else(|| TagLayoutState {
+                layout: layouts::starting_layout(tiling, registry, tags.bits()),
+                mfact: tiling.mfact,
+                nmaster: tiling.nmaster,
             });
         self.layout = saved.layout;
         self.mfact = saved.mfact.clamp(0.1, 0.9);
-        self.nmaster = saved.nmaster.clamp(1, 16);
+        self.nmaster = saved.nmaster.clamp(0, 16);
     }
 }
 
@@ -200,6 +205,8 @@ pub struct CompositorCore {
     /// What the window keys remember between presses; see `window_keys`.
     keys: window_keys::KeyMemory,
     next_window_id: u64,
+    /// The layouts on offer and what they asked to keep (`workspace/layouts.rs`).
+    layouts: layouts::LayoutHost,
 }
 
 impl CompositorCore {
@@ -226,6 +233,7 @@ impl CompositorCore {
             focus_history: Vec::new(),
             keys: window_keys::KeyMemory::default(),
             next_window_id: 1,
+            layouts: layouts::LayoutHost::default(),
         })
     }
 
@@ -269,6 +277,7 @@ impl CompositorCore {
     pub fn connect_output(&mut self, name: impl Into<String>, geometry: Rect) {
         let name = name.into();
         let is_new = !self.outputs.contains_key(&name);
+        let layout = self.starting_layout_for(TagMask::TAG_ONE.bits());
 
         self.outputs
             .entry(name.clone())
@@ -278,7 +287,7 @@ impl CompositorCore {
                 geometry,
                 insets: None,
                 selected_tags: TagMask::TAG_ONE,
-                layout: LayoutKind::Tile,
+                layout,
                 nmaster: self.config.tiling.nmaster,
                 mfact: self.config.tiling.mfact,
                 last_focused_by_tag: BTreeMap::new(),
@@ -322,6 +331,7 @@ impl CompositorCore {
         if self.outputs.remove(name).is_none() {
             return;
         }
+        self.forget_output_layout(name);
         let fallback_output = self.outputs.keys().next().cloned();
         if self.focused_output.as_deref() == Some(name) {
             self.focused_output.clone_from(&fallback_output);
@@ -601,7 +611,7 @@ impl CompositorCore {
         } else if window_id.is_none() {
             self.focused_window = None;
         }
-        if self.settle_fullscreen() {
+        if self.settle_fullscreen() || self.focus_moves_tiles() {
             self.relayout_all();
         }
     }
@@ -703,8 +713,6 @@ impl CompositorCore {
         self.settle_view_history();
         // Going to a tag, the same one too, is asking for its windows.
         let _ = self.leave_show_desktop(out_name);
-        let default_mfact = self.config.tiling.mfact;
-        let default_nmaster = self.config.tiling.nmaster;
         if let Some(fid) = self.focused_window
             && self.is_window_visible_on(fid, out_name)
             && let Some(out) = self.outputs.get_mut(out_name)
@@ -715,7 +723,7 @@ impl CompositorCore {
         if let Some(out) = self.outputs.get_mut(out_name) {
             out.save_current_tag_layout();
             out.selected_tags = tags;
-            out.load_tag_layout(tags, default_mfact, default_nmaster);
+            out.load_tag_layout(tags, &self.config.tiling, &self.layouts.registry);
         }
         self.focused_window = self.preferred_visible_window_on(out_name);
         if let Some(fid) = self.focused_window
@@ -733,8 +741,6 @@ impl CompositorCore {
         };
         self.settle_view_history();
         let was_desktop = self.leave_show_desktop(out_name).is_some();
-        let default_mfact = self.config.tiling.mfact;
-        let default_nmaster = self.config.tiling.nmaster;
         if let Some(fid) = self.focused_window
             && self.is_window_visible_on(fid, out_name)
             && let Some(out) = self.outputs.get_mut(out_name)
@@ -746,7 +752,7 @@ impl CompositorCore {
             out.save_current_tag_layout();
             let next_tags = out.selected_tags.toggle_non_empty(tags);
             out.selected_tags = next_tags;
-            out.load_tag_layout(next_tags, default_mfact, default_nmaster);
+            out.load_tag_layout(next_tags, &self.config.tiling, &self.layouts.registry);
         }
         let keep_current = self
             .focused_window
@@ -758,11 +764,15 @@ impl CompositorCore {
         self.relayout_all();
     }
 
-    /// Changes the active layout on the focused output's current workspace.
-    pub fn set_layout(&mut self, layout: LayoutKind) {
+    /// Changes the active layout on the focused output's current workspace. A layout that does
+    /// not exist changes nothing.
+    pub fn set_layout(&mut self, layout: LayoutId) {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        if !self.layouts.registry.contains(layout) {
+            return;
+        }
         if let Some(out) = self.outputs.get_mut(out_name) {
             out.layout = layout;
             out.save_current_tag_layout();
@@ -785,14 +795,15 @@ impl CompositorCore {
         self.relayout_all();
     }
 
-    /// Adjusts `nmaster` on the focused output's current workspace by `delta`, clamped to `1..=16`.
+    /// Adjusts `nmaster` on the focused output's current workspace by `delta`, clamped to `0..=16`.
+    /// With 0 there is no master area.
     pub fn inc_nmaster(&mut self, delta: i8) {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
         if let Some(out) = self.outputs.get_mut(out_name) {
             let next = i16::from(out.nmaster).saturating_add(i16::from(delta));
-            out.nmaster = u8::try_from(next.clamp(1, 16)).unwrap_or(1);
+            out.nmaster = u8::try_from(next.clamp(0, 16)).unwrap_or(1);
             out.save_current_tag_layout();
         }
         self.relayout_all();
@@ -932,6 +943,10 @@ impl CompositorCore {
                 self.set_layout(layout);
                 ActionOutcome::RelayoutRequired
             }
+            CompositorAction::NextLayout | CompositorAction::PrevLayout => {
+                self.step_layout(action == CompositorAction::NextLayout);
+                ActionOutcome::RelayoutRequired
+            }
             CompositorAction::ToggleFullscreen => {
                 if self.toggle_fullscreen() {
                     ActionOutcome::RelayoutRequired
@@ -1010,14 +1025,14 @@ impl CompositorCore {
     /// Returns the primary/focused output's `(selected_tags, layout, mfact, nmaster)` for
     /// in-session reload checkpointing.
     #[must_use]
-    pub fn primary_output_view(&self) -> (u16, LayoutKind, f32, u8) {
+    pub fn primary_output_view(&self) -> (u16, LayoutId, f32, u8) {
         let out = self
             .focused_output
             .as_ref()
             .and_then(|name| self.outputs.get(name))
             .or_else(|| self.outputs.values().next());
         out.map_or(
-            (TagMask::TAG_ONE.bits(), LayoutKind::Tile, 0.55_f32, 1_u8),
+            (TagMask::TAG_ONE.bits(), LayoutId::TILE, 0.55_f32, 1_u8),
             |o| (o.selected_tags.bits(), o.layout, o.mfact, o.nmaster),
         )
     }
@@ -1050,7 +1065,7 @@ impl CompositorCore {
     pub fn restore_output_view(
         &mut self,
         selected_tags: TagMask,
-        layout: LayoutKind,
+        layout: LayoutId,
         mfact: f32,
         nmaster: u8,
         per_tag_layouts: &BTreeMap<u16, TagLayoutState>,
@@ -1069,17 +1084,17 @@ impl CompositorCore {
                     out.per_tag_layout.insert(
                         mask,
                         TagLayoutState {
-                            layout: state.layout,
+                            layout: layouts::known_or_tile(&self.layouts.registry, state.layout),
                             mfact: state.mfact.clamp(0.1, 0.9),
-                            nmaster: state.nmaster.clamp(1, 16),
+                            nmaster: state.nmaster.clamp(0, 16),
                         },
                     );
                 }
             }
             out.selected_tags = selected_tags;
-            out.layout = layout;
+            out.layout = layouts::known_or_tile(&self.layouts.registry, layout);
             out.mfact = mfact.clamp(0.1, 0.9);
-            out.nmaster = nmaster.clamp(1, 16);
+            out.nmaster = nmaster.clamp(0, 16);
             out.save_current_tag_layout();
         }
         self.ensure_focus_visible();
@@ -1122,6 +1137,10 @@ impl CompositorCore {
                 occupied_tags: occupied,
                 urgent_tags: urgent,
                 layout: out.layout,
+                layout_symbol: self
+                    .layout_info(out.layout)
+                    .map(|info| info.symbol.clone())
+                    .unwrap_or_default(),
                 focused_title: focused_win.map(|w| w.title.clone()),
                 focused_app_id: focused_win.map(|w| w.app_id.clone()),
                 show_desktop: out
@@ -1332,17 +1351,7 @@ impl CompositorCore {
                 })
                 .collect();
 
-            let rects = solve_layout(
-                work_area,
-                tiled_ids.len(),
-                LayoutParams {
-                    kind: out.layout,
-                    nmaster: out.nmaster,
-                    mfact: out.mfact,
-                    inner_gap_px: self.config.tiling.inner_gap_px,
-                    outer_gap_px: self.config.tiling.outer_gap_px,
-                },
-            );
+            let rects = self.arrange_tiles(&out, work_area, &tiled_ids);
 
             for (id, rect) in tiled_ids.into_iter().zip(rects) {
                 if let Some(win) = self.windows.get_mut(&id) {
@@ -1498,7 +1507,8 @@ mod tests {
         }
         core.toggle_scratchpad("btop2");
         let full = core.windows.get(&a).map(|w| w.geometry);
-        let solo = solve_layout(
+        let solo = solo_tile(
+            &core,
             core.work_area_for(
                 Rect {
                     x: 0,
@@ -1508,20 +1518,8 @@ mod tests {
                 },
                 None,
             ),
-            1,
-            LayoutParams {
-                kind: LayoutKind::Tile,
-                nmaster: core.config().tiling.nmaster,
-                mfact: core.config().tiling.mfact,
-                inner_gap_px: core.config().tiling.inner_gap_px,
-                outer_gap_px: core.config().tiling.outer_gap_px,
-            },
         );
-        assert_eq!(
-            full,
-            solo.first().copied(),
-            "lone visible window must fill the work area"
-        );
+        assert_eq!(full, solo, "lone visible window must fill the work area");
         Ok(())
     }
 
@@ -1554,7 +1552,7 @@ mod tests {
         let before = core.primary_output_view();
         core.restore_output_view(
             TagMask::from_raw(0),
-            LayoutKind::Monocle,
+            LayoutId::MONOCLE,
             0.8,
             3,
             &BTreeMap::new(),
@@ -1562,14 +1560,14 @@ mod tests {
         assert_eq!(core.primary_output_view(), before);
         core.restore_output_view(
             TagMask::from_raw(0b10),
-            LayoutKind::Monocle,
+            LayoutId::MONOCLE,
             0.8,
             3,
             &BTreeMap::new(),
         );
         assert_eq!(
             core.primary_output_view(),
-            (0b10, LayoutKind::Monocle, 0.8, 3)
+            (0b10, LayoutId::MONOCLE, 0.8, 3)
         );
         Ok(())
     }
@@ -2017,16 +2015,16 @@ mod tests {
         // Adjust workspace 1 split width and layout.
         core.adjust_mfact(0.15); // 0.55 -> 0.70
         core.inc_nmaster(1); // 1 -> 2
-        core.set_layout(LayoutKind::Monocle);
+        core.set_layout(LayoutId::MONOCLE);
         let (_, l1, m1, n1) = core.primary_output_view();
-        assert_eq!(l1, LayoutKind::Monocle);
+        assert_eq!(l1, LayoutId::MONOCLE);
         assert!((m1 - 0.70).abs() < 0.001);
         assert_eq!(n1, 2);
 
         // Switching to workspace 2 must start with clean defaults (Tile, 0.55, 1)!
         core.view_tags(tag2);
         let (_, l2, m2, n2) = core.primary_output_view();
-        assert_eq!(l2, LayoutKind::Tile);
+        assert_eq!(l2, LayoutId::TILE);
         assert!((m2 - 0.55).abs() < 0.001);
         assert_eq!(n2, 1);
 
@@ -2035,14 +2033,14 @@ mod tests {
         // Switching back to workspace 1 must restore its custom (Monocle, 0.70, 2).
         core.view_tags(TagMask::TAG_ONE);
         let (_, l1_back, m1_back, n1_back) = core.primary_output_view();
-        assert_eq!(l1_back, LayoutKind::Monocle);
+        assert_eq!(l1_back, LayoutId::MONOCLE);
         assert!((m1_back - 0.70).abs() < 0.001);
         assert_eq!(n1_back, 2);
 
         // Switching back to workspace 2 must keep its 0.40 split!
         core.view_tags(tag2);
         let (_, l2_back, m2_back, n2_back) = core.primary_output_view();
-        assert_eq!(l2_back, LayoutKind::Tile);
+        assert_eq!(l2_back, LayoutId::TILE);
         assert!((m2_back - 0.40).abs() < 0.001);
         assert_eq!(n2_back, 1);
         Ok(())
@@ -2071,20 +2069,16 @@ mod tests {
     }
 
     /// Geometry the layout gives a lone tiled window inside `area` with `core`'s tiling config.
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "compared with optional geometries"
+    )]
     fn solo_tile(core: &CompositorCore, area: Rect) -> Option<Rect> {
-        solve_layout(
-            area,
-            1,
-            LayoutParams {
-                kind: LayoutKind::Tile,
-                nmaster: core.config().tiling.nmaster,
-                mfact: core.config().tiling.mfact,
-                inner_gap_px: core.config().tiling.inner_gap_px,
-                outer_gap_px: core.config().tiling.outer_gap_px,
-            },
-        )
-        .first()
-        .copied()
+        let gaps = trellis_layout::Gaps {
+            inner: core.config().tiling.inner_gap_px,
+            outer: core.config().tiling.outer_gap_px,
+        };
+        Some(gaps.around(gaps.area(area)))
     }
 
     fn geometry_of(core: &CompositorCore, id: u64) -> Option<Rect> {
@@ -2637,12 +2631,12 @@ mod tests {
                 .is_empty()
         );
         let mut core = test_core()?;
-        core.set_layout(LayoutKind::Monocle);
+        core.set_layout(LayoutId::MONOCLE);
         core.view_tags(tag(2)?);
         let map = core.primary_output_per_tag_layouts();
         assert_eq!(map.keys().copied().collect::<Vec<_>>(), vec![1, 2]);
-        assert_eq!(map.get(&1).map(|s| s.layout), Some(LayoutKind::Monocle));
-        assert_eq!(map.get(&2).map(|s| s.layout), Some(LayoutKind::Tile));
+        assert_eq!(map.get(&1).map(|s| s.layout), Some(LayoutId::MONOCLE));
+        assert_eq!(map.get(&2).map(|s| s.layout), Some(LayoutId::TILE));
         Ok(())
     }
 
@@ -2651,20 +2645,20 @@ mod tests {
     -> Result<(), ProtoError> {
         let mut core = test_core()?;
         let saved = TagLayoutState {
-            layout: LayoutKind::Monocle,
+            layout: LayoutId::MONOCLE,
             mfact: 5.0,
-            nmaster: 0,
+            nmaster: 200,
         };
         let per_tag = BTreeMap::from([(0, saved), (0b10, saved)]);
-        core.restore_output_view(TagMask::TAG_ONE, LayoutKind::Tile, 0.5, 2, &per_tag);
+        core.restore_output_view(TagMask::TAG_ONE, LayoutId::TILE, 0.5, 2, &per_tag);
         let map = core.primary_output_per_tag_layouts();
         assert_eq!(map.keys().copied().collect::<Vec<_>>(), vec![1, 0b10]);
         assert_eq!(
             map.get(&0b10),
             Some(&TagLayoutState {
-                layout: LayoutKind::Monocle,
+                layout: LayoutId::MONOCLE,
                 mfact: 0.9,
-                nmaster: 1,
+                nmaster: 16,
             })
         );
         Ok(())

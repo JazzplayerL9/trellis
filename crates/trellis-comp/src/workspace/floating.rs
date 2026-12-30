@@ -17,7 +17,7 @@
 //! pointer across the screen would shuffle the windows. The tiling order is a separate one and
 //! never changes with this.
 
-use trellis_proto::{LayoutKind, Rect};
+use trellis_proto::{LayoutId, Rect};
 
 use super::{CompositorCore, ManagedWindow};
 use crate::headless_render::Framebuffer;
@@ -85,7 +85,7 @@ impl CompositorCore {
                     .get(&win.tags.bits())
                     .map(|tag| tag.layout)
             };
-            layout == Some(LayoutKind::Floating)
+            layout == Some(LayoutId::FLOATING)
         })
     }
 
@@ -161,7 +161,7 @@ impl CompositorCore {
         let Some(out) = self.outputs.get(output) else {
             return;
         };
-        if out.layout != LayoutKind::Floating {
+        if out.layout != LayoutId::FLOATING {
             return;
         }
         for win in self.windows.values_mut() {
@@ -419,7 +419,7 @@ mod tests {
         };
         let tiles = (at(&core, a), at(&core, b));
         assert_eq!(core.set_floating_geometry(a, PLACE), tiles.0);
-        core.set_layout(LayoutKind::Floating);
+        core.set_layout(LayoutId::FLOATING);
         assert!(core.floats(a) && core.floats(b));
         assert!(core.export_wm_state().windows.iter().all(|w| w.floating));
         assert_eq!(
@@ -436,14 +436,14 @@ mod tests {
         core.view_tags(TagMask::TAG_ONE);
         assert_eq!(at(&core, a), Some(PLACE), "after another tag");
 
-        for layout in [LayoutKind::Monocle, LayoutKind::Tile] {
+        for layout in [LayoutId::MONOCLE, LayoutId::TILE] {
             core.set_layout(layout);
             assert!(!core.floats(a));
             assert_ne!(at(&core, a), Some(PLACE));
-            core.set_layout(LayoutKind::Floating);
+            core.set_layout(LayoutId::FLOATING);
             assert_eq!(at(&core, a), Some(PLACE), "back from {layout:?}");
         }
-        core.set_layout(LayoutKind::Tile);
+        core.set_layout(LayoutId::TILE);
         assert_eq!((at(&core, a), at(&core, b)), tiles);
         assert_eq!(core.window_placement(a).map(|p| p.floating), Some(false));
         Ok(())
@@ -475,11 +475,11 @@ mod tests {
         assert_eq!(core.window_placement(a).map(|p| p.floating), Some(true));
 
         // In the floating layout only the flag changes.
-        core.set_layout(LayoutKind::Floating);
+        core.set_layout(LayoutId::FLOATING);
         assert!(toggle(&mut core));
         assert_eq!(at(&core, a), Some(PLACE));
         assert_eq!(core.window_placement(a).map(|p| p.floating), Some(false));
-        core.set_layout(LayoutKind::Tile);
+        core.set_layout(LayoutId::TILE);
         assert_eq!(at(&core, a), tile);
         Ok(())
     }
@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn new_windows_in_the_floating_layout_do_not_hide_each_other() -> Result<(), ProtoError> {
         let (mut core, _) = core_with(0)?;
-        core.set_layout(LayoutKind::Floating);
+        core.set_layout(LayoutId::FLOATING);
         let (a, b) = (map(&mut core, 0), map(&mut core, 1));
         let area = core.work_area_of(a).unwrap_or_default();
         let middle = center_rect(area, 400, 300);
@@ -511,7 +511,7 @@ mod tests {
         let [a, b, c] = *ids.as_slice() else {
             return Ok(());
         };
-        core.set_layout(LayoutKind::Floating);
+        core.set_layout(LayoutId::FLOATING);
         core.focus_window(Some(b));
         assert!(
             core.stack_position(c) > core.stack_position(b),
@@ -531,11 +531,11 @@ mod tests {
         let [a, b] = *ids.as_slice() else {
             return Ok(());
         };
-        core.set_layout(LayoutKind::Floating);
+        core.set_layout(LayoutId::FLOATING);
         assert!(core.set_fullscreen(b, true));
         core.focus_window(Some(a));
         assert!(core.is_fullscreen(b) && core.is_above_fullscreen(a));
-        core.set_layout(LayoutKind::Tile);
+        core.set_layout(LayoutId::TILE);
         assert!(!core.is_fullscreen(b), "a tile has the focus now");
         Ok(())
     }
