@@ -64,6 +64,7 @@ pub struct OpenList {
     /// Pictures the window has no small copy of yet, and all it was sent or will never get.
     pictures: VecDeque<u64>,
     pictures_done: Vec<u64>,
+    hung_up: bool,
 }
 
 impl std::fmt::Debug for OpenList {
@@ -91,6 +92,7 @@ impl OpenList {
             at: None,
             pictures: VecDeque::new(),
             pictures_done: Vec::new(),
+            hung_up: false,
         })
     }
 
@@ -106,6 +108,13 @@ impl OpenList {
         !self.waiting.is_empty()
     }
 
+    /// Whether the window is gone. The compositor ends it right after it says what was chosen
+    /// with the shortcut, so an order for this list may still be on its way.
+    #[must_use]
+    pub const fn hung_up(&self) -> bool {
+        self.hung_up
+    }
+
     /// Whether [`Self::step`] has something to do without anything arriving.
     #[must_use]
     pub fn has_work(&self) -> bool {
@@ -118,6 +127,7 @@ impl OpenList {
         if matches!(wish, Wish::Stay | Wish::Empty) {
             self.tell(history);
             if !self.write() {
+                self.hung_up = true;
                 return Wish::Close;
             }
         }
@@ -143,11 +153,17 @@ impl OpenList {
                 }
             }
             match self.window.read(&mut some) {
-                Ok(0) => return Wish::Close,
+                Ok(0) => {
+                    self.hung_up = true;
+                    return Wish::Close;
+                }
                 Ok(count) => self.incoming.push(some.get(..count).unwrap_or_default()),
                 Err(err) if err.kind() == ErrorKind::WouldBlock => return Wish::Stay,
                 Err(err) if err.kind() == ErrorKind::Interrupted => {}
-                Err(_) => return Wish::Close,
+                Err(_) => {
+                    self.hung_up = true;
+                    return Wish::Close;
+                }
             }
         }
     }

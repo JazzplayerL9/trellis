@@ -206,6 +206,10 @@ checked. The full text of Session 19 and earlier is in the
 | All windows at full width, one above the other: `Super+D` went to no master window since the layouts came | `Super+I` and `Super+D` are gone (decided by the user: with the layouts to choose from they only caused accidents); the number comes from the setting `nmaster` or the AI's tool, and a 0 left over from the key is put right at the reload | unit and end-to-end test |
 | Clicks in the 3D view of `OrcaSlicer` did nothing: each press and release came with a motion that never happened, which it takes for a drag | No motion without a change of place, as in wlroots | end to end, headless; seen failing without it. Not tried with the real `OrcaSlicer` |
 
+- Two races in the clipboard keeper, found by repeating its tests under load (500 runs each, none
+  fails now): a choice made with the shortcut was dropped now and then, because the keeper saw the
+  window end before it read the order (8 of 500); and a paste that came together with the end of
+  the lock got nothing (2 of 40).
 - Not done: a copy or paste in a fullscreen terminal very likely still ends its fullscreen, because
   a new tiled window does so when it maps, not when it draws.
 

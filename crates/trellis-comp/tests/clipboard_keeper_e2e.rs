@@ -686,6 +686,11 @@ impl Drop for HeldKeeper {
 /// Goes two steps down the list with the shortcut and lets go. The order to take that entry is
 /// on its way to the keeper then. The window is a program that shows nothing.
 fn choose_the_third(desktop: &mut Desktop) -> TestResult {
+    walk_to_the_third(desktop)?;
+    let_go(desktop)
+}
+
+fn walk_to_the_third(desktop: &mut Desktop) -> TestResult {
     let program = desktop.dir.join("list");
     install_executable(&program, b"#!/bin/sh\nexec sleep 20\n")?;
     desktop.server.set_clipboard_list_program(program);
@@ -695,9 +700,35 @@ fn choose_the_third(desktop: &mut Desktop) -> TestResult {
             .simulate_key(KeyModifiers::SUPER, KeySymbol::Letter('v'))?;
         desktop.server.inject_evdev_key(47, false)?;
     }
+    Ok(())
+}
+
+fn let_go(desktop: &mut Desktop) -> TestResult {
     desktop.server.inject_evdev_key(125, false)?;
     desktop.server.pump_once()?;
     check(!desktop.server.clipboard_list_open(), "nothing was chosen")
+}
+
+/// The compositor says what was chosen and ends the window; the keeper may see the end first.
+#[test]
+fn a_choice_counts_although_the_window_is_gone_before_the_keeper_hears_of_it() -> TestResult {
+    let mut desktop = Desktop::start("c24")?;
+    let keeper = HeldKeeper::start(&mut desktop)?;
+    let mut writer = desktop.open()?;
+    for text in ["one", "two", "three"] {
+        desktop.copy_and_wait(&mut writer, &[(TEXT, text)], 1)?;
+    }
+    drop(writer);
+    let mut reader = desktop.open_and_wait_for_offer()?;
+    walk_to_the_third(&mut desktop)?;
+    // The keeper has the open list, and then does nothing until the window is gone.
+    keeper.hold_after(3)?;
+    let_go(&mut desktop)?;
+    std::thread::sleep(Duration::from_millis(200));
+    keeper.go_on();
+    desktop.work(&mut reader, Duration::from_millis(500), |_, _| false)?;
+    let text = desktop.paste(&mut reader, TEXT)?;
+    check(text == "one", &format!("pasted {text:?}"))
 }
 
 #[test]
