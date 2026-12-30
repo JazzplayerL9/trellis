@@ -79,6 +79,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 
 ### Not yet confirmed on hardware
 
+- The window keys (branch `window-keys`): `Super` + arrow keys, `Super+Shift` + arrow keys, `Super+Tab` tapped and held, on the laptop's keyboard and with a second screen; see the check list in the session log
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
 - After a restart of the bar alone (`trellis-reload --shell`) every tray icon is back, and with KDE's `kded6` running too
@@ -176,6 +177,12 @@ Technical follow-ups:
 Newest first. One short entry per piece of work: what changed, what is not done, how it was
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
+
+### 2026-12-30 — Window keys (branch `window-keys`, not merged)
+
+| Work | Checked | Commits |
+| :-- | :-- | :-- |
+| Windows by keyboard: `Super` + arrow keys focus the window on that side (Hyprland's rule: shared edge, then the one used last; tiles before floating; over the edge to the next screen), `Super+Shift` + arrow keys swap or send to that screen, `Super+Shift+J`/`K` swap with the next and previous, `Super+Ctrl+Enter` master, `Super+O` next screen, `Super+Tab` the window before and, held, on through all windows on screen (`Shift` backwards, `Escape` back), `Super+Ctrl+Tab` the tags before, `Super+U` the urgent window. `tiling.new_window` = `end`, `master` or `after_focused`. Arrow keys and Tab are in the key table; the release of a key that ran a shortcut no longer reaches the program | tests of `trellis-proto` and `trellis-comp`, clippy for both; 11 end-to-end tests with a client keyboard, each seen failing with the code broken once; two screens only in the core's tests (the headless Wayland side has one output); no real keyboard yet. Not done: moving a floating window by key, a window list on screen while `Super+Tab` is held. mutants NOT RUN: the queue for heavy jobs is shared with two other builders and a run over `workspace` takes hours | `window-keys` |
 
 ### 2026-12-24, evening — Session 21 (branch `dev`)
 
