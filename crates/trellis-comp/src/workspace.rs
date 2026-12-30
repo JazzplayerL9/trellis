@@ -120,7 +120,7 @@ impl ManagedOutput {
             });
         self.layout = saved.layout;
         self.mfact = saved.mfact.clamp(0.1, 0.9);
-        self.nmaster = saved.nmaster.clamp(1, 16);
+        self.nmaster = saved.nmaster.clamp(0, 16);
     }
 }
 
@@ -768,14 +768,15 @@ impl CompositorCore {
         self.relayout_all();
     }
 
-    /// Adjusts `nmaster` on the focused output's current workspace by `delta`, clamped to `1..=16`.
+    /// Adjusts `nmaster` on the focused output's current workspace by `delta`, clamped to `0..=16`.
+    /// With 0 there is no master area.
     pub fn inc_nmaster(&mut self, delta: i8) {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
         if let Some(out) = self.outputs.get_mut(out_name) {
             let next = i16::from(out.nmaster).saturating_add(i16::from(delta));
-            out.nmaster = u8::try_from(next.clamp(1, 16)).unwrap_or(1);
+            out.nmaster = u8::try_from(next.clamp(0, 16)).unwrap_or(1);
             out.save_current_tag_layout();
         }
         self.relayout_all();
@@ -906,6 +907,10 @@ impl CompositorCore {
             }
             CompositorAction::SetLayout(layout) => {
                 self.set_layout(layout);
+                ActionOutcome::RelayoutRequired
+            }
+            CompositorAction::NextLayout | CompositorAction::PrevLayout => {
+                self.step_layout(action == CompositorAction::NextLayout);
                 ActionOutcome::RelayoutRequired
             }
             CompositorAction::ToggleFullscreen => {
@@ -1039,7 +1044,7 @@ impl CompositorCore {
                         TagLayoutState {
                             layout: layouts::known_or_tile(&self.layouts.registry, state.layout),
                             mfact: state.mfact.clamp(0.1, 0.9),
-                            nmaster: state.nmaster.clamp(1, 16),
+                            nmaster: state.nmaster.clamp(0, 16),
                         },
                     );
                 }
@@ -1047,7 +1052,7 @@ impl CompositorCore {
             out.selected_tags = selected_tags;
             out.layout = layouts::known_or_tile(&self.layouts.registry, layout);
             out.mfact = mfact.clamp(0.1, 0.9);
-            out.nmaster = nmaster.clamp(1, 16);
+            out.nmaster = nmaster.clamp(0, 16);
             out.save_current_tag_layout();
         }
         self.ensure_focus_visible();
@@ -2013,6 +2018,10 @@ mod tests {
     }
 
     /// Geometry the layout gives a lone tiled window inside `area` with `core`'s tiling config.
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "compared with optional geometries"
+    )]
     fn solo_tile(core: &CompositorCore, area: Rect) -> Option<Rect> {
         let gaps = trellis_layout::Gaps {
             inner: core.config().tiling.inner_gap_px,
@@ -2587,7 +2596,7 @@ mod tests {
         let saved = TagLayoutState {
             layout: LayoutId::MONOCLE,
             mfact: 5.0,
-            nmaster: 0,
+            nmaster: 200,
         };
         let per_tag = BTreeMap::from([(0, saved), (0b10, saved)]);
         core.restore_output_view(TagMask::TAG_ONE, LayoutId::TILE, 0.5, 2, &per_tag);
@@ -2598,7 +2607,7 @@ mod tests {
             Some(&TagLayoutState {
                 layout: LayoutId::MONOCLE,
                 mfact: 0.9,
-                nmaster: 1,
+                nmaster: 16,
             })
         );
         Ok(())

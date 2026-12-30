@@ -88,6 +88,24 @@ fn shifted(start: i32, by: i64) -> i32 {
     i32::try_from(moved).unwrap_or(if moved < 0 { i32::MIN } else { i32::MAX })
 }
 
+/// `rect` no larger than `within` and moved the shortest way so that it lies inside.
+fn moved_inside(rect: Rect, within: Rect) -> Rect {
+    let fit = |start: i32, length: u32, low: i32, room: u32| -> (i32, u32) {
+        let length = length.min(room);
+        let highest = i64::from(low) + i64::from(room) - i64::from(length);
+        let start = i64::from(start).clamp(i64::from(low), highest.max(i64::from(low)));
+        (i32::try_from(start).unwrap_or(low), length)
+    };
+    let (x, width) = fit(rect.x, rect.width, within.x, within.width);
+    let (y, height) = fit(rect.y, rect.height, within.y, within.height);
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
 /// A rectangle that has at least one pixel.
 fn never_empty(rect: Rect) -> Rect {
     Rect {
@@ -133,7 +151,7 @@ pub struct Arranged {
 }
 
 impl Arranged {
-    fn nothing(layout: LayoutId) -> Self {
+    const fn nothing(layout: LayoutId) -> Self {
         Self {
             layout,
             rects: Vec::new(),
@@ -212,7 +230,13 @@ impl Registry {
                 .into_iter()
                 .map(|rect| {
                     if info.gaps {
-                        request.gaps.around(rect)
+                        // Where the outer gap is smaller than half the inner one the area
+                        // reaches past the work area; a tile too small for its gap must not
+                        // stay out there, off the screen.
+                        moved_inside(
+                            request.gaps.around(rect),
+                            union(never_empty(request.work_area), output),
+                        )
                     } else {
                         rect
                     }

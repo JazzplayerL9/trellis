@@ -14,8 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tracing::warn;
-use trellis_layout::{Gaps, Info, Memory, Params, Registry, Request, Tile};
-use trellis_proto::config::TilingConfig;
+use trellis_layout::{Fill, Gaps, Info, Memory, Params, Registry, Request, Tile};
+use trellis_proto::config::{MasterFill, TilingConfig};
 use trellis_proto::{LayoutId, Rect};
 
 use super::{CompositorCore, ManagedOutput};
@@ -109,13 +109,24 @@ impl CompositorCore {
         let params = Params {
             master_share: out.mfact,
             master_count: out.nmaster,
+            column_count: self.config.tiling.column_count,
+            fill: match self.config.tiling.master_fill {
+                MasterFill::Expand => Fill::Expand,
+                MasterFill::Keep => Fill::Keep,
+            },
             ..Params::default()
         };
+        // Until a layout can hide the bar, one that wants the whole output gets the work area:
+        // a window must not lie half under the bar.
+        let covers = self
+            .layout_info(out.layout)
+            .is_some_and(|info| info.covers_output);
+        let output = if covers { work_area } else { out.geometry };
         let arranged = self.layouts.registry.arrange(
             out.layout,
             &Request {
                 work_area,
-                output: out.geometry,
+                output,
                 tiles: &tiles,
                 focused,
                 params: &params,
@@ -149,6 +160,35 @@ impl CompositorCore {
             self.layout_info(out.layout)
                 .is_some_and(|info| info.needs_focus)
         })
+    }
+
+    /// Moves the focused output's workspace to the next (`forward`) or previous layout of
+    /// `tiling.layout_cycle` (all layouts if that is empty), wrapping round. From a layout that
+    /// is not in the list it goes to the list's first or last. `false` if nothing changed.
+    pub fn step_layout(&mut self, forward: bool) -> bool {
+        let Some(current) = self
+            .focused_output
+            .as_ref()
+            .and_then(|name| self.outputs.get(name))
+            .map(|out| out.layout)
+        else {
+            return false;
+        };
+        let registry = &self.layouts.registry;
+        let cycle: Vec<LayoutId> = self
+            .config
+            .tiling
+            .layout_cycle
+            .iter()
+            .filter_map(|id| registry.resolve(id.as_str()))
+            .collect();
+        match registry.step(current, &cycle, forward) {
+            Some(next) if next != current => {
+                self.set_layout(next);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Forgets what was kept for an output that is gone.
@@ -349,6 +389,71 @@ mod tests {
         assert!(core.is_top_tile(b));
         core.disconnect_output("eDP-1");
         assert!(!core.is_top_tile(b), "its output is gone");
+        Ok(())
+    }
+
+    #[test]
+    fn tiles_swap_in_every_layout_that_shows_them_side_by_side() -> Result<(), ProtoError> {
+        let mut core = core("")?;
+        let (one, other) = (open(&mut core, "one"), open(&mut core, "other"));
+        for name in ["fair", "spiral", "corner_se", "columns", "magnifier"] {
+            core.set_layout(LayoutId::literal(name));
+            let before = (geometry(&core, one), geometry(&core, other));
+            assert!(core.swap_tiles(one, other), "{name}");
+            let after = (geometry(&core, other), geometry(&core, one));
+            if name != "magnifier" {
+                assert_eq!(before, after, "{name}: the windows changed places");
+            }
+        }
+        for name in ["monocle", "fullscreen", "floating"] {
+            core.set_layout(LayoutId::literal(name));
+            assert!(!core.swap_tiles(one, other), "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn columns_fill_and_no_master_reach_the_layout() -> Result<(), ProtoError> {
+        let mut core = core(
+            "[tiling]\nmaster_fill = \"keep\"\ncolumn_count = 2\ninner_gap_px = 0\nouter_gap_px = 0\n",
+        )?;
+        let one = open(&mut core, "one");
+        let alone = geometry(&core, one).ok_or_else(|| ProtoError::Validation {
+            field: "test".to_owned(),
+            reason: "no geometry".to_owned(),
+        })?;
+        assert!(
+            alone.x > 300 && alone.width < 1200,
+            "kept its width: {alone:?}"
+        );
+        let (two, three) = (open(&mut core, "two"), open(&mut core, "three"));
+        // The newest window is the master; the two others stand in two columns.
+        let ys: Vec<Option<i32>> = [one, two, three]
+            .iter()
+            .map(|id| geometry(&core, *id).map(|rect| rect.y))
+            .collect();
+        assert_eq!(ys, [Some(0), Some(0), Some(0)]);
+
+        core.inc_nmaster(-1);
+        core.inc_nmaster(-1);
+        assert_eq!(core.primary_output_view().3, 0, "no master, and not below");
+        let widths: Vec<Option<u32>> = [one, two, three]
+            .iter()
+            .map(|id| geometry(&core, *id).map(|rect| rect.width))
+            .collect();
+        // Three windows in two columns of the whole width.
+        assert!(
+            widths.iter().all(|w| w.is_some_and(|w| w >= 950)),
+            "{widths:?}"
+        );
+
+        // The layout that wants the whole output stays under the bar for now.
+        core.set_layout(LayoutId::literal("fullscreen"));
+        assert_eq!(
+            geometry(&core, one),
+            Some(SCREEN),
+            "no bar here: the screen"
+        );
         Ok(())
     }
 }

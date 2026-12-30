@@ -177,6 +177,21 @@ Newest first. One short entry per piece of work: what changed, what is not done,
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
 
+### 2026-12-30 — Tiling layouts (branch `layouts`)
+
+- New crate `trellis-layout`: the `Layout` trait, the `Registry`, the gap rule and 19 layouts
+  (tile on four sides, centre, fair, fair-horizontal, dwindle, spiral, four corners, magnifier,
+  monocle, fullscreen, columns, rows, floating). `LayoutKind` became the open `LayoutId`;
+  protocol 0.2.0. Old settings and reload checkpoints load.
+- Settings: `tiling.default_layout`, `tiling.tag_layouts`, `column_count`, `master_fill`,
+  `layout_cycle`, `nmaster = 0`. Keys: `Super+]` and `Super+[` for the next and previous layout.
+- The bar shows the active layout as a small picture that the layout itself draws.
+- Not done: no chooser on a click on that picture; `fullscreen` does
+  not cover the bar; column count and fill have no keys and are not per workspace; no weights
+  per window, least sizes, scripts, groups or tree.
+- Checked: unit tests and invariants of the crate (0 to 9 windows, tiny and odd areas),
+  headless end-to-end tests in `tests/layouts_e2e.rs`. Not confirmed on hardware.
+
 ### 2026-12-24, evening — Session 21 (branch `dev`)
 
 | Work | Checked | Commits |

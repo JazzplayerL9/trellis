@@ -160,7 +160,7 @@ impl ReloadCheckpoint {
             selected_tags,
             layout,
             mfact: mfact.clamp(0.1, 0.9),
-            nmaster: nmaster.clamp(1, 16),
+            nmaster: nmaster.clamp(0, 16),
             user_privacy_blackout,
             clipboard_masked,
             terminals,
@@ -310,7 +310,7 @@ pub fn take_reload_checkpoint(runtime_dir: &Path) -> Option<ReloadCheckpoint> {
     }
 
     ckpt.mfact = ckpt.mfact.clamp(0.1, 0.9);
-    ckpt.nmaster = ckpt.nmaster.clamp(1, 16);
+    ckpt.nmaster = ckpt.nmaster.clamp(0, 16);
     ckpt.terminals.truncate(MAX_SAVED_TERMINALS);
     ckpt.apps.truncate(MAX_SAVED_APPS);
     Some(ckpt)

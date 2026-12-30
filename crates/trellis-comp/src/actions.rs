@@ -155,6 +155,10 @@ pub enum KeySymbol {
     Return,
     /// Escape key.
     Escape,
+    /// `[`.
+    BracketLeft,
+    /// `]`.
+    BracketRight,
 }
 
 /// Typed action dispatched to [`crate::CompositorCore`] or emitted to `trellis-supervisor`.
@@ -193,10 +197,14 @@ pub enum CompositorAction {
     FocusPrev,
     /// Adjust master-area fraction `mfact` by `delta` (clamped safely to `0.1..=0.9`).
     AdjustMfact(f32),
-    /// Adjust master window count `nmaster` by `delta` (clamped safely to `1..=16`).
+    /// Adjust master window count `nmaster` by `delta` (clamped safely to `0..=16`).
     IncNmaster(i8),
     /// Switch the focused output's tiling layout.
     SetLayout(LayoutId),
+    /// The next layout of `tiling.layout_cycle` on the focused workspace (`Super+]`).
+    NextLayout,
+    /// The previous layout of `tiling.layout_cycle` on the focused workspace (`Super+[`).
+    PrevLayout,
     /// Make the focused window fullscreen, or end that (`Super+Shift+F`).
     ToggleFullscreen,
     /// Request graceful close (`xdg_toplevel::close`) on the currently focused window.
@@ -345,6 +353,8 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false, KeySymbol::Letter('f' | 'F')) => {
             Some(CompositorAction::SetLayout(LayoutId::FLOATING))
         }
+        (false, false, KeySymbol::BracketRight) => Some(CompositorAction::NextLayout),
+        (false, false, KeySymbol::BracketLeft) => Some(CompositorAction::PrevLayout),
         (false, true, KeySymbol::Letter('f' | 'F')) => Some(CompositorAction::ToggleFullscreen),
         (false, false | true, KeySymbol::Letter('c' | 'C'))
         | (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
@@ -474,6 +484,8 @@ pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
         23 => Some(KeySymbol::Letter('i')),
         24 => Some(KeySymbol::Letter('o')),
         25 => Some(KeySymbol::Letter('p')),
+        26 => Some(KeySymbol::BracketLeft),
+        27 => Some(KeySymbol::BracketRight),
         28 | 96 => Some(KeySymbol::Return),
         30 => Some(KeySymbol::Letter('a')),
         31 => Some(KeySymbol::Letter('s')),
@@ -598,6 +610,8 @@ mod tests {
             (s, Letter('t'), A::SetLayout(LayoutId::TILE)),
             (s, Letter('m'), A::SetLayout(LayoutId::MONOCLE)),
             (s, Letter('f'), A::SetLayout(LayoutId::FLOATING)),
+            (s, KeySymbol::BracketRight, A::NextLayout),
+            (s, KeySymbol::BracketLeft, A::PrevLayout),
             (ss, Letter('f'), A::ToggleFullscreen),
             (ss, Letter('q'), A::CloseFocused),
             (s, Letter('r'), A::SpawnLauncher),

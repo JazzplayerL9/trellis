@@ -201,7 +201,7 @@ fn at_other_shares_only_the_divider_moves_and_by_less_than_the_gap() {
         for inner in [0_u16, 8, 20] {
             let gaps = Gaps { inner, outer: 10 };
             // How far the rule says the divider moves, plus rounding.
-            let allowed = (f64::from(inner) * (2.0 * f64::from(share) - 1.0))
+            let allowed = (f64::from(inner) * 2.0_f64.mul_add(f64::from(share), -1.0))
                 .abs()
                 .ceil()
                 + 1.0;
@@ -265,7 +265,14 @@ fn monocle_is_exactly_as_before() {
 #[test]
 fn floating_places_nothing_as_before() {
     assert_eq!(
-        now(LayoutId::FLOATING, SCREENS[0], 3, 1, 0.55, Gaps::default()),
+        now(
+            LayoutId::FLOATING,
+            Rect::default(),
+            3,
+            1,
+            0.55,
+            Gaps::default()
+        ),
         []
     );
 }

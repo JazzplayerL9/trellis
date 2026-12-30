@@ -3,7 +3,9 @@
 //! What must hold:
 //! - the one-window layout shows the window that has the keyboard, whichever opened last;
 //! - a workspace starts in the layout the settings give its tag, and the windows are placed by
-//!   it.
+//!   it;
+//! - `Super+]` and `Super+[` walk through the layouts of the settings, wrapping, and the windows
+//!   are placed by each; with no master window and three columns the windows stand in columns.
 
 mod scene_support;
 
@@ -112,5 +114,116 @@ fn a_workspace_starts_in_the_layout_of_the_settings() -> TestResult {
     check(
         layout_of(&scene)? == (LayoutId::TILE, "[]=".to_owned()),
         "tag 3 lost the layout chosen with a key",
+    )
+}
+
+#[test]
+fn the_layout_keys_walk_through_the_list_of_the_settings() -> TestResult {
+    let mut config = plain_config();
+    config.tiling.layout_cycle = ["tile", "rows", "nonesuch", "columns"]
+        .into_iter()
+        .map(LayoutId::parse)
+        .collect::<Result<_, _>>()?;
+    let mut scene = Scene::start("layouts-cycle", config)?;
+    let (left, right) = scene.two_tiled()?;
+    let places = |scene: &Scene| -> Result<_, Box<dyn std::error::Error>> {
+        Ok((scene.geometry("left")?, scene.geometry("right")?))
+    };
+    let step = |scene: &mut Scene, key| -> TestResult {
+        chord(scene, KeyModifiers::SUPER, key)?;
+        scene.answer(&left, RED)?;
+        scene.answer(&right, BLUE)
+    };
+    let (next, prev) = (KeySymbol::BracketRight, KeySymbol::BracketLeft);
+    let (tile_left, tile_right) = places(&scene)?;
+    check(
+        tile_left.y == tile_right.y && tile_left.x < tile_right.x,
+        "tile does not put the windows side by side",
+    )?;
+
+    step(&mut scene, next)?;
+    check(layout_of(&scene)?.1 == "=-=", "Super+] did not go to rows")?;
+    let (top, bottom) = places(&scene)?;
+    check(
+        top.x == bottom.x && top.width == bottom.width && top.y < bottom.y,
+        "rows does not put one window above the other",
+    )?;
+    expect_fill(&scene.frame()?, inner(top)?, RED, "the upper row")?;
+    expect_fill(&scene.frame()?, inner(bottom)?, BLUE, "the lower row")?;
+
+    // The name that is no layout is passed over.
+    step(&mut scene, next)?;
+    check(
+        layout_of(&scene)?.1 == "|||",
+        "Super+] did not go to columns",
+    )?;
+    let (one, other) = places(&scene)?;
+    check(
+        one.y == other.y && one.width.abs_diff(other.width) <= 1 && one.x < other.x,
+        "columns does not put the windows side by side in equal widths",
+    )?;
+
+    step(&mut scene, next)?;
+    check(
+        layout_of(&scene)?.0 == LayoutId::TILE && places(&scene)? == (tile_left, tile_right),
+        "Super+] at the end of the list did not come back to tile",
+    )?;
+    step(&mut scene, prev)?;
+    check(
+        layout_of(&scene)?.1 == "|||",
+        "Super+[ did not wrap to the end",
+    )?;
+    step(&mut scene, prev)?;
+    check(layout_of(&scene)?.1 == "=-=", "Super+[ did not go back")?;
+
+    // A layout from outside the list: the keys lead back into it.
+    chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Letter('m'))?;
+    scene.answer(&left, RED)?;
+    scene.answer(&right, BLUE)?;
+    step(&mut scene, next)?;
+    check(
+        layout_of(&scene)?.0 == LayoutId::TILE,
+        "Super+] from a layout outside the list did not go to its first",
+    )?;
+
+    // Another workspace has its own layout.
+    chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Digit(2))?;
+    chord(&mut scene, KeyModifiers::SUPER, prev)?;
+    check(layout_of(&scene)?.1 == "|||", "tag 2 did not step")?;
+    chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Digit(1))?;
+    check(
+        layout_of(&scene)?.0 == LayoutId::TILE,
+        "tag 1 lost its layout to tag 2",
+    )
+}
+
+#[test]
+fn no_master_window_and_three_columns_put_the_windows_in_columns() -> TestResult {
+    let mut config = plain_config();
+    config.tiling.nmaster = 0;
+    config.tiling.column_count = 3;
+    let mut scene = Scene::start("layouts-columns", config)?;
+    let (left, right) = scene.two_tiled()?;
+    let (one, other) = (scene.geometry("left")?, scene.geometry("right")?);
+    check(
+        one.y == other.y && one.width.abs_diff(other.width) <= 1 && one.x < other.x,
+        "the two windows are not equal columns",
+    )?;
+    // One master window more: the usual master area is back.
+    chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Letter('i'))?;
+    scene.answer(&left, RED)?;
+    scene.answer(&right, BLUE)?;
+    let (master, stack) = (scene.geometry("left")?, scene.geometry("right")?);
+    check(
+        master.width > stack.width.saturating_add(50),
+        "Super+I did not bring the master area back",
+    )?;
+    // And one fewer takes it away again.
+    chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Letter('d'))?;
+    scene.answer(&left, RED)?;
+    scene.answer(&right, BLUE)?;
+    check(
+        (scene.geometry("left")?, scene.geometry("right")?) == (one, other),
+        "Super+D did not take the master area away",
     )
 }

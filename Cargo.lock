@@ -4237,6 +4237,7 @@ dependencies = [
  "trellis-client",
  "trellis-comp",
  "trellis-draw",
+ "trellis-layout",
  "trellis-lock",
  "trellis-notify",
  "trellis-proto",

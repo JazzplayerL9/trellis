@@ -54,9 +54,12 @@ impl LayoutId {
     /// No tiling: every window keeps its own place (`><>`).
     pub const FLOATING: Self = Self::literal("floating");
 
-    /// An id from a literal of this crate. Bytes past [`Self::MAX_LEN`] are dropped; the tests
-    /// check that every constant is a valid id.
-    const fn literal(text: &str) -> Self {
+    /// An id from a literal in the code, for constants. To stay valid whatever it is given,
+    /// bytes past [`Self::MAX_LEN`] are dropped, a character an id may not hold becomes `_`,
+    /// and a first character that is no lower case letter (or no text at all) becomes `x`. Read
+    /// text from outside with [`Self::parse`] instead, which reports such mistakes.
+    #[must_use]
+    pub const fn literal(text: &str) -> Self {
         let mut bytes = [0_u8; Self::MAX_LEN];
         let mut len = 0_u8;
         let mut from = text.as_bytes();
@@ -65,10 +68,20 @@ impl LayoutId {
             let Some((slot, tail)) = to.split_first_mut() else {
                 break;
             };
-            *slot = *byte;
+            let letter = byte.is_ascii_lowercase();
+            *slot = if letter || (len > 0 && (byte.is_ascii_digit() || *byte == b'_')) {
+                *byte
+            } else if len == 0 {
+                b'x'
+            } else {
+                b'_'
+            };
             len = len.saturating_add(1);
             from = rest;
             to = tail;
+        }
+        if len == 0 {
+            return Self::literal("x");
         }
         Self { len, bytes }
     }
@@ -228,8 +241,8 @@ mod tests {
             LayoutId::parse("corner_nw2").map(|id| id.to_string()),
             Ok("corner_nw2".to_owned())
         );
-        assert!(LayoutId::TILE == "tile");
-        assert!(LayoutId::TILE != "tile ");
+        assert_eq!(LayoutId::TILE, "tile");
+        assert_ne!(LayoutId::TILE, "tile ");
         assert_eq!(format!("{:?}", LayoutId::MONOCLE), "LayoutId(monocle)");
     }
 
@@ -267,5 +280,16 @@ mod tests {
             ["floating", "monocle", "tile"].map(str::to_owned)
         );
         assert_eq!(LayoutId::parse("TILE"), Ok(LayoutId::TILE));
+    }
+
+    #[test]
+    fn a_literal_is_always_a_valid_id() -> Result<(), LayoutIdError> {
+        for text in ["tile", "corner_nw", "", "9lives", "A b-c", &"y".repeat(40)] {
+            let id = LayoutId::literal(text);
+            assert_eq!(LayoutId::parse(id.as_str())?, id, "{text:?}");
+        }
+        assert_eq!(LayoutId::literal("corner_nw").as_str(), "corner_nw");
+        assert_eq!(LayoutId::literal("").as_str(), "x");
+        Ok(())
     }
 }

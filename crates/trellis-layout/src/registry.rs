@@ -199,7 +199,7 @@ impl Registry {
         }
         let next = match ring.iter().position(|id| *id == current) {
             Some(at) if forward => at.saturating_add(1) % count,
-            Some(at) => at.checked_sub(1).unwrap_or(count.saturating_sub(1)),
+            Some(at) => at.checked_sub(1).unwrap_or_else(|| count.saturating_sub(1)),
             None if forward => 0,
             None => count.saturating_sub(1),
         };

@@ -226,6 +226,10 @@ pub struct Placement {
 }
 
 /// The edges of a tile that a drag moves.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a separate fact about a layout or an edge, not a state"
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Edges {
     /// The left edge moves.
@@ -253,6 +257,10 @@ pub struct Change {
 }
 
 /// What a layout says about itself.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a separate fact about a layout or an edge, not a state"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Info {
     /// What settings and requests call it.
@@ -297,28 +305,28 @@ impl Info {
 
     /// The same with [`Self::needs_focus`] set.
     #[must_use]
-    pub fn with_focus(mut self) -> Self {
+    pub const fn with_focus(mut self) -> Self {
         self.needs_focus = true;
         self
     }
 
     /// The same with [`Self::single`] set.
     #[must_use]
-    pub fn with_single(mut self) -> Self {
+    pub const fn with_single(mut self) -> Self {
         self.single = true;
         self
     }
 
     /// The same with [`Self::floating`] set.
     #[must_use]
-    pub fn with_floating(mut self) -> Self {
+    pub const fn with_floating(mut self) -> Self {
         self.floating = true;
         self
     }
 
     /// The same without gaps and with [`Self::covers_output`] set.
     #[must_use]
-    pub fn with_whole_output(mut self) -> Self {
+    pub const fn with_whole_output(mut self) -> Self {
         self.gaps = false;
         self.covers_output = true;
         self

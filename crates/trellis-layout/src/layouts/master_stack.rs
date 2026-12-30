@@ -1,4 +1,5 @@
-//! `tile`: master windows in a block on one side, the others beside it.
+//! `tile`, `tile_left`, `tile_bottom`, `tile_top`: master windows in a block on one side, the
+//! others beside it.
 //!
 //! The rule (`dwm` and `dwl`'s tile; Awesome's `tile` for the columns, the fill policy and a
 //! master count of zero; written down from how they behave, no code of theirs):
@@ -12,19 +13,48 @@
 //!   Windows go to the columns in order; of the `q` columns still to fill, the next takes
 //!   `left / q` windows rounded down, so the last columns get the extra ones.
 //! - Inside the block and inside a column the height is shared by weight.
+//!
+//! That is `tile`, whose **others** are on the right. The name says where the others are, as
+//! in Awesome: `tile_left` is its mirror image, and `tile_bottom` and `tile_top` exchange x and
+//! y, so the masters stand side by side above or below rows of others.
 
 use trellis_proto::{LayoutId, Rect};
 
-use crate::geometry::{Axis, centered, share_px, split, stack, stack_equal};
+use crate::geometry::{
+    Axis, centered, mirrored_x, mirrored_y, share_px, split, split_both, stack, stack_equal,
+    transposed,
+};
 use crate::registry::Layout;
 use crate::types::{Fill, Info, Input, LayoutError, Placement, Tile};
 
-/// The `tile` layout; see the [module docs](self).
+/// The side of the area the others are on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// Masters on the left, others on the right: `tile`.
+    #[default]
+    Right,
+    /// Masters on the right: `tile_left`.
+    Left,
+    /// Masters at the top: `tile_bottom`.
+    Bottom,
+    /// Masters at the bottom: `tile_top`.
+    Top,
+}
+
+/// The four `tile` layouts; see the [module docs](self).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct MasterStack;
+pub struct MasterStack(pub Side);
+
+/// The id of [`MasterStack`] with the others on the left.
+pub const TILE_LEFT: LayoutId = super::id("tile_left");
+/// The id of [`MasterStack`] with the others at the bottom.
+pub const TILE_BOTTOM: LayoutId = super::id("tile_bottom");
+/// The id of [`MasterStack`] with the others at the top.
+pub const TILE_TOP: LayoutId = super::id("tile_top");
 
 /// Arranges with the masters on the left of `area`.
-pub(crate) fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
+#[must_use]
+pub fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
     let tiles = input.tiles;
     let count = tiles.len();
     let masters = usize::from(input.params.master_count).min(count);
@@ -36,7 +66,7 @@ pub(crate) fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
     let (block, rest) = if masters == 0 {
         split(area, Axis::Horizontal, 0)
     } else if others > 0 {
-        split(area, Axis::Horizontal, block_width)
+        split_both(area, Axis::Horizontal, block_width)
     } else if input.params.fill == Fill::Keep {
         (centered(area, block_width, area.height), area)
     } else {
@@ -60,12 +90,33 @@ pub(crate) fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
 
 impl Layout for MasterStack {
     fn info(&self) -> Info {
-        Info::new(LayoutId::TILE, "Tile: master on the left", "[]=")
+        match self.0 {
+            Side::Right => Info::new(LayoutId::TILE, "Tile: master on the left", "[]="),
+            Side::Left => Info::new(TILE_LEFT, "Tile: master on the right", "=[]"),
+            Side::Bottom => Info::new(TILE_BOTTOM, "Tile: master at the top", "TTT"),
+            Side::Top => Info::new(TILE_TOP, "Tile: master at the bottom", "LLL"),
+        }
     }
 
     fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {
+        let area = input.area;
+        let rects = match self.0 {
+            Side::Right => masters_left(area, input),
+            Side::Left => masters_left(area, input)
+                .into_iter()
+                .map(|rect| mirrored_x(rect, area))
+                .collect(),
+            Side::Bottom => masters_left(transposed(area), input)
+                .into_iter()
+                .map(transposed)
+                .collect(),
+            Side::Top => masters_left(transposed(area), input)
+                .into_iter()
+                .map(|rect| mirrored_y(transposed(rect), area))
+                .collect(),
+        };
         Ok(Placement {
-            rects: masters_left(input.area, input),
+            rects,
             top: None,
             memory: None,
         })
@@ -87,7 +138,7 @@ mod tests {
     fn arrange(count: u64, params: &Params) -> Result<Vec<Rect>, LayoutError> {
         let tiles: Vec<Tile> = (0..count).map(Tile::new).collect();
         let memory = Memory::default();
-        let placed = MasterStack.arrange(&Input {
+        let placed = MasterStack::default().arrange(&Input {
             area: AREA,
             output: AREA,
             tiles: &tiles,
@@ -253,7 +304,7 @@ mod tests {
             last.weight = 2.0;
         }
         let (params, memory) = (Params::default(), Memory::default());
-        let placed = MasterStack.arrange(&Input {
+        let placed = MasterStack::default().arrange(&Input {
             area: AREA,
             output: AREA,
             tiles: &tiles,
@@ -267,6 +318,40 @@ mod tests {
                 rect(0, 0, 550, 600),
                 rect(550, 0, 450, 200),
                 rect(550, 200, 450, 400)
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_other_sides_are_mirrored_and_turned() -> Result<(), LayoutError> {
+        let params = Params {
+            master_share: 0.6,
+            ..Params::default()
+        };
+        let side = |side| crate::layouts::testing::place(&MasterStack(side), 3, &params, None);
+        assert_eq!(
+            side(Side::Left)?.rects,
+            [
+                rect(400, 0, 600, 600),
+                rect(0, 0, 400, 300),
+                rect(0, 300, 400, 300)
+            ]
+        );
+        assert_eq!(
+            side(Side::Bottom)?.rects,
+            [
+                rect(0, 0, 1000, 360),
+                rect(0, 360, 500, 240),
+                rect(500, 360, 500, 240)
+            ]
+        );
+        assert_eq!(
+            side(Side::Top)?.rects,
+            [
+                rect(0, 240, 1000, 360),
+                rect(0, 0, 500, 240),
+                rect(500, 0, 500, 240)
             ]
         );
         Ok(())

@@ -3,6 +3,9 @@
 //! Arguments: the layout (default `tile`; `list` names them all), the number of windows
 //! (default 4), the master share in percent (default 55), the master count (default 1) and the
 //! column count (default 1). Every window is drawn with its own digit.
+//!
+//! `sheet 5` instead prints every layout's rectangles for five windows on a 1920 by 1080 screen
+//! as lines of `layout symbol window x y width height top`, for a script that draws pictures.
 
 #![allow(clippy::print_stdout, reason = "an example that prints")]
 
@@ -24,6 +27,10 @@ fn main() {
 
     let registry = Registry::builtin();
     let name = arg(0).unwrap_or("tile");
+    if name == "sheet" {
+        sheet(&registry, number(1, 5));
+        return;
+    }
     let Some(id) = registry.resolve(name) else {
         println!("Layouts:");
         for info in registry.infos() {
@@ -94,5 +101,49 @@ fn main() {
             }));
         }
         println!("{text}");
+    }
+}
+
+/// Prints every layout's rectangles for `count` windows, the second one focused.
+fn sheet(registry: &Registry, count: u8) {
+    let screen = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let windows: Vec<Tile> = (1..=u64::from(count)).map(Tile::new).collect();
+    for info in registry.infos() {
+        let arranged = registry.arrange(
+            info.id,
+            &Request {
+                work_area: screen,
+                output: screen,
+                tiles: &windows,
+                focused: Some(1),
+                params: &Params::default(),
+                memory: &Memory::default(),
+                gaps: Gaps {
+                    inner: 12,
+                    outer: 12,
+                },
+            },
+        );
+        for (index, rect) in arranged.rects.iter().enumerate() {
+            println!(
+                "{} {} {} {} {} {} {} {}",
+                info.id,
+                info.symbol,
+                index + 1,
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                u8::from(arranged.top == Some(index))
+            );
+        }
+        if arranged.rects.is_empty() {
+            println!("{} {} 0 0 0 0 0 0", info.id, info.symbol);
+        }
     }
 }

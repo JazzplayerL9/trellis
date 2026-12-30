@@ -27,7 +27,7 @@ pub enum Axis {
     clippy::cast_sign_loss,
     reason = "a float cast saturates and maps NaN to 0, which is what is wanted"
 )]
-fn to_px(value: f64) -> u32 {
+const fn to_px(value: f64) -> u32 {
     value.floor() as u32
 }
 
@@ -114,7 +114,8 @@ pub fn equal_shares(length: u32, count: usize) -> Vec<(u32, u32)> {
 }
 
 /// The pixels of `length` that the share `share` (0 to 1) stands for, rounded to the nearest and
-/// kept so that both sides have at least one pixel when `length` is two or more.
+/// kept so that both sides have at least one pixel when `length` is two or more. A length of
+/// one is one.
 #[must_use]
 pub fn share_px(length: u32, share: f32) -> u32 {
     let share = if share.is_finite() {
@@ -126,8 +127,22 @@ pub fn share_px(length: u32, share: f32) -> u32 {
     if length >= 2 {
         px.clamp(1, length.saturating_sub(1))
     } else {
-        px.min(length)
+        length
     }
+}
+
+/// [`split`] for two pieces that both hold windows: neither is empty. An area of fewer than two
+/// pixels along `axis` cannot be cut, so both pieces are the whole of it and overlap.
+#[must_use]
+pub fn split_both(area: Rect, axis: Axis, first: u32) -> (Rect, Rect) {
+    let length = match axis {
+        Axis::Horizontal => area.width,
+        Axis::Vertical => area.height,
+    };
+    if length < 2 {
+        return (area, area);
+    }
+    split(area, axis, first.clamp(1, length.saturating_sub(1)))
 }
 
 /// Cuts `area` in two along `axis`: the first piece is `first` pixels long (at most the whole
@@ -365,8 +380,17 @@ mod tests {
         assert_eq!(share_px(1000, f32::NAN), 500);
         assert_eq!(share_px(2, 0.9), 1);
         assert_eq!(share_px(1, 0.9), 1);
-        assert_eq!(share_px(1, 0.1), 0);
+        assert_eq!(share_px(1, 0.1), 1);
         assert_eq!(share_px(0, 0.5), 0);
+        let narrow = Rect {
+            x: 4,
+            y: 0,
+            width: 1,
+            height: 9,
+        };
+        assert_eq!(split_both(narrow, Axis::Horizontal, 1), (narrow, narrow));
+        let (first, second) = split_both(narrow, Axis::Vertical, 0);
+        assert_eq!((first.height, second.y, second.height), (1, 1, 8));
     }
 
     #[test]
