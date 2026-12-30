@@ -644,6 +644,25 @@ pub enum FocusPolicy {
     ClickToFocus,
 }
 
+/// Where a new tiled window goes in the tiling order (`tiling.new_window`).
+///
+/// Modelled on Hyprland's master layout (`master:new_status`, `new_on_top`, `new_on_active`),
+/// reduced to the three choices people use. Windows that are not tiled when they open (dialogs,
+/// rule-floated windows, scratchpads), an app that takes its terminal's place, and windows put
+/// back after a reload are not affected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NewWindowPlacement {
+    /// After all other windows (the last place in the stack).
+    #[default]
+    End,
+    /// Before all other windows: it becomes the master, as in `dwl` and Awesome.
+    Master,
+    /// Right after the focused window, when that one is tiled on the same output and tag; else
+    /// as [`Self::End`].
+    AfterFocused,
+}
+
 /// `dwl`-inspired tiling layout and ergonomic settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -663,6 +682,8 @@ pub struct TilingConfig {
     pub warp_pointer: bool,
     /// Whether GUI applications launched from a terminal temporarily swallow that terminal tile.
     pub enable_window_swallowing: bool,
+    /// Where a new tiled window goes: `end` (the default), `master` or `after_focused`.
+    pub new_window: NewWindowPlacement,
 }
 
 impl Default for TilingConfig {
@@ -675,6 +696,7 @@ impl Default for TilingConfig {
             focus_policy: FocusPolicy::FocusFollowsMouse,
             warp_pointer: false,
             enable_window_swallowing: true,
+            new_window: NewWindowPlacement::End,
         }
     }
 }
@@ -1591,6 +1613,34 @@ mod tests {
         ] {
             assert!(!super::is_twelve_hour_clock(not), "{not}");
         }
+    }
+
+    #[test]
+    fn new_window_placement_defaults_to_end_and_rejects_unknown_words()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let old: TrellisConfig = toml::from_str("[tiling]\nmfact = 0.5\n")?;
+        assert_eq!(old.tiling.new_window, NewWindowPlacement::End);
+        assert_eq!(NewWindowPlacement::default(), NewWindowPlacement::End);
+        for (word, want) in [
+            ("end", NewWindowPlacement::End),
+            ("master", NewWindowPlacement::Master),
+            ("after_focused", NewWindowPlacement::AfterFocused),
+        ] {
+            let text = format!("[tiling]\nnew_window = \"{word}\"\n");
+            let cfg: TrellisConfig = toml::from_str(&text)?;
+            assert_eq!(cfg.tiling.new_window, want, "{word}");
+            // What is written out is read back as the same choice.
+            let again = toml::to_string(&cfg)?;
+            assert!(
+                again.contains(&format!("new_window = \"{word}\"")),
+                "{again}"
+            );
+        }
+        for bad in ["\"Master\"", "\"top\"", "\"\"", "1"] {
+            let text = format!("[tiling]\nnew_window = {bad}\n");
+            assert!(toml::from_str::<TrellisConfig>(&text).is_err(), "{bad}");
+        }
+        Ok(())
     }
 
     #[test]

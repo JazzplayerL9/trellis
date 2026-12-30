@@ -113,7 +113,22 @@ nmaster = 1                     # windows in the master area, 1 to 16
 inner_gap_px = 8                # 0 to 128
 outer_gap_px = 10
 enable_window_swallowing = true # an app started in a terminal takes the terminal's place
+new_window = "end"              # where a new tiled window goes: "end", "master" or "after_focused"
 ```
+
+`new_window` is the place of a new window in the order of the tiles: `"end"` puts it last,
+`"master"` first (it becomes the master and the others move down), `"after_focused"` right after
+the window that has the focus, if that one is tiled, on the same screen and shares a tag with the
+new one; otherwise last. Windows that do not open as tiles are not concerned: dialogs and other
+floating windows, scratchpads, and an app that takes its terminal's place. Windows that come
+back after a reload keep the order they had. Any other word is an error in the file.
+
+The keys that move the focus and the windows by direction (`Super` + arrow keys and the others
+in the [key table](../README.md#key-bindings)) need no settings. An arrow goes to the tile that
+shares part of the edge on that side; of several, to the one used last. Floating windows are
+reached when no tile is on that side, by where their middles lie. With one window at a time,
+left and up go to the previous window and right and down to the next. At the edge of a screen
+the arrow goes on to the screen beside it. The gaps may be as wide as `inner_gap_px` allows.
 
 A window is fullscreen when its program asks for it (a video, `F11`, a game) or with
 `Super+Shift+F`; there is nothing to configure. It covers the bar. Notifications, the volume

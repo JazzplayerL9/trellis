@@ -232,7 +232,7 @@ fn handle_nested_input(
                     NestedModKey::Alt => raw_mods.map_alt_to_super(),
                     NestedModKey::Super => raw_mods,
                 };
-                if let Ok(Some(outcome)) = server.simulate_key(effective_mods, sym) {
+                if let Ok(Some(outcome)) = server.key_chord(effective_mods, sym, xkb_keycode) {
                     if outcome == ActionOutcome::ExitRequested {
                         *should_exit = true;
                     }

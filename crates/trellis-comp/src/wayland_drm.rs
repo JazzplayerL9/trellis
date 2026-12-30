@@ -1193,7 +1193,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             }
 
             if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
-                && let Ok(Some(outcome)) = state.server.simulate_key(mods, sym)
+                && let Ok(Some(outcome)) = state.server.key_chord(mods, sym, xkb_keycode)
             {
                 match outcome {
                     ActionOutcome::ExitRequested => {

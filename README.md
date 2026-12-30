@@ -136,6 +136,13 @@ These are fixed for now. Letters are positions on a US keyboard.
 | :-- | :-- |
 | **Windows** | |
 | `Super+J` / `Super+K` | Focus the next / previous window |
+| `Super+←/→/↑/↓` | Focus the window on that side; at the edge of the screen, the next screen |
+| `Super+Shift+←/→/↑/↓` | Swap the window with the one on that side; at the edge of the screen, send it to the next screen |
+| `Super+Shift+J` / `Super+Shift+K` | Swap the window with the next / previous one |
+| `Super+Ctrl+Enter` | Make the window the master; on the master, bring the second one up |
+| `Super+O` | Send the window to the next screen |
+| `Super+Tab` | The window used before; tap again to go back. Keep `Super` down and tap on to go through all windows on screen, most recently used first (`Super+Shift+Tab` goes backwards, `Escape` gives up) |
+| `Super+U` | The window that asks for attention |
 | `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
 | `Super+I` / `Super+D` | One more / one fewer window in the master area |
@@ -149,6 +156,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+1` … `9` | Show a tag |
 | `Super+Ctrl+1` … `9` | Add a tag to the view, or remove it |
 | `Super+Shift+1` … `9` | Send the window to a tag |
+| `Super+Ctrl+Tab` | The tags shown before; again to go back |
 | **Open** | |
 | `Super+Enter` | Terminal |
 | `Super+R` | Launcher |

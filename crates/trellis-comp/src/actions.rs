@@ -155,6 +155,16 @@ pub enum KeySymbol {
     Return,
     /// Escape key.
     Escape,
+    /// Tab key.
+    Tab,
+    /// Left arrow key.
+    Left,
+    /// Right arrow key.
+    Right,
+    /// Up arrow key.
+    Up,
+    /// Down arrow key.
+    Down,
 }
 
 /// Typed action dispatched to [`crate::CompositorCore`] or emitted to `trellis-supervisor`.
@@ -226,6 +236,9 @@ pub enum CompositorAction {
     BlankScreens,
     /// Open the power menu (`Super+Escape`), as the power button does.
     OpenPowerMenu,
+    /// Choose or move a window from the keyboard (`Super+arrows`, `Super+Tab`, ...): see
+    /// [`crate::window_keys`] for the list and the chords.
+    Window(crate::window_keys::WindowAction),
 }
 
 impl CompositorAction {
@@ -233,14 +246,15 @@ impl CompositorAction {
     /// open chat panel.
     #[must_use]
     pub const fn moves_focus(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::FocusNext
-                | Self::FocusPrev
-                | Self::ViewTag(_)
-                | Self::ToggleViewTag(_)
-                | Self::ToggleScratchpad(_)
-        )
+            | Self::FocusPrev
+            | Self::ViewTag(_)
+            | Self::ToggleViewTag(_)
+            | Self::ToggleScratchpad(_) => true,
+            Self::Window(action) => action.moves_focus(),
+            _ => false,
+        }
     }
 }
 
@@ -364,7 +378,8 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, true, KeySymbol::Return) => {
             Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))
         }
-        _ => None,
+        // Chords without another meaning: the window keys (`crate::window_keys`).
+        _ => crate::window_keys::resolve_window_key(mods, key).map(CompositorAction::Window),
     }
 }
 
@@ -455,6 +470,11 @@ impl EvdevKeyTracker {
 pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
     match evdev_code {
         1 => Some(KeySymbol::Escape),
+        15 => Some(KeySymbol::Tab),
+        103 => Some(KeySymbol::Up),
+        105 => Some(KeySymbol::Left),
+        106 => Some(KeySymbol::Right),
+        108 => Some(KeySymbol::Down),
         2 => Some(KeySymbol::Digit(1)),
         3 => Some(KeySymbol::Digit(2)),
         4 => Some(KeySymbol::Digit(3)),

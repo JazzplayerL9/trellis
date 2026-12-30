@@ -555,3 +555,52 @@ No code was copied.
 | **`terminal_size`** (`github.com/eminence/terminal-size`), through `clap`'s `wrap_help` | MIT OR Apache-2.0 *(dependency)* | `clap` wraps the `--help` texts of `trellis-ai` to the terminal. |
 | **`textwrap`** (`github.com/mgeisler/textwrap`) | MIT *(evaluated, not used)* | Wraps a complete text. A reply arrives in pieces, and code spans, code blocks and tables must stay whole, which would have to be built around it. |
 | **CommonMark 0.31** | CC-BY-SA 4.0 *(public documentation)* | What a fenced or indented code block, a code span and a list item is. |
+
+## Window keys: focus and swap by direction, `Super+Tab`, new-window placement (`trellis-comp`: `direction`, `hold_cycle`, `window_keys`, `workspace::window_keys`, `wayland_headless::window_keys`, 2026-12-30)
+
+Surveyed per Rule #0; notes are in the `//!` docs of the modules. One function was ported from
+Hyprland, with its notice below; nothing else was copied.
+
+| Project / Specification | Upstream License | What Trellis Took |
+| :--- | :--- | :--- |
+| **Hyprland** (`src/helpers/math/Direction.cpp`: `adjacentEdgeLength`, `isAdjacent`) | BSD-3-Clause *(code ported to Rust; notice below)* | `direction::adjacent_edge_length`: two boxes are neighbours on a side when their edges touch there and overlap along it; how far they may sink into each other. Changed: a layout gap between the edges is allowed for. |
+| **Hyprland** (`src/desktop/state/WindowQuery.cpp` `inDirection`, `src/state/MonitorQueryCore.cpp`, `src/layout/algorithm/tiled/master/MasterAlgorithm.cpp`, `src/actions/Actions.cpp`) | BSD-3-Clause *(behavior reference; zero code copied)* | Among the neighbours on a side, the window used last; floating windows by the angle to their middles; the monitor with the longest shared edge; a swap over the edge sends the window to that monitor; the second window comes up when the master is asked to become master; `new_status`, `new_on_top`, `new_on_active` for new windows; one press of "last window" goes one step back in the history. |
+| **Awesome** (`awesomerc.lua`, `lib/awful/client.lua`, `lib/awful/client/urgent.lua`, `lib/gears/geometry.lua`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | The keys: `Mod+Tab` for the window before, `Mod+Shift+J`/`K` to swap with the next and previous, `Mod+Ctrl+Return` for the master, `Mod+O` for the next screen, `Mod+U` for the urgent window; swapping around the ends; the tags viewed before. Its direction rule (nearest corner) was not followed. |
+| **`KWin`** (`src/tabbox/tabbox.cpp`, `src/tabbox/tabboxconfig.h`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | `Super+Tab` held: most recently used first, the windows of the current desktop on all screens, taken when the modifier is no longer held whatever else is, `Escape` gives up, `Shift` goes backwards; the windows passed do not count as used. |
+| **sway** (`sway/commands/focus.c`, `sway/tree/output.c`) | MIT *(behavior reference only; zero code copied)* | An arrow at the edge goes on to the output on that side; wrapping inside a stack of tabs; a window behind a fullscreen one may be focused by key. |
+| **`dwm`** / **`dwl`** (`zoom`, as their manuals describe it) | MIT / GPL-3.0 *(behavior reference only; zero code copied)* | Making a window the master moves it to the front and the others keep their order. |
+| **niri** (`resources/default-config.kdl`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | `Mod` + arrow keys move the focus, as in sway's default configuration (`config.in`: `$mod+Left` focuses, `$mod+Shift+Left` moves). |
+
+Notice for the code ported from Hyprland:
+
+```text
+BSD 3-Clause License
+
+Copyright (c) 2022-2026, vaxerski
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```

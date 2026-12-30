@@ -54,6 +54,9 @@
 //!   powering off meanwhile, [`logind`] makes the calls, [`power_losses`] names what an action
 //!   would close, and the `power_menu` submodule of [`wayland_headless`] runs the menu.
 //! - [`locked_hint`]: tells logind whether the session is locked.
+//! - [`window_keys`]: the keys that choose and move windows, as actions with their chords;
+//!   [`direction`] is the geometry behind the arrow keys and [`hold_cycle`] the order behind
+//!   `Super+Tab`, both pure and usable by themselves.
 //!
 //! **Cheap redraws:** `wl_shm` commits copy and upload only their damage (the
 //! `shm_store` / `buffer_ingest` submodules of `wayland_headless`, `shm_upload` in
@@ -80,9 +83,11 @@ pub mod awake_battery;
 pub mod awake_reload;
 pub mod capture;
 pub mod cursor;
+pub mod direction;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;
 pub mod headless_render;
+pub mod hold_cycle;
 pub mod launcher;
 pub mod layer_geometry;
 pub mod layout;
@@ -116,6 +121,7 @@ pub mod wayland_drm;
 pub mod wayland_headless;
 #[cfg(feature = "nested")]
 pub mod wayland_nested;
+pub mod window_keys;
 pub mod workspace;
 mod xwayland_bridge;
 

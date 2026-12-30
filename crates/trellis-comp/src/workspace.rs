@@ -20,6 +20,7 @@ use crate::tags::TagMask;
 mod drag_ops;
 mod floating;
 mod fullscreen;
+mod window_keys;
 mod window_ops;
 
 pub use window_ops::WindowPlacement;
@@ -193,6 +194,8 @@ pub struct CompositorCore {
     /// hands focus to the most recent still-visible entry, so a transient popup (the
     /// `Super+N` quick note, a launcher) returns focus to the window it was opened over.
     focus_history: Vec<u64>,
+    /// What the window keys remember between presses; see `window_keys`.
+    keys: window_keys::KeyMemory,
     next_window_id: u64,
 }
 
@@ -218,6 +221,7 @@ impl CompositorCore {
             stacking: Vec::new(),
             focused_window: None,
             focus_history: Vec::new(),
+            keys: window_keys::KeyMemory::default(),
             next_window_id: 1,
         })
     }
@@ -414,7 +418,7 @@ impl CompositorCore {
         };
 
         self.windows.insert(id, win);
-        self.window_order.push(id);
+        self.place_in_tiling_order(id);
         self.stacking.push(id);
         self.place_new_sized(id, spec.initial_size);
         if auto_focus {
@@ -679,6 +683,7 @@ impl CompositorCore {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        self.settle_view_history();
         let default_mfact = self.config.tiling.mfact;
         let default_nmaster = self.config.tiling.nmaster;
         if let Some(fid) = self.focused_window
@@ -707,6 +712,7 @@ impl CompositorCore {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        self.settle_view_history();
         let default_mfact = self.config.tiling.mfact;
         let default_nmaster = self.config.tiling.nmaster;
         if let Some(fid) = self.focused_window
@@ -844,6 +850,7 @@ impl CompositorCore {
 
     /// Executes a typed [`CompositorAction`] and returns the resulting [`ActionOutcome`].
     pub fn execute_action(&mut self, action: CompositorAction) -> ActionOutcome {
+        self.settle_window_switch(&action);
         match action {
             CompositorAction::TogglePrivacyBlackout => {
                 ActionOutcome::PrivacyChanged(self.privacy.toggle_user_hotkey())
@@ -921,6 +928,7 @@ impl CompositorCore {
                 ActionOutcome::StayAwakeRequested(trellis_proto::stay_awake::AwakeCommand::Blank)
             }
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
+            CompositorAction::Window(action) => self.execute_window_action(action),
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired
