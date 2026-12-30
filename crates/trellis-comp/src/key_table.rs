@@ -340,6 +340,8 @@ impl KeyTable {
             row(Open, SS, One(Return, A::ToggleScratchpad("terminal".to_owned())), "Scratchpad terminal"),
             row(Open, S, key('s', A::ToggleKeySheet), "This list"),
             row(Open, S, One(Function(1), A::ToggleKeySheet), "This list"),
+            row(Open, S, key('v', A::ClipboardList { older: true }), "What was copied before"),
+            row(Open, SS, key('v', A::ClipboardList { older: false }), "The same, oldest first"),
             hatch(Open, SS, key('g', A::ModifyOrGraftFocusedApp), ""),
             hatch(Session, SS, key('p', A::TogglePrivacyBlackout), "Privacy Blackout on or off"),
             hatch(Session, SS, key('l', A::LockSession), "Lock"),

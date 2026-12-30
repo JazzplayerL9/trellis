@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+png.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "mm", "net", "pipe", "process", "thread"] }
 thiserror.workspace = true
 tracing.workspace = true

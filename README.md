@@ -170,6 +170,8 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Shift+W` | Hide all widgets, or bring them back |
 | `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |
 | `Super+S` / `Super+F1` | All these shortcuts as a list; type to search it, `Escape` closes it |
+| `Super+V` | What was copied before, as a list: arrows or `Super+V` to move, `Enter` to take one, type to search, `Delete` to drop one, `Shift+Delete` for all. Held and tapped on: let go to take |
+| `Super+Shift+V` | The same, from the oldest |
 | **Session** | |
 | `Super+Shift+P` | Privacy Blackout on or off |
 | `Super+Shift+L` | Lock |

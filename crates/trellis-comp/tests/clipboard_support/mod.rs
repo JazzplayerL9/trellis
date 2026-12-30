@@ -24,6 +24,8 @@ use wayland_client::protocol::{
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, event_created_child};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+pub mod lock;
+
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 pub const TEXT: &str = "text/plain;charset=utf-8";
@@ -234,6 +236,7 @@ pub struct Desktop {
     pub dir: PathBuf,
     /// Both ends of the keeper's channel, as `trellis-comp --session` holds them.
     pub channel: Channels,
+    pub config: TrellisConfig,
 }
 
 pub struct Channels {
@@ -256,16 +259,23 @@ pub struct Running {
 
 impl Desktop {
     pub fn start(name: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start_with(name, "")
+    }
+
+    /// As [`Self::start`], with these settings.
+    pub fn start_with(name: &str, config: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let config = TrellisConfig::parse_and_validate(config)?;
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let dir =
             std::env::temp_dir().join(format!("trellis-wl-{name}-{}-{nanos}", std::process::id()));
         let (compositors, keepers) = keeper_channel()?;
-        Self::start_in(
+        Self::start_as(
             dir,
             Channels {
                 compositors,
                 keepers,
             },
+            config,
         )
     }
 
@@ -277,21 +287,31 @@ impl Desktop {
             compositors: self.channel.compositors.try_clone()?,
             keepers: self.channel.keepers.try_clone()?,
         };
+        let config = self.config.clone();
         drop(self);
         std::thread::sleep(pause);
-        let mut desktop = Self::start_in(dir, channel)?;
+        let mut desktop = Self::start_as(dir, channel, config)?;
         desktop.wait_for_keeper()?;
         Ok(desktop)
     }
 
     pub fn start_in(dir: PathBuf, channel: Channels) -> Result<Self, Box<dyn std::error::Error>> {
-        let config = TrellisConfig::default();
-        let mut server = HeadlessWaylandServer::bind_in_dir(&dir, DISPLAY, config, 1280, 720)?;
+        Self::start_as(dir, channel, TrellisConfig::default())
+    }
+
+    fn start_as(
+        dir: PathBuf,
+        channel: Channels,
+        config: TrellisConfig,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut server =
+            HeadlessWaylandServer::bind_in_dir(&dir, DISPLAY, config.clone(), 1280, 720)?;
         server.enable_clipboard_keeper(channel.compositors.try_clone()?);
         Ok(Self {
             server,
             dir,
             channel,
+            config,
         })
     }
 

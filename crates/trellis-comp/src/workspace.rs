@@ -982,6 +982,9 @@ impl CompositorCore {
             }
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
             CompositorAction::ToggleKeySheet => ActionOutcome::KeySheetRequested,
+            CompositorAction::ClipboardList { older } => {
+                ActionOutcome::ClipboardListRequested { older }
+            }
             CompositorAction::Window(action) => self.execute_window_action(action),
             CompositorAction::ToggleNightLight => {
                 ActionOutcome::NightLightRequested(trellis_proto::night_light::NightCommand::Toggle)

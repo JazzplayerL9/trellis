@@ -463,7 +463,7 @@ impl HeadlessWaylandState {
                 // during Privacy Blackout, so the blackout frame never appears in a capture.
                 let base = self.base_frame(PrivacyState::default(), AiStatusState::default());
                 let mut fb = Arc::unwrap_or_clone(base.render());
-                self.composite_shm_windows_only(&mut fb);
+                Self::composite_shm_nodes(self.capture_scene(), &mut fb);
                 if paint_cursors {
                     let (x, y, scale) = self.physical_cursor_geometry();
                     self.cursor_shape().draw(&mut fb, x, y, scale);
