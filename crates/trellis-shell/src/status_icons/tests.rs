@@ -52,6 +52,7 @@ fn every_state() -> Vec<Icon> {
             AwakeIcon::Off,
             AwakeIcon::Idle,
             AwakeIcon::NoSleep,
+            AwakeIcon::ScreenOn,
             AwakeIcon::App,
             AwakeIcon::Refused,
         ]

@@ -627,3 +627,28 @@ fn a_backend_without_screen_power_ignores_blank() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn the_screen_level_keeps_an_awake_screen_on_and_the_sleep_level_does_not() -> TestResult {
+    let mut s = Scene::start(
+        "screen-level",
+        PrivacyConfig {
+            screen_off_awake_secs: 1,
+            ..quiet()
+        },
+    )?;
+    s.set_level(StayAwakeLevel::Screen);
+    s.run_for(Duration::from_millis(1_600))?;
+    assert!(!s.dark(), "the screen stays on");
+    assert_eq!(s.locks(), 0);
+    // Asked for by hand, it goes dark all the same.
+    s.server.state_mut().blank_screens();
+    assert!(s.dark());
+    s.key(KEY_A, true)?;
+    s.key(KEY_A, false)?;
+    assert!(!s.dark());
+
+    s.set_level(StayAwakeLevel::Sleep);
+    let _ = s.wait_dark()?;
+    Ok(())
+}

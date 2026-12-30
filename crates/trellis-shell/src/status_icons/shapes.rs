@@ -228,7 +228,8 @@ fn power_profile(profile: PowerProfile) -> Vec<Layer> {
     ]
 }
 
-/// A cup: cold (off), steaming (idle), steaming and full (no sleep), with a small window (held by
+/// A cup: cold (off), steaming (idle), steaming and full (no sleep), full under
+/// a sun (the screen stays on too), with a small window (held by
 /// an app), or with an exclamation mark (sleep could not be blocked).
 fn cup(state: AwakeIcon) -> Vec<Layer> {
     let body = svg("M1.75 6.25h9.5v4.5a3.5 3.5 0 0 1-3.5 3.5h-2.5a3.5 3.5 0 0 1-3.5-3.5z");
@@ -242,7 +243,7 @@ fn cup(state: AwakeIcon) -> Vec<Layer> {
             layer.path.apply_affine(Affine::translate((0.0, -2.0)));
         }
     }
-    if state == AwakeIcon::NoSleep {
+    if matches!(state, AwakeIcon::NoSleep | AwakeIcon::ScreenOn) {
         out.push(filled(body));
     }
     match state {
@@ -254,6 +255,12 @@ fn cup(state: AwakeIcon) -> Vec<Layer> {
         AwakeIcon::Idle | AwakeIcon::NoSleep => {
             out.push(line("M4.5 1.75v1.75"));
             out.push(line("M8.5 1.75v1.75"));
+        }
+        AwakeIcon::ScreenOn => {
+            out.push(filled(svg("M4.75 4.5a1.75 1.75 0 0 1 3.5 0z")));
+            out.push(line("M6.5 0.75v0.75"));
+            out.push(line("M2.75 1.75l0.75 0.75"));
+            out.push(line("M10.25 1.75l-0.75 0.75"));
         }
         AwakeIcon::Refused => {
             // Over the cup, where the steam would be, and through its rim.

@@ -406,10 +406,10 @@ indicator_border_px = 3         # 1 to 16
 idle_lock_timeout_secs = 300    # 0: never lock by itself
 screen_off_locked_secs = 30     # on the lock screen; 0: never
 screen_off_idle_secs = 0        # unlocked; going dark this way also locks
-screen_off_awake_secs = 600     # while stay-awake is on; wakes unlocked
+screen_off_awake_secs = 600     # while stay-awake is on, 0: never; wakes unlocked
 awake_battery_warn_pct = 15
 awake_battery_release_pct = 10  # stay-awake lets a discharging laptop sleep again
-stay_awake_default = "off"      # "idle" or "sleep"; read at login only
+stay_awake_default = "off"      # "idle", "sleep" or "screen"; read at login only
 mask_clipboard_after_blackout = true
 # fingerprint_finger = "right-index-finger"   # for readers that check only one finger
 ```
@@ -417,8 +417,9 @@ mask_clipboard_after_blackout = true
 `mask_clipboard_after_blackout` is a rule for AI clients that read the clipboard. No such client
 exists yet, so it changes nothing you can see.
 
-Stay-awake has two levels. The cup on the bar, right of the tools, shows what is on, and rests
-cold while nothing is. Click it for the next level: no idle lock, then no sleep either, then off.
+Stay-awake has three levels. The cup on the bar, right of the tools, shows what is on, and rests
+cold while nothing is. Click it for the next level: no idle lock, then no sleep either,
+then the screen stays on too, then off.
 Right-click it for a time (30 minutes, 1 hour, 2 hours, or until you turn it off), "Screen off
 now" and "Lock now". Rest the pointer on it to read what is on, how much time is left, which app
 keeps the computer awake, and what a click does. The wheel does nothing.
@@ -429,7 +430,8 @@ The same on the keyboard and with `trellis-awake`:
 | :-- | :-- | :-- |
 | `trellis-awake on` | `Super+Shift+A` | No idle lock. The screen may still go dark, and wakes unlocked. |
 | `trellis-awake sleep` | `Super+Ctrl+A` | Also blocks suspend and sleep on lid close. |
-| `trellis-awake on --for 1h` | | As `on` or `sleep`, but turns itself off: `45m`, `1h30m`, at most `168h`. |
+| `trellis-awake screen` | | As `sleep`, and the screen stays on (`screen_off_awake_secs` does not count). |
+| `trellis-awake on --for 1h` | | As `on`, `sleep` or `screen`, but turns itself off: `45m`, `1h30m`, at most `168h`. |
 | `trellis-awake off` | the same key again | Normal behaviour. |
 | `trellis-awake blank` | `Super+Shift+B` | Screen off now. |
 | `trellis-awake lock` | `Super+Shift+L` | Lock now. |
@@ -437,7 +439,7 @@ The same on the keyboard and with `trellis-awake`:
 
 A time counts on while the computer sleeps and survives `trellis-reload`. After a crash or a new
 login stay-awake starts from `stay_awake_default`. Clicking the cup or picking another level in its
-menu keeps a time that is running; the keys and `trellis-awake on` or `sleep` without `--for` end
+menu keeps a time that is running; the keys and `trellis-awake on`, `sleep` or `screen` without `--for` end
 it. If the system refuses to block sleep, the cup shows an exclamation mark and says so.
 
 ## Clipboard

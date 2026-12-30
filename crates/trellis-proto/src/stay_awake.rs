@@ -14,6 +14,8 @@
 //!   `sleep:idle:handle-lid-switch`, so neither a suspend request nor closing the lid puts the
 //!   machine to sleep. On battery it turns itself off when the charge runs low
 //!   ([`AwakeBattery`]).
+//! - [`StayAwakeLevel::Screen`]: the above, and the displays never go dark by themselves while
+//!   the session is unlocked.
 //!
 //! An app's `zwp_idle_inhibitor_v1` (video playback) holds off the idle lock *and* keeps the
 //! displays on. `trellis-awake blank` ([`AwakeCommand::Blank`]) turns them off now.
@@ -52,26 +54,30 @@ pub enum StayAwakeLevel {
     /// As [`Self::Idle`], plus a `systemd-logind` block inhibitor on sleep, idle and the lid
     /// switch.
     Sleep,
+    /// As [`Self::Sleep`], and the screen stays on until the session is locked.
+    Screen,
 }
 
 impl StayAwakeLevel {
-    /// The canonical word (`off`, `idle`, `sleep`) used in config and the status file.
+    /// The canonical word (`off`, `idle`, `sleep`, `screen`) used in config and the status file.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
             Self::Idle => "idle",
             Self::Sleep => "sleep",
+            Self::Screen => "screen",
         }
     }
 
-    /// Parses `off`, `on`/`idle` or `sleep` (surrounding whitespace ignored, case-sensitive).
+    /// Parses `off`, `on`/`idle`, `sleep` or `screen` (surrounding whitespace ignored, case-sensitive).
     #[must_use]
     pub fn parse_word(word: &str) -> Option<Self> {
         match word.trim() {
             "off" => Some(Self::Off),
             "on" | "idle" => Some(Self::Idle),
             "sleep" => Some(Self::Sleep),
+            "screen" => Some(Self::Screen),
             _ => None,
         }
     }
@@ -80,13 +86,19 @@ impl StayAwakeLevel {
     /// `ext-idle-notify` "idled") are held off.
     #[must_use]
     pub const fn blocks_automatic_idle(self) -> bool {
-        matches!(self, Self::Idle | Self::Sleep)
+        !matches!(self, Self::Off)
     }
 
     /// Whether a `systemd-logind` sleep/lid block inhibitor should be held.
     #[must_use]
     pub const fn blocks_sleep(self) -> bool {
-        matches!(self, Self::Sleep)
+        matches!(self, Self::Sleep | Self::Screen)
+    }
+
+    /// Whether an unlocked screen stays on whatever `privacy.screen_off_awake_secs` says.
+    #[must_use]
+    pub const fn keeps_screen_on(self) -> bool {
+        matches!(self, Self::Screen)
     }
 }
 
@@ -167,14 +179,15 @@ pub const MAX_REPORTED_APP_IDS: usize = 16;
 pub const MAX_REPORTED_APP_ID_CHARS: usize = 128;
 
 impl AwakeCommand {
-    /// Parses one trigger word: `off`, `on`/`idle`, `sleep`, `toggle` (toggles `idle`),
-    /// `toggle-sleep`, `blank` or `lock`; or `on until N` and `sleep until N` with a second of
-    /// the boot clock. Surrounding whitespace is ignored; anything else is `None`.
+    /// Parses one trigger word: `off`, `on`/`idle`, `sleep`, `screen`, `toggle` (toggles
+    /// `idle`), `toggle-sleep`, `toggle-screen`, `blank` or `lock`; or a level other than `off`
+    /// with ` until N`, a second of the boot clock. Surrounding whitespace is ignored; anything else is `None`.
     #[must_use]
     pub fn parse(word: &str) -> Option<Self> {
         match word.trim() {
             "toggle" => Some(Self::Toggle(StayAwakeLevel::Idle)),
             "toggle-sleep" => Some(Self::Toggle(StayAwakeLevel::Sleep)),
+            "toggle-screen" => Some(Self::Toggle(StayAwakeLevel::Screen)),
             "blank" => Some(Self::Blank),
             "lock" => Some(Self::Lock),
             other => match other.split_once(" until ") {
@@ -194,11 +207,13 @@ impl AwakeCommand {
             StayAwakeLevel::Off => "off",
             StayAwakeLevel::Idle => "on",
             StayAwakeLevel::Sleep => "sleep",
+            StayAwakeLevel::Screen => "screen",
         };
         match self {
             Self::Set(level) | Self::Until(level @ StayAwakeLevel::Off, _) => word(level),
             Self::Until(level, end) => return format!("{} until {end}", word(level)),
             Self::Toggle(StayAwakeLevel::Sleep) => "toggle-sleep",
+            Self::Toggle(StayAwakeLevel::Screen) => "toggle-screen",
             Self::Toggle(StayAwakeLevel::Idle | StayAwakeLevel::Off) => "toggle",
             Self::Blank => "blank",
             Self::Lock => "lock",
@@ -216,7 +231,7 @@ impl AwakeCommand {
     #[must_use]
     pub const fn ends_at(self) -> Option<u64> {
         match self {
-            Self::Until(StayAwakeLevel::Idle | StayAwakeLevel::Sleep, end) => Some(end),
+            Self::Until(level, end) if level.blocks_automatic_idle() => Some(end),
             _ => None,
         }
     }
@@ -228,11 +243,10 @@ impl AwakeCommand {
     #[must_use]
     pub const fn apply(self, current: StayAwakeLevel) -> StayAwakeLevel {
         match self {
-            Self::Set(level) | Self::Until(level, _) => level,
             Self::Blank | Self::Lock => current,
             Self::Toggle(_) if !matches!(current, StayAwakeLevel::Off) => StayAwakeLevel::Off,
-            Self::Toggle(StayAwakeLevel::Sleep) => StayAwakeLevel::Sleep,
-            Self::Toggle(StayAwakeLevel::Idle | StayAwakeLevel::Off) => StayAwakeLevel::Idle,
+            Self::Toggle(StayAwakeLevel::Off) => StayAwakeLevel::Idle,
+            Self::Set(level) | Self::Until(level, _) | Self::Toggle(level) => level,
         }
     }
 }
@@ -347,11 +361,14 @@ impl AwakeStatus {
     #[must_use]
     pub const fn bar_label(&self) -> &'static str {
         match self.level {
+            StayAwakeLevel::Screen if self.sleep_inhibitor_held => "Awake: screen on",
             StayAwakeLevel::Sleep if self.sleep_inhibitor_held => "Awake: no sleep",
-            StayAwakeLevel::Sleep if self.sleep_inhibitor_error.is_some() => {
+            StayAwakeLevel::Sleep | StayAwakeLevel::Screen
+                if self.sleep_inhibitor_error.is_some() =>
+            {
                 "Awake: can't stop sleep"
             }
-            StayAwakeLevel::Sleep | StayAwakeLevel::Idle => "Awake",
+            StayAwakeLevel::Screen | StayAwakeLevel::Sleep | StayAwakeLevel::Idle => "Awake",
             StayAwakeLevel::Off if self.client_inhibitor_active => "Awake (app)",
             StayAwakeLevel::Off => "Awake off",
         }
@@ -370,6 +387,7 @@ impl AwakeStatus {
             StayAwakeLevel::Off => "off",
             StayAwakeLevel::Idle => "on (no idle lock; sleep still allowed)",
             StayAwakeLevel::Sleep => "sleep (no idle lock, no suspend or lid-close sleep)",
+            StayAwakeLevel::Screen => "screen (as sleep, and the screen stays on)",
         };
         let mut out = format!("stay awake: {level}\n");
         if let Some(left) = self.secs_left(boot_secs) {
@@ -482,6 +500,7 @@ mod tests {
             StayAwakeLevel::Off,
             StayAwakeLevel::Idle,
             StayAwakeLevel::Sleep,
+            StayAwakeLevel::Screen,
         ] {
             assert_eq!(StayAwakeLevel::parse_word(level.as_str()), Some(level));
         }
@@ -502,12 +521,19 @@ mod tests {
         assert!(!StayAwakeLevel::Idle.blocks_sleep());
         assert!(StayAwakeLevel::Sleep.blocks_automatic_idle());
         assert!(StayAwakeLevel::Sleep.blocks_sleep());
+        assert!(!StayAwakeLevel::Sleep.keeps_screen_on());
+        assert!(StayAwakeLevel::Screen.blocks_automatic_idle());
+        assert!(StayAwakeLevel::Screen.blocks_sleep());
+        assert!(StayAwakeLevel::Screen.keeps_screen_on());
     }
 
     #[test]
     fn commands_parse_round_trip_and_reject_junk() {
-        use StayAwakeLevel::{Idle, Off, Sleep};
+        use StayAwakeLevel::{Idle, Off, Screen, Sleep};
         let all = [
+            AwakeCommand::Set(Screen),
+            AwakeCommand::Until(Screen, 77),
+            AwakeCommand::Toggle(Screen),
             AwakeCommand::Set(Off),
             AwakeCommand::Set(Idle),
             AwakeCommand::Set(Sleep),
