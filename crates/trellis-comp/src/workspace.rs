@@ -264,8 +264,9 @@ impl CompositorCore {
             config.privacy.blackout_on_screen_lock,
             config.privacy.mask_clipboard_after_blackout,
         );
-        self.config = config;
+        let before = std::mem::replace(&mut self.config, config);
         self.rules = rules;
+        self.follow_changed_layouts(&before.tiling);
         self.relayout_all();
         Ok(())
     }

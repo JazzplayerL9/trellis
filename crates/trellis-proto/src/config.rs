@@ -174,6 +174,8 @@ pub struct TrellisConfig {
     pub notifications: NotificationsConfig,
     /// A warmer screen from sunset to sunrise (`[night_light]`); off by default.
     pub night_light: crate::night_light::NightLightConfig,
+    /// The user's own keyboard shortcuts (`[keys]`).
+    pub keys: crate::keys::KeysConfig,
 }
 
 impl Default for TrellisConfig {
@@ -242,6 +244,7 @@ impl Default for TrellisConfig {
             launcher: LauncherConfig::default(),
             notifications: NotificationsConfig::default(),
             night_light: crate::night_light::NightLightConfig::default(),
+            keys: crate::keys::KeysConfig::default(),
         }
     }
 }
@@ -294,6 +297,7 @@ impl TrellisConfig {
         self.launcher.validate()?;
         self.notifications.validate()?;
         self.night_light.validate()?;
+        self.keys.validate()?;
         Ok(())
     }
 
@@ -747,16 +751,22 @@ impl Default for TilingConfig {
 }
 
 impl TilingConfig {
-    /// The layout a workspace that shows `tag_mask` starts in: the entry of
-    /// [`Self::tag_layouts`] if exactly one tag is shown and it has one, else
-    /// [`Self::default_layout`].
+    /// The layout a workspace that shows `tag_mask` starts in: its own
+    /// ([`Self::own_layout_for_tags`]), else [`Self::default_layout`].
     #[must_use]
     pub fn layout_for_tags(&self, tag_mask: u16) -> LayoutId {
+        self.own_layout_for_tags(tag_mask)
+            .unwrap_or(self.default_layout)
+    }
+
+    /// The entry of [`Self::tag_layouts`] for a workspace that shows `tag_mask`, if exactly one
+    /// tag is shown and it has one.
+    #[must_use]
+    pub fn own_layout_for_tags(&self, tag_mask: u16) -> Option<LayoutId> {
         let single = tag_mask.is_power_of_two() && tag_mask.trailing_zeros() < 9;
         single
             .then(|| tag_mask.trailing_zeros().saturating_add(1).to_string())
             .and_then(|tag| self.tag_layouts.get(&tag).copied())
-            .unwrap_or(self.default_layout)
     }
 
     /// Validates `mfact`, `nmaster`, and gap pixel limits.

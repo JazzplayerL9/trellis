@@ -25,6 +25,7 @@ use trellis_proto::key_sheet::{KEY_SHEET_NAMESPACE, KeySheet, encode};
 
 use super::{CapturedShmBuffer, HeadlessWaylandServer, layer_shell};
 use crate::key_table::{KeyTable, SheetNames};
+use crate::workspace::CompositorCore;
 
 /// How long a new window may take to appear.
 const APPEAR_LIMIT: Duration = Duration::from_secs(5);
@@ -36,6 +37,26 @@ pub(super) struct Shortcuts {
     pub(super) table: KeyTable,
     /// The settings were applied since the window was last compared with the table.
     pub(super) settings_applied: bool,
+}
+
+impl Shortcuts {
+    /// The shortcuts of a new session.
+    pub(super) fn of(core: &CompositorCore) -> Self {
+        let mut shortcuts = Self::default();
+        shortcuts.follow_settings(core);
+        shortcuts
+    }
+
+    /// Takes the user's own shortcuts from `core`'s settings.
+    pub(super) fn follow_settings(&mut self, core: &CompositorCore) {
+        let (table, problems) =
+            KeyTable::with_settings(&core.config().keys, core.layout_registry());
+        for problem in problems {
+            warn!("[keys.layouts] {problem}");
+        }
+        self.table = table;
+        self.settings_applied = true;
+    }
 }
 
 /// The window on screen, or on its way there.

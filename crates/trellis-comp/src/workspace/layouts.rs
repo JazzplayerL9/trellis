@@ -94,6 +94,28 @@ impl CompositorCore {
         known
     }
 
+    /// After the settings changed: workspaces for which they name another layout than `before`
+    /// get it now. One where a key had chosen a layout keeps it if only the general default
+    /// changed, but follows an entry of its own in `tag_layouts`.
+    pub(super) fn follow_changed_layouts(&mut self, before: &TilingConfig) {
+        let registry = &self.layouts.registry;
+        let now = &self.config.tiling;
+        let follow = |tags: u16, layout: &mut LayoutId| {
+            let was = starting_layout(before, registry, tags);
+            let is = starting_layout(now, registry, tags);
+            let own = now.own_layout_for_tags(tags).is_some();
+            if was != is && (own || *layout == was) {
+                *layout = is;
+            }
+        };
+        for out in self.outputs.values_mut() {
+            follow(out.selected_tags.bits(), &mut out.layout);
+            for (tags, saved) in &mut out.per_tag_layout {
+                follow(*tags, &mut saved.layout);
+            }
+        }
+    }
+
     /// Asks the layout of `out` where its tiles `ids` (in tiling order) go inside `work_area`,
     /// and remembers which of them is drawn on top. Empty for a layout that places nothing.
     pub(super) fn arrange_tiles(
@@ -311,14 +333,14 @@ mod tests {
         core.view_tags(tag(3));
         assert_eq!(layout_of(&core), LayoutId::FLOATING);
 
-        // New settings reach the workspaces that were not visited yet.
+        // New settings reach the workspaces where nothing was chosen.
         let mut config = core.config().clone();
         config.tiling.default_layout = LayoutId::TILE;
         core.apply_config(config)?;
         core.view_tags(tag(5));
         assert_eq!(layout_of(&core), LayoutId::TILE);
         core.view_tags(tag(2));
-        assert_eq!(layout_of(&core), LayoutId::MONOCLE, "visited before: kept");
+        assert_eq!(layout_of(&core), LayoutId::TILE, "visited, nothing chosen");
         Ok(())
     }
 
@@ -431,6 +453,36 @@ mod tests {
         assert!(core.is_top_tile(b));
         core.disconnect_output("eDP-1");
         assert!(!core.is_top_tile(b), "its output is gone");
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_setting_counts_at_once_and_only_where_it_changed() -> Result<(), ProtoError> {
+        let mut core = core("")?;
+        core.set_layout(LayoutId::MONOCLE);
+        core.view_tags(tag(2));
+        core.set_layout(LayoutId::FLOATING);
+        core.view_tags(tag(3));
+        let mut config = core.config().clone();
+        for (tag, layout) in [("2", "rows"), ("3", "fair")] {
+            let id = LayoutId::parse(layout).unwrap_or(LayoutId::TILE);
+            let _ = config.tiling.tag_layouts.insert(tag.to_owned(), id);
+        }
+        core.apply_config(config.clone())?;
+        assert_eq!(layout_of(&core).as_str(), "fair", "the workspace in view");
+        core.view_tags(tag(2));
+        assert_eq!(layout_of(&core).as_str(), "rows", "one seen before");
+        core.view_tags(tag(1));
+        assert_eq!(layout_of(&core), LayoutId::MONOCLE, "not named: as it was");
+        // Another general default does not touch what was chosen with a key.
+        config.tiling.default_layout = LayoutId::FLOATING;
+        core.apply_config(config.clone())?;
+        assert_eq!(layout_of(&core), LayoutId::MONOCLE, "chosen with a key");
+        // The same settings again change nothing.
+        core.view_tags(tag(3));
+        core.set_layout(LayoutId::TILE);
+        core.apply_config(config)?;
+        assert_eq!(layout_of(&core), LayoutId::TILE);
         Ok(())
     }
 

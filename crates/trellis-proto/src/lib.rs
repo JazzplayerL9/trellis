@@ -44,6 +44,7 @@
 //! - **AI actions ([`ai_actions`]):** the closed list of things the desktop's AI may do, the
 //!   `[ai.actions]` permission groups, and the audit-log entry.
 //! - **Power menu ([`power_menu`]):** the lines between the compositor and its power menu.
+//! - **Own shortcuts ([`keys`]):** the `[keys]` section and how a chord is written.
 //! - **List of shortcuts ([`key_sheet`]):** what the compositor hands to the window that shows them.
 //! - **Installed applications ([`desktop_apps`]):** finding an application by desktop-file id.
 //!
@@ -78,6 +79,7 @@ pub mod error;
 pub mod file_change;
 pub mod ipc;
 pub mod key_sheet;
+pub mod keys;
 pub mod known_apps;
 pub mod launcher_config;
 pub mod layout_id;

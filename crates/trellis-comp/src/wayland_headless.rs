@@ -524,6 +524,7 @@ impl HeadlessWaylandState {
         let output = create_headless_output(dh, phys_width, phys_height, scale);
 
         Ok(Self {
+            shortcuts: key_sheet::Shortcuts::of(&core),
             core,
             display_handle: dh.clone(),
             compositor_state,
@@ -573,7 +574,6 @@ impl HeadlessWaylandState {
             lock_surfaces: Vec::new(),
             session_locked: false,
             window_keys: window_keys::WindowKeyState::default(),
-            shortcuts: key_sheet::Shortcuts::default(),
             confirmed_lock: None,
             lock_surface_committed: false,
             idle_tracker: IdleTracker::new(),
@@ -797,7 +797,7 @@ impl HeadlessWaylandState {
         let repeat_rate = i32::from(config.input.repeat_rate);
         let repeat_delay = i32::from(config.input.repeat_delay_ms);
         self.core.apply_config(config)?;
-        self.shortcuts.settings_applied = true;
+        self.shortcuts.follow_settings(&self.core);
         self.ask_for_light();
         self.night_light.look_again();
         self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
