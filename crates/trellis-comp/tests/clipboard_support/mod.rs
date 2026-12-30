@@ -419,6 +419,24 @@ impl Desktop {
         self.settle(run)
     }
 
+    /// Empties the clipboard on purpose, as `wl-copy --clear` does.
+    pub fn clear(&mut self, run: &mut Running) -> TestResult {
+        self.server.inject_evdev_key(KEY_A, true)?;
+        self.server.inject_evdev_key(KEY_A, false)?;
+        self.settle(run)?;
+        let serial = run.app.key.ok_or("no key arrived")?;
+        let device = run.device.as_ref().ok_or("no device")?;
+        device.set_selection(None, serial);
+        self.settle(run)
+    }
+
+    /// Whether `run` is offered something to paste within half a second.
+    pub fn is_offered(&mut self, run: &mut Running) -> Result<bool, Box<dyn std::error::Error>> {
+        self.work(run, Duration::from_millis(500), |_, run| {
+            run.app.offered.is_some()
+        })
+    }
+
     /// Copies and waits until the keeper asked for `types` types.
     pub fn copy_and_wait(
         &mut self,

@@ -7,11 +7,18 @@
 //! and the keeper carries what it kept over a restart of the compositor. X11 programs are in
 //! `clipboard_keeper_x11_e2e.rs`.
 
+use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use clipboard_support::{Desktop, HINT, HTML, Running, TEXT, TestResult, check, types_of};
 use trellis_clip::channel::Channel;
 use trellis_comp::{KeyModifiers, KeySymbol};
+use wayland_client::protocol::wl_registry;
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::{self, ExtSessionLockManagerV1},
+    ext_session_lock_v1::{self, ExtSessionLockV1},
+};
 
 mod clipboard_support;
 
@@ -249,5 +256,233 @@ fn an_offer_with_the_keepers_mark_by_another_program_is_a_copy_like_any_other() 
     check(
         desktop.paste(&mut reader, TEXT)? == "second",
         "an older copy came back in place of the marked one",
+    )
+}
+
+/// A lock screen without a surface.
+#[derive(Default)]
+struct Locker {
+    manager: Option<ExtSessionLockManagerV1>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for Locker {
+    fn event(
+        locker: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        (): &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name, interface, ..
+        } = event
+            && interface == "ext_session_lock_manager_v1"
+        {
+            locker.manager = Some(registry.bind(name, 1, qh, ()));
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockManagerV1, ()> for Locker {
+    fn event(
+        _: &mut Self,
+        _: &ExtSessionLockManagerV1,
+        _: ext_session_lock_manager_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, ()> for Locker {
+    fn event(
+        _: &mut Self,
+        _: &ExtSessionLockV1,
+        _: ext_session_lock_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+/// The locked session; [`Lock::open`] unlocks it.
+struct Lock {
+    connection: Connection,
+    queue: EventQueue<Locker>,
+    locker: Locker,
+    object: Option<ExtSessionLockV1>,
+}
+
+impl Lock {
+    fn settle(&mut self, desktop: &mut Desktop) -> TestResult {
+        for _ in 0..4 {
+            self.connection.flush()?;
+            desktop.server.pump_once()?;
+            if let Some(guard) = self.queue.prepare_read() {
+                let _ = guard.read_without_dispatch();
+            }
+            self.queue.dispatch_pending(&mut self.locker)?;
+        }
+        Ok(())
+    }
+
+    fn close(desktop: &mut Desktop) -> Result<Self, Box<dyn std::error::Error>> {
+        let stream = UnixStream::connect(desktop.server.socket_path())?;
+        let connection = Connection::from_socket(stream)?;
+        let queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let _registry = connection.display().get_registry(&qh, ());
+        let mut this = Self {
+            connection,
+            queue,
+            locker: Locker::default(),
+            object: None,
+        };
+        this.settle(desktop)?;
+        let manager = this.locker.manager.as_ref().ok_or("no lock manager")?;
+        this.object = Some(manager.lock(&qh, ()));
+        this.settle(desktop)?;
+        check(desktop.server.state().is_session_locked(), "not locked")?;
+        Ok(this)
+    }
+
+    fn open(mut self, desktop: &mut Desktop) -> TestResult {
+        self.object.take().ok_or("no lock")?.unlock_and_destroy();
+        self.settle(desktop)?;
+        check(!desktop.server.state().is_session_locked(), "still locked")
+    }
+}
+
+fn toggle_blackout(desktop: &mut Desktop) -> TestResult {
+    desktop
+        .server
+        .simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
+    Ok(())
+}
+
+#[test]
+fn locking_drops_a_kept_copy_that_the_keeper_offers() -> TestResult {
+    let mut desktop = Desktop::start("c9")?;
+    let _keeper = desktop.keeper()?;
+    let mut writer = desktop.open()?;
+    desktop.copy_and_wait(&mut writer, &[(TEXT, "before the lock")], 1)?;
+    drop(writer);
+    let mut reader = desktop.open_and_wait_for_offer()?;
+    check(reader.app.offered.is_some(), "the keeper did not take over")?;
+
+    let lock = Lock::close(&mut desktop)?;
+    desktop.idle(Duration::from_millis(300), |_| false)?;
+    lock.open(&mut desktop)?;
+    check(
+        !desktop.is_offered(&mut reader)?,
+        "the copy is still offered after the lock",
+    )?;
+
+    // Afterwards it works as before.
+    desktop.copy_and_wait(&mut reader, &[(TEXT, "after the lock")], 1)?;
+    check(reader.app.asked == [TEXT], "nothing is read after the lock")?;
+    drop(reader);
+    let mut third = desktop.open_and_wait_for_offer()?;
+    check(
+        desktop.paste(&mut third, TEXT)? == "after the lock",
+        "the copy after the lock did not stay",
+    )
+}
+
+#[test]
+fn locking_drops_a_kept_copy_whose_program_still_runs() -> TestResult {
+    let mut desktop = Desktop::start("c10")?;
+    let _keeper = desktop.keeper()?;
+    let mut writer = desktop.open()?;
+    desktop.copy_and_wait(&mut writer, &[(TEXT, "before the lock")], 1)?;
+    let lock = Lock::close(&mut desktop)?;
+    desktop.idle(Duration::from_millis(300), |_| false)?;
+    lock.open(&mut desktop)?;
+    // The program itself still has it; the keeper does not.
+    check(
+        desktop.is_offered(&mut writer)?,
+        "the program's copy is gone",
+    )?;
+    drop(writer);
+    let mut reader = desktop.open()?;
+    check(
+        !desktop.is_offered(&mut reader)?,
+        "the keeper kept the copy",
+    )
+}
+
+#[test]
+fn a_keeper_that_comes_while_the_session_is_locked_reads_nothing() -> TestResult {
+    let mut desktop = Desktop::start("c11")?;
+    let mut writer = desktop.open()?;
+    desktop.copy(&mut writer, &[(TEXT, "git status")])?;
+    let lock = Lock::close(&mut desktop)?;
+    let _keeper = desktop.keeper()?;
+    let _ = desktop.work(&mut writer, Duration::from_millis(300), |_, _| false)?;
+    check(writer.app.asked.is_empty(), "it was read while locked")?;
+    lock.open(&mut desktop)
+}
+
+#[test]
+fn nothing_is_read_during_privacy_blackout_and_what_was_kept_stays() -> TestResult {
+    let mut desktop = Desktop::start("c12")?;
+    let _keeper = desktop.keeper()?;
+    let mut writer = desktop.open()?;
+    desktop.copy_and_wait(&mut writer, &[(TEXT, "before")], 1)?;
+    toggle_blackout(&mut desktop)?;
+    drop(writer);
+    let mut reader = desktop.open_and_wait_for_offer()?;
+    check(
+        desktop.paste(&mut reader, TEXT)? == "before",
+        "what was kept is gone in blackout",
+    )?;
+
+    desktop.copy(&mut reader, &[(TEXT, "in private")])?;
+    let _ = desktop.work(&mut reader, Duration::from_millis(300), |_, _| false)?;
+    check(reader.app.asked.is_empty(), "it was read during blackout")?;
+    toggle_blackout(&mut desktop)?;
+    let _ = desktop.work(&mut reader, Duration::from_millis(300), |_, _| false)?;
+    check(reader.app.asked.is_empty(), "it was read after blackout")?;
+    drop(reader);
+    let mut third = desktop.open()?;
+    check(
+        !desktop.is_offered(&mut third)?,
+        "something came back in place of the private copy",
+    )
+}
+
+#[test]
+fn a_clipboard_cleared_on_purpose_stays_clear() -> TestResult {
+    let mut desktop = Desktop::start("c13")?;
+    let _keeper = desktop.keeper()?;
+    // Cleared by the program that copied.
+    let mut writer = desktop.open()?;
+    desktop.copy_and_wait(&mut writer, &[(TEXT, "for ten seconds")], 1)?;
+    desktop.clear(&mut writer)?;
+    let _ = desktop.work(&mut writer, Duration::from_millis(300), |_, _| false)?;
+    drop(writer);
+    let mut second = desktop.open()?;
+    check(!desktop.is_offered(&mut second)?, "the copy came back")?;
+
+    // Cleared while the keeper offers it.
+    desktop.copy_and_wait(&mut second, &[(TEXT, "again")], 1)?;
+    drop(second);
+    let mut third = desktop.open_and_wait_for_offer()?;
+    check(third.app.offered.is_some(), "the keeper did not take over")?;
+    desktop.clear(&mut third)?;
+    let _ = desktop.work(&mut third, Duration::from_millis(300), |_, _| false)?;
+    check(third.app.offered.is_none(), "the kept copy came back")?;
+
+    // A clear followed at once by a copy loses nothing.
+    desktop.clear(&mut third)?;
+    desktop.copy_and_wait(&mut third, &[(TEXT, "new")], 1)?;
+    drop(third);
+    let mut fourth = desktop.open_and_wait_for_offer()?;
+    check(
+        desktop.paste(&mut fourth, TEXT)? == "new",
+        "the new copy is lost",
     )
 }

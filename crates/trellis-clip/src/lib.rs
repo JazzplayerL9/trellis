@@ -34,6 +34,9 @@
 //! - A copy marked with the password hint (`x-kde-passwordManagerHint` = `secret`) is never
 //!   read beyond the hint. This cannot be switched off. A password copied from a program
 //!   that sets no hint cannot be told from other text.
+//! - What is kept is dropped when the session is locked, and when the clipboard is cleared on
+//!   purpose. Nothing is read while it is locked or in Privacy Blackout. (Under Trellis, which
+//!   says so on the channel.)
 //! - Content is overwritten with zeros when it is dropped; the process writes no core dump
 //!   and cannot be read with a debugger by another program of the user; under Trellis it can
 //!   open no file and no socket. Content is locked in memory, out of swap, as far as the
@@ -85,7 +88,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use channel::{Channel, ChannelError};
+use channel::{Channel, ChannelError, News};
 use keeper::{KeeperError, Session};
 
 /// How many entries [`run`] keeps: one, the newest, until the list can be seen and cleared by
@@ -151,12 +154,19 @@ pub fn run(socket: &Path, stop: &AtomicBool) {
 /// session is no error.
 pub fn run_handed_over(channel: &Channel, stop: &AtomicBool) -> Result<(), ChannelError> {
     let mut kept = history::History::new(ENTRIES_FOR_NOW, history::DEFAULT_BYTES);
+    let mut paused = false;
     let mut next = None;
     while !stop.load(Ordering::SeqCst) {
         let Some(connection) = next.take() else {
             channel.wait(TURN)?;
             match channel.take() {
-                Ok(news) => next = news.connection,
+                Ok(news) => {
+                    paused = news.paused.unwrap_or(paused);
+                    if news.forget {
+                        kept.forget();
+                    }
+                    next = news.connection;
+                }
                 Err(ChannelError::Ended) => return Ok(()),
                 Err(err) => return Err(err),
             }
@@ -164,6 +174,10 @@ pub fn run_handed_over(channel: &Channel, stop: &AtomicBool) -> Result<(), Chann
         };
         match Session::on(connection, &mut kept) {
             Ok(mut session) => {
+                session.obey(&News {
+                    paused: Some(paused),
+                    ..News::default()
+                });
                 tracing::info!("keeping the clipboard");
                 let ended = loop {
                     if stop.load(Ordering::SeqCst) {
@@ -180,6 +194,7 @@ pub fn run_handed_over(channel: &Channel, stop: &AtomicBool) -> Result<(), Chann
                         Err(err) => break Some(err),
                     }
                 };
+                paused = session.paused();
                 if let Some(reason) = ended {
                     tracing::info!(%reason, "connection ended; what is kept stays");
                 }

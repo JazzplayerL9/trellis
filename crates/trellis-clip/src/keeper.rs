@@ -13,6 +13,13 @@
 //! - **The clipboard goes empty** (the program closed, or cleared it). The keeper offers the
 //!   newest entry, if that is the copy that was current, as the new owner. Programs paste from it as from any other.
 //! - **The keeper's own offer comes back** from the compositor: known by its mark, not read.
+//! - **The session is locked:** what is kept is dropped, a copy on its way in too, and nothing
+//!   is read until it is unlocked. **Privacy Blackout:** nothing is read; what was kept stays.
+//!   A copy made meanwhile is not read later either.
+//! - **The clipboard is cleared on purpose** (`wl-copy --clear`, a password manager after its
+//!   time is up): what is kept is dropped, so it does not come back. The compositor says so on
+//!   the channel; the protocol alone does not tell this from a program that closed, so on
+//!   another compositor the newest entry comes back.
 //! - **Another program copies:** the keeper's offer is cancelled and the new copy is read.
 
 use std::collections::VecDeque;
@@ -29,7 +36,7 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_offer_v1 as offer, ext_data_control_source_v1 as source,
 };
 
-use crate::channel::{Channel, ChannelError};
+use crate::channel::{Channel, ChannelError, News};
 use crate::entry::{
     Entry, EntryBuilder, Kind, OfferedTypes, PASSWORD_HINT, hint_says_secret, is_own, types_to_keep,
 };
@@ -102,9 +109,27 @@ struct State {
     handed_over: Vec<OwnedFd>,
     /// The compositor ended the device.
     finished: bool,
+    /// No copy is read: the session is locked, or in Privacy Blackout.
+    paused: bool,
 }
 
 impl State {
+    /// Follows the orders in `news`.
+    fn obey(&mut self, news: &News) {
+        self.paused = news.paused.unwrap_or(self.paused);
+        if (self.paused || news.forget)
+            && let Some(copying) = self.copying.take()
+        {
+            copying.offer.destroy();
+        }
+        if news.forget {
+            // The compositor takes the clipboard from the keeper itself, if it is the owner. A
+            // paste that comes before that gets nothing.
+            self.history.forget();
+            self.pastes.clear();
+        }
+    }
+
     /// The clipboard changed: `offer` is what it holds now.
     fn selection(&mut self, offer: Option<offer::ExtDataControlOfferV1>, qh: &QueueHandle<Self>) {
         if let Some(copying) = self.copying.take() {
@@ -129,6 +154,10 @@ impl State {
         // A new copy by a program. The newest entry is of the past now, whatever becomes of
         // this one.
         self.history.set_all_past();
+        if self.paused {
+            offer.destroy();
+            return;
+        }
         let mut copying = Copying {
             offer,
             queue: types_to_keep(types.names()).into(),
@@ -569,7 +598,11 @@ impl Session {
         // Before the events that were just read are looked at: the compositor sends an order
         // before the change of the clipboard that it is about.
         let next = match channel {
-            Some(channel) => channel.take()?.connection,
+            Some(channel) => {
+                let news = channel.take()?;
+                self.state.obey(&news);
+                news.connection
+            }
             None => None,
         };
         self.queue
@@ -609,6 +642,17 @@ impl Session {
     #[must_use]
     pub const fn history_len(&self) -> usize {
         self.state.history.len()
+    }
+
+    /// Follows orders that came before this connection was made.
+    pub fn obey(&mut self, news: &News) {
+        self.state.obey(news);
+    }
+
+    /// Whether it reads no copies now.
+    #[must_use]
+    pub const fn paused(&self) -> bool {
+        self.state.paused
     }
 
     /// Ends the connection and hands out the list, for the next connection.

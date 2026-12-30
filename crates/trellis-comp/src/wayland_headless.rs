@@ -2588,6 +2588,7 @@ impl SessionLockHandler for HeadlessWaylandState {
         // Engage compositor-authoritative screen-lock Privacy Blackout BEFORE confirming lock.
         let _ = self.core.privacy_gate_mut().set_screen_locked(true);
         self.session_locked = true;
+        self.tell_keeper(false);
         // The lock screen gets its full time lit, however long the idle time that led here.
         self.screen.restart_idle(Instant::now());
         self.lock_surface_committed = false;
@@ -4464,6 +4465,7 @@ impl HeadlessWaylandServer {
             }
         }
         let _ = self.display.dispatch_clients(&mut self.state)?;
+        self.state.tell_keeper(false);
         self.connect_clipboard_keeper();
         self.drop_copies_of_closed_programs();
         self.state.tick_layout_transaction(Instant::now());

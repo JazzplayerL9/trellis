@@ -211,6 +211,14 @@ impl History {
         }
     }
 
+    /// Drops everything, pinned or not; the content is overwritten as it goes. For a session
+    /// that is locked, or a clipboard that was cleared on purpose.
+    pub fn forget(&mut self) {
+        self.entries.clear();
+        self.cursor = None;
+        self.current = false;
+    }
+
     /// Drops every entry that is not pinned, the current copy too; their content is
     /// overwritten as they go. Ends a walk. Returns how many were dropped.
     pub fn clear(&mut self) -> usize {
@@ -425,5 +433,11 @@ mod tests {
         history.set_pinned(0, true);
         history.clear();
         assert_eq!((history.len(), shape(&history)), (1, None));
+        // Forgetting drops that one too.
+        add(&mut history, "five");
+        history.go_to(1);
+        history.forget();
+        assert!(history.is_empty());
+        assert_eq!((shape(&history), history.cursor()), (None, None));
     }
 }

@@ -16,6 +16,14 @@
 //! - **One keeper.** A new connection is made only when the last one has ended.
 //! - What the keeper offers after a program closed is not a copy by the user: it does not lift
 //!   the mask that Privacy Blackout leaves on the clipboard ([`is_a_programs_copy`]).
+//! - **Locked:** what the keeper kept is dropped, and the clipboard is empty if the keeper was
+//!   its owner. While the session is locked and during Privacy Blackout it reads nothing.
+//! - **Cleared on purpose stays cleared.** A program that sets an empty selection
+//!   (`wl-copy --clear`, a password manager after its time is up) means it, one that is gone
+//!   does not; only the compositor can tell, and tells the keeper. Not covered: X11 programs,
+//!   where Smithay reports both the same way; their copy stays.
+//! - All of this goes over the channel ([`KeeperOrder`]), and before the change of the
+//!   clipboard it is about, so the keeper never acts on that first.
 //! - **A copy whose program is gone is gone at once.** Smithay notices a dead owner only at
 //!   the next change of focus; until then the clipboard would offer what nobody can deliver,
 //!   and the keeper would not hear that it should take over. So after a client disconnected,
@@ -50,10 +58,12 @@ use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg}
 use smithay::delegate_ext_data_control;
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::{Client, DisplayHandle};
-use smithay::wayland::selection::SelectionSource;
-use smithay::wayland::selection::data_device::set_data_device_focus;
+use smithay::wayland::selection::data_device::{
+    clear_data_device_selection, set_data_device_focus,
+};
 use smithay::wayland::selection::ext_data_control::DataControlHandler;
 pub(super) use smithay::wayland::selection::ext_data_control::DataControlState;
+use smithay::wayland::selection::{SelectionSource, SelectionTarget};
 use tracing::{debug, warn};
 use trellis_proto::clipboard::KeeperOrder;
 
@@ -91,9 +101,45 @@ pub(super) struct KeeperLink {
     connection: Option<Arc<Connection>>,
     /// The value of [`CLIENTS_GONE`] when the clipboard was last looked at.
     gone_seen: u64,
+    /// Whether the clipboard holds the keeper's offer.
+    pub(super) owns_clipboard: bool,
+    /// Whether the session was locked when last looked at.
+    locked: bool,
+    /// What the keeper was told last; `forget` is an order that could not be sent yet.
+    told: KeeperOrder,
 }
 
 impl KeeperLink {
+    /// The order for the state of the session now, and whether it was locked just now.
+    const fn order(&mut self, locked: bool, blackout: bool, cleared: bool) -> (KeeperOrder, bool) {
+        let just_locked = locked && !self.locked;
+        self.locked = locked;
+        let order = KeeperOrder {
+            paused: locked || blackout,
+            forget: self.told.forget || cleared || just_locked,
+        };
+        (order, just_locked)
+    }
+
+    /// Sends `order` if it says anything new. What cannot be sent is kept for the next time.
+    fn tell(&mut self, order: KeeperOrder) {
+        if order == self.told && !order.forget {
+            return;
+        }
+        match self.send(order, None) {
+            Ok(()) => {
+                self.told = KeeperOrder {
+                    forget: false,
+                    ..order
+                };
+            }
+            Err(err) => {
+                self.told.forget = order.forget;
+                debug!(error = %err, "the clipboard keeper did not take an order yet");
+            }
+        }
+    }
+
     /// The connection, while it lives.
     fn living(&self) -> Option<&Connection> {
         self.connection
@@ -158,6 +204,31 @@ impl DataControlHandler for HeadlessWaylandState {
 }
 delegate_ext_data_control!(HeadlessWaylandState);
 
+impl HeadlessWaylandState {
+    /// Tells the keeper what changed: whether it may read, and whether to drop what it kept.
+    /// `cleared` says that a program has just emptied the clipboard on purpose. Cheap when
+    /// there is nothing to tell.
+    ///
+    /// Call it before anything about the change is sent to clients.
+    pub(super) fn tell_keeper(&mut self, cleared: bool) {
+        let locked = self.session_locked;
+        let blackout = self.core.privacy_gate().state().active;
+        let Some(link) = &mut self.keeper else {
+            return;
+        };
+        let (order, just_locked) = link.order(locked, blackout, cleared);
+        link.tell(order);
+        if just_locked && std::mem::take(&mut link.owns_clipboard) {
+            clear_data_device_selection(&self.display_handle, &self.seat);
+            if let Some(xwm) = &mut self.xwm
+                && let Err(err) = xwm.new_selection(SelectionTarget::Clipboard, None)
+            {
+                debug!(error = %err, "X11 programs were not told of the empty clipboard");
+            }
+        }
+    }
+}
+
 impl HeadlessWaylandServer {
     /// Serves the clipboard to the keeper at the other end of `channel`
     /// ([`crate::clipboard_process::keeper_channel`]): it alone can read every copy. A
@@ -170,8 +241,12 @@ impl HeadlessWaylandServer {
             channel,
             connection: None,
             gone_seen: CLIENTS_GONE.load(Ordering::SeqCst),
+            owns_clipboard: false,
+            locked: false,
+            told: KeeperOrder::default(),
         });
         self.connect_clipboard_keeper();
+        self.state.tell_keeper(false);
     }
 
     /// Whether a clipboard keeper is at work now: it took up its connection, which lives.
@@ -199,7 +274,7 @@ impl HeadlessWaylandServer {
             in_use: AtomicBool::new(false),
         });
         let made = UnixStream::pair().and_then(|(ours, theirs)| {
-            link.send(KeeperOrder::default(), Some(theirs.as_fd()))?;
+            link.send(link.told, Some(theirs.as_fd()))?;
             let data = TrellisClientData {
                 clipboard_keeper: Some(Arc::clone(&connection)),
                 ..TrellisClientData::default()
@@ -207,7 +282,11 @@ impl HeadlessWaylandServer {
             display.insert_client(ours, Arc::new(data))
         });
         match made {
-            Ok(_) => link.connection = Some(connection),
+            Ok(_) => {
+                link.connection = Some(connection);
+                link.told.forget = false;
+                link.owns_clipboard = false;
+            }
             // The channel is full: nobody has taken up earlier connections for long.
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 debug!("the clipboard keeper's channel is full");
@@ -265,5 +344,56 @@ mod tests {
         ] {
             assert!(!names_a_data_device(other), "{other}");
         }
+    }
+
+    #[test]
+    fn an_order_that_could_not_be_sent_is_sent_later_and_never_twice() -> std::io::Result<()> {
+        let (compositors_end, keepers_end) = crate::clipboard_process::keeper_channel()?;
+        let mut link = KeeperLink {
+            channel: compositors_end,
+            connection: None,
+            gone_seen: 0,
+            owns_clipboard: false,
+            locked: false,
+            told: KeeperOrder::default(),
+        };
+        let received = || {
+            let mut message = [0_u8; 8];
+            let flags = rustix::net::RecvFlags::DONTWAIT;
+            rustix::net::recv(&keepers_end, &mut message, flags)
+                .ok()
+                .and_then(|(bytes, _)| KeeperOrder::from_bytes(message.get(..bytes)?))
+        };
+        let order = |paused, forget| Some(KeeperOrder { paused, forget });
+
+        // Nobody reads: the channel fills up, and then the session is locked.
+        while link.send(KeeperOrder::default(), None).is_ok() {}
+        let (locking, just_locked) = link.order(true, false, false);
+        assert!(just_locked);
+        assert_eq!(Some(locking), order(true, true));
+        link.tell(locking);
+        while received().is_some() {}
+        // Looked at again: still locked, and the order is still owed.
+        let (again, just_locked) = link.order(true, false, false);
+        assert!(!just_locked);
+        link.tell(again);
+        assert_eq!(received(), order(true, true));
+        let (again, _) = link.order(true, false, false);
+        link.tell(again);
+        assert_eq!(received(), None, "told twice");
+
+        // Unlocked into Privacy Blackout, out of it, and cleared.
+        for (locked, blackout, cleared, expected) in [
+            (false, true, false, None),
+            (false, false, false, order(false, false)),
+            (false, false, true, order(false, true)),
+            (false, false, true, order(false, true)),
+            (false, true, false, order(true, false)),
+        ] {
+            let (next, _) = link.order(locked, blackout, cleared);
+            link.tell(next);
+            assert_eq!(received(), expected);
+        }
+        Ok(())
     }
 }
