@@ -21,8 +21,13 @@
 //!   closes for each of them, and nothing is taken.
 //! - The program is the `trellis-shell` next to this compositor's own, not one from `PATH`, and
 //!   its environment holds only what it needs: it is trusted with a line of every copy.
-//! - It is not in screenshots, screen sharing or what the AI sees ([`CLIPBOARD_LIST_NAMESPACE`],
-//!   [`HeadlessWaylandState::capture_scene`]).
+//! - It gets its Wayland connection as it is started, one end of a socket pair, and is not told
+//!   where the compositor's socket is: whoever put another socket in that place would see the
+//!   list and could press its keys. Without that connection no list is opened.
+//! - The window is known by that connection ([`TrellisClientData`]), never by the namespace of
+//!   its surface, which any program can use.
+//! - It is not in screenshots, screen sharing or what the AI sees
+//!   ([`HeadlessWaylandState::capture_scene`]).
 //! - Without a keeper, or with `[clipboard] enabled = false`, it opens with a sentence that
 //!   says so and nothing else.
 //!
@@ -38,15 +43,17 @@ use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use smithay::reexports::wayland_server::Resource as _;
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::shell::wlr_layer::LayerSurface;
 use tracing::{debug, info, warn};
 use trellis_proto::clipboard::ListOrder;
-use trellis_proto::clipboard_list::CLIPBOARD_LIST_NAMESPACE;
 
 use super::selection_policy::{AFTER_SHORTCUT, AFTER_WINDOW, Choice};
-use super::{CapturedShmBuffer, HeadlessWaylandServer, HeadlessWaylandState, layer_shell};
+use super::{CapturedShmBuffer, HeadlessWaylandServer, HeadlessWaylandState, TrellisClientData};
 use crate::actions::{KeyModifiers, KeySymbol};
 use crate::hold_gesture::Tap;
 
@@ -54,9 +61,8 @@ use crate::hold_gesture::Tap;
 const APPEAR_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the window inherits of the compositor's environment, besides where the session is.
-const PASSED_ON: [&str; 13] = [
+const PASSED_ON: [&str; 12] = [
     "HOME",
-    "PATH",
     "LANG",
     "LANGUAGE",
     "LC_ALL",
@@ -69,6 +75,40 @@ const PASSED_ON: [&str; 13] = [
     "XDG_DATA_DIRS",
     "XDG_STATE_HOME",
 ];
+
+/// Where the window finds programs (`fc-match`, which chooses its fonts): not in a folder that
+/// other programs of the user can write to.
+const PATH: &str = "/usr/bin:/bin";
+
+/// The descriptor on which the window finds its Wayland connection: its standard output, as a
+/// child gets that without any other child ever being able to.
+const WINDOWS_CONNECTION: &str = "1";
+
+/// Marks a surface of the window with the list. It stays on the surface when the connection
+/// is gone, so that a window that has just ended is still left out of captures.
+struct OfTheList;
+
+/// Marks `surface`, a new one, if it is of the window that was started for the list.
+pub(super) fn record_surface(surface: &LayerSurface) {
+    let client = surface.wl_surface().client();
+    let of_the_list = client.is_some_and(|client| {
+        client
+            .get_data::<TrellisClientData>()
+            .is_some_and(|data| data.clipboard_list)
+    });
+    if of_the_list {
+        with_states(surface.wl_surface(), |states| {
+            states.data_map.insert_if_missing_threadsafe(|| OfTheList);
+        });
+    }
+}
+
+/// Whether `surface` is of the window that was started for the list.
+pub(super) fn is_the_list(surface: &LayerSurface) -> bool {
+    with_states(surface.wl_surface(), |states| {
+        states.data_map.get::<OfTheList>().is_some()
+    })
+}
 
 /// The window on screen, or on its way there.
 #[derive(Debug)]
@@ -97,10 +137,9 @@ impl HeadlessWaylandState {
         let Some(focus) = self.keyboard.current_focus() else {
             return false;
         };
-        self.layer_surfaces.iter().any(|surface| {
-            surface.wl_surface() == focus.surface()
-                && layer_shell::has_namespace(surface, CLIPBOARD_LIST_NAMESPACE)
-        })
+        self.layer_surfaces
+            .iter()
+            .any(|surface| surface.wl_surface() == focus.surface() && is_the_list(surface))
     }
 }
 
@@ -124,7 +163,7 @@ impl HeadlessWaylandServer {
         self.state
             .layer_surfaces
             .iter()
-            .filter(|surface| layer_shell::has_namespace(surface, CLIPBOARD_LIST_NAMESPACE))
+            .filter(|surface| is_the_list(surface))
             .find_map(|surface| self.state.shm_buffers.get(&surface.wl_surface().id()))
     }
 
@@ -224,6 +263,12 @@ impl HeadlessWaylandServer {
             return Err(ErrorKind::InvalidInput.into());
         }
         let (x, y) = self.state.pointer_position();
+        let (ours, windows) = UnixStream::pair()?;
+        let data = TrellisClientData {
+            clipboard_list: true,
+            ..TrellisClientData::default()
+        };
+        let _ = self.display.handle().insert_client(ours, Arc::new(data))?;
         let mut command = Command::new(program);
         command
             .arg("--clipboard")
@@ -238,10 +283,11 @@ impl HeadlessWaylandServer {
                     .iter()
                     .filter_map(|name| Some((name, std::env::var_os(name)?))),
             )
-            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("PATH", PATH)
+            .env("WAYLAND_SOCKET", WINDOWS_CONNECTION)
             .env("XDG_RUNTIME_DIR", self.session_runtime_dir())
             .env("XDG_SESSION_TYPE", "wayland")
-            .stdout(Stdio::null())
+            .stdout(OwnedFd::from(windows))
             .stderr(Stdio::null());
         if let Some(sentence) = instead {
             return command

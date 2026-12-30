@@ -49,8 +49,8 @@ pub enum Hit {
     Outside,
     /// The panel, but nothing to click.
     Panel,
-    /// The entry shown at this place.
-    Entry(usize),
+    /// The entry with this number.
+    Entry(u64),
     /// The button that drops all.
     Clear,
 }
@@ -69,6 +69,9 @@ pub struct View {
     room: u32,
     /// The first entry shown.
     first: usize,
+    /// What can be clicked, as it was drawn last. A click is meant for that: a copy made since
+    /// then has moved the entries, and the user has not seen it yet.
+    drawn: Vec<(Panel, Hit)>,
 }
 
 fn count(value: usize) -> u32 {
@@ -137,6 +140,7 @@ impl View {
             row,
             room,
             first: 0,
+            drawn: Vec::new(),
         };
         view.follow(model);
         view
@@ -229,39 +233,29 @@ impl View {
         }
     }
 
-    /// What is at this point.
+    /// What was drawn at this point.
     #[must_use]
-    pub fn hit(&self, at: (f64, f64), text: &TextRenderer, model: &Model) -> Hit {
+    pub fn hit(&self, at: (f64, f64)) -> Hit {
         if !self.panel.contains(at) {
             return Hit::Outside;
         }
-        if model.clear().is_some() && self.button(text).contains(at) {
-            return Hit::Clear;
-        }
-        let inner = self.inner();
-        self.rows(model)
-            .into_iter()
-            .find(|(_, y, h, _)| {
-                let row = Panel {
-                    y: *y,
-                    h: *h,
-                    ..inner
-                };
-                row.contains(at)
-            })
-            .map_or(Hit::Panel, |(place, ..)| Hit::Entry(place))
+        self.drawn
+            .iter()
+            .find(|(place, _)| place.contains(at))
+            .map_or(Hit::Panel, |(_, hit)| *hit)
     }
 
     /// Draws over all of `pixels` (`Argb8888`, `size` in pixels): the panel, and nothing around
     /// it.
     pub fn draw(
-        &self,
+        &mut self,
         pixels: &mut [u8],
         size: (u32, u32),
         theme: &ResolvedTheme,
         fonts: Fonts<'_>,
         model: &Model,
     ) {
+        self.drawn.clear();
         let mut canvas = Canvas::new(pixels, size.0, size.1);
         canvas.fill_rect(0, 0, size.0, size.1, Color32::TRANSPARENT);
         let (panel, inner) = (self.panel, self.inner());
@@ -301,6 +295,12 @@ impl View {
             }
         }
         for (place, y, height, entry) in self.rows(model) {
+            let row = Panel {
+                y,
+                h: height,
+                ..inner
+            };
+            self.drawn.push((row, Hit::Entry(entry.id)));
             let picked = model.at() == Some(place);
             if picked {
                 pen.canvas
@@ -320,6 +320,7 @@ impl View {
 
         if model.clear().is_some() {
             let button = self.button(fonts.text);
+            self.drawn.push((button, Hit::Clear));
             let hint = room.saturating_sub(button.w.saturating_add(self.pad));
             pen.write(fonts.text, (left, button.y), HINT, hint, theme.muted);
             pen.outline(button, self.scale.max(1), theme.muted);
@@ -551,27 +552,58 @@ mod tests {
         assert_eq!(places(&view, &model), [0]);
     }
 
+    fn draw(view: &mut View, model: &Model) {
+        let text = TextRenderer::pixel_fallback();
+        let fonts = Fonts {
+            text: &text,
+            mono: &text,
+        };
+        let mut pixels = vec![0_u8; 1280 * 720 * 4];
+        view.draw(&mut pixels, (1280, 720), &theme(), fonts, model);
+    }
+
     #[test]
     fn clicks_hit_what_is_drawn_there() {
         let model = list(&["a", "b", "c"]);
-        let view = view((1280, 720), (100, 100), &model);
-        let text = TextRenderer::pixel_fallback();
-        let hit = |x: u32, y: u32| view.hit((f64::from(x), f64::from(y)), &text, &model);
-        for (place, y, height, _) in view.rows(&model) {
-            assert_eq!(hit(150, y), Hit::Entry(place));
-            assert_eq!(hit(150, y + height - 1), Hit::Entry(place));
+        let mut view = view((1280, 720), (100, 100), &model);
+        let hit = |view: &View, x: u32, y: u32| view.hit((f64::from(x), f64::from(y)));
+        let row = view.rows(&model).first().map_or(0, |row| row.1);
+        assert_eq!(hit(&view, 150, row), Hit::Panel, "nothing is drawn yet");
+        draw(&mut view, &model);
+        let rows = view.rows(&model);
+        assert_eq!(rows.len(), 3);
+        for (_, y, height, entry) in rows {
+            assert_eq!(hit(&view, 150, y), Hit::Entry(entry.id));
+            assert_eq!(hit(&view, 150, y + height - 1), Hit::Entry(entry.id));
         }
-        assert_eq!(hit(150, 103), Hit::Panel);
-        assert_eq!(hit(99, 150), Hit::Outside);
-        let button = view.button(&text);
-        assert_eq!(hit(button.x, button.y), Hit::Clear);
-        assert_eq!(hit(button.x - 1, button.y), Hit::Panel);
-        let empty = list(&[]);
+        assert_eq!(hit(&view, 150, 103), Hit::Panel);
+        assert_eq!(hit(&view, 99, 150), Hit::Outside);
+        let button = view.button(&TextRenderer::pixel_fallback());
+        assert_eq!(hit(&view, button.x, button.y), Hit::Clear);
+        assert_eq!(hit(&view, button.x - 1, button.y), Hit::Panel);
+        draw(&mut view, &list(&[]));
         assert_eq!(
-            view.hit((f64::from(button.x), f64::from(button.y)), &text, &empty),
+            hit(&view, button.x, button.y),
             Hit::Panel,
             "nothing to clear"
         );
+    }
+
+    #[test]
+    fn a_click_takes_the_entry_that_was_seen_there_and_not_a_newer_one() {
+        let mut model = list(&["a", "b"]);
+        let mut view = view((1280, 720), (100, 100), &model);
+        draw(&mut view, &model);
+        let top = view.rows(&model).first().map_or(0, |row| row.1);
+        // A program copies, and the click comes before the next frame.
+        model.hear(ToWindow::Entries {
+            entries: vec![entry(9, "new"), entry(1, "a"), entry(2, "b")],
+            at: Some(2),
+        });
+        view.follow(&model);
+        assert_eq!(view.hit((150.0, f64::from(top))), Hit::Entry(1));
+        draw(&mut view, &model);
+        assert_eq!(view.hit((150.0, f64::from(top))), Hit::Entry(9));
     }
 
     #[test]
@@ -602,7 +634,7 @@ mod tests {
     #[test]
     fn the_screen_around_the_panel_stays_clear() -> Result<(), &'static str> {
         let model = list(&["a", "b"]);
-        let view = view((1280, 720), (100, 100), &model);
+        let mut view = view((1280, 720), (100, 100), &model);
         let text = TextRenderer::pixel_fallback();
         let fonts = Fonts {
             text: &text,

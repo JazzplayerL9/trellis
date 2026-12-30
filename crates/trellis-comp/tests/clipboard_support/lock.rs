@@ -171,6 +171,11 @@ impl Lock {
     }
 
     pub fn close(server: &mut HeadlessWaylandServer) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::ask(server)?.wait(server)
+    }
+
+    /// Sends the request to lock; the compositor has not looked at it yet.
+    pub fn ask(server: &mut HeadlessWaylandServer) -> Result<Self, Box<dyn std::error::Error>> {
         let stream = UnixStream::connect(server.socket_path())?;
         let connection = Connection::from_socket(stream)?;
         let queue = connection.new_event_queue();
@@ -186,9 +191,18 @@ impl Lock {
         this.settle(server)?;
         let manager = this.locker.manager.as_ref().ok_or("no lock manager")?;
         this.object = Some(manager.lock(&qh, ()));
-        this.settle(server)?;
-        check(server.state().is_session_locked(), "not locked")?;
+        this.connection.flush()?;
         Ok(this)
+    }
+
+    /// Waits until the session is locked, after [`Self::ask`].
+    pub fn wait(
+        mut self,
+        server: &mut HeadlessWaylandServer,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        self.settle(server)?;
+        check(server.state().is_session_locked(), "not locked")?;
+        Ok(self)
     }
 
     /// Puts up the surface that gets the keyboard.

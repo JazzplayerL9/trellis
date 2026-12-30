@@ -169,6 +169,13 @@ impl Model {
         self.here().map(FromWindow::Take)
     }
 
+    /// Takes the entry `id`, if it is still there.
+    #[must_use]
+    pub fn take_this(&self, id: u64) -> Option<FromWindow> {
+        let there = self.entries().iter().any(|entry| entry.id == id);
+        there.then_some(FromWindow::Take(id))
+    }
+
     /// Drops the entry the user is on.
     #[must_use]
     pub fn remove(&self) -> Option<FromWindow> {
@@ -217,6 +224,8 @@ pub(super) mod tests {
         assert_eq!(model.go_to(usize::MAX), Some(FromWindow::At(3)));
         assert_eq!(model.take(), Some(FromWindow::Take(3)));
         assert_eq!(model.remove(), Some(FromWindow::Remove(3)));
+        assert_eq!(model.take_this(2), Some(FromWindow::Take(2)));
+        assert_eq!(model.take_this(4), None);
         assert_eq!(model.clear(), Some(FromWindow::Clear));
     }
 

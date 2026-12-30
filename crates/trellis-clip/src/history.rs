@@ -35,6 +35,17 @@ pub enum Step {
     Newer,
 }
 
+/// How the list was before an entry was taken.
+#[derive(Debug, Clone, Copy)]
+struct BeforeTake {
+    /// Where the entry was.
+    at: usize,
+    /// Whether the newest entry was the current copy.
+    current: bool,
+    /// [`History::changes`] right after; with another number it cannot be undone.
+    changes: u64,
+}
+
 /// The entries, newest first, and where the user is while walking through them.
 #[derive(Debug)]
 pub struct History {
@@ -47,6 +58,8 @@ pub struct History {
     current: bool,
     /// Goes up with every change of the entries or their order.
     changes: u64,
+    /// How to undo the last [`Self::take`].
+    before_take: Option<BeforeTake>,
 }
 
 impl Default for History {
@@ -66,6 +79,7 @@ impl History {
             cursor: None,
             current: false,
             changes: 0,
+            before_take: None,
         }
     }
 
@@ -256,8 +270,29 @@ impl History {
         let entry = self.entries.remove(at);
         self.entries.insert(0, entry);
         self.changed();
+        self.before_take = Some(BeforeTake {
+            at,
+            current: self.current,
+            changes: self.changes,
+        });
         self.current = true;
         self.entries.first()
+    }
+
+    /// What [`Self::take`] took did not become the clipboard: the entry goes back to its
+    /// place, and the current copy is the one from before. If the entries have changed since,
+    /// they stay as they are and none is current.
+    pub fn undo_take(&mut self) {
+        self.current = false;
+        let Some(before) = self.before_take.take() else {
+            return;
+        };
+        if before.changes == self.changes && before.at < self.entries.len() {
+            let entry = self.entries.remove(0);
+            self.entries.insert(before.at, entry);
+            self.changed();
+            self.current = before.current;
+        }
     }
 
     /// Ends the walk and leaves everything as it was.
@@ -310,6 +345,31 @@ mod tests {
         if let Some(entry) = entry {
             history.add(entry);
         }
+    }
+
+    #[test]
+    fn a_choice_that_was_refused_is_undone() {
+        for current in [true, false] {
+            let mut history = filled(&["one", "two", "three"]);
+            if !current {
+                history.set_all_past();
+            }
+            history.go_to(2);
+            assert!(history.take().is_some());
+            assert_eq!(labels(&history), ["one", "three", "two"]);
+            history.undo_take();
+            assert_eq!(labels(&history), ["three", "two", "one"]);
+            assert_eq!(history.current().is_some(), current);
+            history.undo_take();
+            assert_eq!(labels(&history), ["three", "two", "one"], "undone twice");
+        }
+        let mut history = filled(&["one", "two"]);
+        history.go_to(1);
+        assert!(history.take().is_some());
+        add(&mut history, "three");
+        history.undo_take();
+        assert_eq!(labels(&history), ["three", "one", "two"]);
+        assert!(history.current().is_none());
     }
 
     fn labels(history: &History) -> Vec<String> {

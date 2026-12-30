@@ -89,7 +89,8 @@ struct Cli {
     keys: bool,
 
     /// Show what was copied before (`Super+V`; started by `trellis-comp`, with a socket to the
-    /// clipboard keeper as its stdin; see `trellis_shell::clipboard_list`).
+    /// clipboard keeper as its stdin and its Wayland connection as its stdout; see
+    /// `trellis_shell::clipboard_list`).
     #[arg(long)]
     clipboard: bool,
 
@@ -115,7 +116,7 @@ struct Cli {
     widget_tool: bool,
 
     /// Explicit Wayland socket path for `--layer-shell`, `--widgets`, `--toggle-widgets`,
-    /// `--drawer`, `--chat`, `--power-menu`, `--keys` and `--clipboard` (defaults to `WAYLAND_DISPLAY`).
+    /// `--drawer`, `--chat`, `--power-menu` and `--keys` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
     wayland_socket: Option<PathBuf>,
 
@@ -175,7 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Before anything that was copied arrives; nothing is logged about what does not take,
         // as nobody reads it, and the keeper gives no more than a line of each entry.
         let _ = trellis_clip::shield::harden_process();
-        run_clipboard_list(cli.wayland_socket.as_deref(), cli.at, cli.say)?;
+        run_clipboard_list(cli.at, cli.say)?;
         return Ok(());
     }
     tracing_subscriber::fmt::init();

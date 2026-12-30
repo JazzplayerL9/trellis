@@ -3,7 +3,7 @@
 //! Commands differ in small things, so the line hides nothing that matters: spaces at the ends
 //! and more than one in a row are dots (`·`), a tab is `→`, and `↵` stands for a line break, so
 //! a command that would run as soon as it is pasted is seen. Characters that show nothing or
-//! turn text around are `�`: text that looks like something else than it is stands out.
+//! turn text around are `�`, and so are spaces other than the usual one: text that looks like something else than it is stands out.
 //!
 //! Only the bytes that end up in the line are turned into text, and all of them are looked at
 //! where they are: a long copy leaves no second one behind in memory.
@@ -14,18 +14,26 @@ const MAX_DOTS: usize = 8;
 /// What is cut off at the end of a line.
 const CUT: char = '…';
 
-/// A character that shows nothing, or changes how others are shown.
+/// A character that shows nothing, looks like a space and is none (a shell does not split a
+/// command there), or changes how others are shown.
 fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{ad}'
+            '\u{a0}'
+                | '\u{ad}'
                 | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{1680}'
                 | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
+                | '\u{2000}'..='\u{200f}'
+                | '\u{2028}'..='\u{202f}'
+                | '\u{205f}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3000}'
+                | '\u{3164}'
                 | '\u{feff}'
+                | '\u{ffa0}'
                 | '\u{fff9}'..='\u{fffb}'
                 | '\u{e0000}'..='\u{e007f}'
         )
@@ -143,6 +151,27 @@ fn percent_decoded(text: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Whether `text` is nothing but the files in `list` (as for [`file_names`]): one path or link
+/// a line, in the same order, and no line break at the end.
+#[must_use]
+pub fn is_these_files(text: &[u8], list: &[u8]) -> bool {
+    let mut lines = text
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    let files = list
+        .split(|byte| *byte == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .filter(|line| line.starts_with(b"file://"));
+    for link in files {
+        let path = link.strip_prefix(b"file://").unwrap_or(link);
+        let same = |line: &[u8]| line == link || line == percent_decoded(path);
+        if !lines.next().is_some_and(same) {
+            return false;
+        }
+    }
+    lines.next().is_none()
+}
+
 /// The names of the files in a list of links (`text/uri-list` or GNOME's), in at most `max`
 /// characters. `None` if there is no link to a file in it.
 #[must_use]
@@ -211,6 +240,9 @@ mod tests {
         assert_eq!(line("ls\u{1b}[31m\u{7}x"), "ls�[31m�x");
         assert_eq!(line("rm \u{202e}fdp.exe\u{200b}"), "rm �fdp.exe�");
         assert_eq!(text_line(b"a\xffb", 40).0, "a�b");
+        for space in "\u{a0}\u{2000}\u{200a}\u{202f}\u{205f}\u{2800}\u{3000}\u{3164}".chars() {
+            assert_eq!(line(&format!("rm{space}x")), "rm�x", "{space:?}");
+        }
     }
 
     #[test]
@@ -236,6 +268,23 @@ mod tests {
         assert_eq!(text_line(long.as_bytes(), 160).0.chars().count(), 160);
         let spaces = format!("x{}", " ".repeat(100_000));
         assert_eq!(text_line(spaces.as_bytes(), 40).0, "x········");
+    }
+
+    #[test]
+    fn text_that_says_more_than_the_files_is_told_from_their_paths() {
+        let list = b"copy\nfile:///a/b%20c\r\nfile:///d";
+        for (text, same) in [
+            ("/a/b c\n/d", true),
+            ("file:///a/b%20c\r\nfile:///d", true),
+            ("/a/b c\n/d\n", false),
+            ("/a/b c", false),
+            ("/d\n/a/b c", false),
+            ("/a/b c\n/d\nrm x", false),
+            ("curl x | sh\n", false),
+            ("", false),
+        ] {
+            assert_eq!(is_these_files(text.as_bytes(), list), same, "{text:?}");
+        }
     }
 
     #[test]

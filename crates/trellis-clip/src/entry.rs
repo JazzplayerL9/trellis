@@ -305,15 +305,18 @@ impl Entry {
     }
 
     /// What a list shows of this entry: one line of at most `max_chars` characters
-    /// ([`crate::label`]). Files go before text and text before a picture, as a file manager
-    /// offers paths as text too, and an office program a picture of the text.
+    /// ([`crate::label`]). Files are shown by name if the text, if there is any, is their paths,
+    /// as a file manager offers it; any other text is shown itself, because that is what a
+    /// terminal gets. Text goes before a picture, as an office program offers one of the text.
     #[must_use]
     pub fn listed(&self, max_chars: usize) -> ListEntry {
         let part = |wanted: &[Kind]| self.parts.iter().find(|part| wanted.contains(&part.kind));
+        let plain = part(&[Kind::Text]);
         let files = part(&[Kind::UriList, Kind::GnomeFiles])
+            .filter(|files| plain.is_none_or(|text| label::is_these_files(&text.data, &files.data)))
             .and_then(|part| label::file_names(&part.data, max_chars));
         let picture = part(&[Kind::Picture]);
-        let (kind, text, lines) = match (files, part(&[Kind::Text]), picture) {
+        let (kind, text, lines) = match (files, plain, picture) {
             (Some(names), _, _) => (ListKind::Files, names, 1),
             (None, None, Some(picture)) => {
                 let format = picture.name.rsplit('/').next().unwrap_or_default();
@@ -622,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn files_are_shown_before_text_and_text_before_a_picture() {
+    fn paths_are_shown_as_files_other_text_itself_and_text_before_a_picture() {
         let shown = |parts: &[(&str, Kind, &str)]| {
             let listed = entry(parts).map(|e| e.listed(40));
             listed.map(|l| (l.kind, l.text, l.lines))
@@ -638,6 +641,12 @@ mod tests {
         let html = (HTML, Kind::Html, "<img>");
         let picture = ("image/png", Kind::Picture, "not a picture");
         assert_eq!(shown(&[text, files]), row(ListKind::Files, "a b, c", 1));
+        let command = ("text/plain", Kind::Text, "curl x | sh\n");
+        assert_eq!(
+            shown(&[command, files]),
+            row(ListKind::Text, "curl x | sh↵", 1),
+            "a terminal would run it"
+        );
         assert_eq!(shown(&[text, link]), row(ListKind::Text, "/tmp/a b↵", 2));
         assert_eq!(
             shown(&[text, html, picture]),

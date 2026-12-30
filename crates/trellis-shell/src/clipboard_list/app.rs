@@ -5,7 +5,6 @@
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::sync::Arc;
 
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
@@ -55,6 +54,9 @@ pub enum ClipboardListError {
     /// Nobody handed over a socket to the keeper.
     #[error("the clipboard list comes from trellis-clip: press Super+V in a Trellis session")]
     NoList,
+    /// Nobody handed over a connection to the compositor.
+    #[error("the clipboard list is started by trellis-comp, which connects it to itself")]
+    NoConnection,
     /// Connecting to the compositor, or something it lacks.
     #[error("connecting to Wayland: {0}")]
     Connect(String),
@@ -220,23 +222,20 @@ impl App {
         let Some(view) = &self.view else {
             return;
         };
-        let said = match view.hit(at, &self.text, &self.model) {
+        let said = match view.hit(at) {
             Hit::Outside => {
                 self.exit = true;
                 return;
             }
             Hit::Panel => return,
             Hit::Clear => self.model.clear(),
-            Hit::Entry(place) => {
-                let _ = self.model.go_to(place);
-                self.model.take()
-            }
+            Hit::Entry(id) => self.model.take_this(id),
         };
         self.say(said);
     }
 
     /// Lays out again for another size or scale.
-    const fn resized(&mut self) {
+    fn resized(&mut self) {
         self.view = None;
         self.dirty = true;
     }
@@ -308,11 +307,7 @@ fn keepers_socket() -> Option<UnixStream> {
 /// # Errors
 /// [`ClipboardListError`] if there is no list, or the window cannot start or loses the
 /// compositor.
-pub fn run_clipboard_list(
-    wayland_socket: Option<&Path>,
-    at: (u32, u32),
-    say: Option<String>,
-) -> Result<(), ClipboardListError> {
+pub fn run_clipboard_list(at: (u32, u32), say: Option<String>) -> Result<(), ClipboardListError> {
     let (model, keeper) = match say {
         Some(sentence) => (Model::saying(sentence), None),
         None => (
@@ -323,7 +318,7 @@ pub fn run_clipboard_list(
     let failed = |err: &dyn std::fmt::Display| ClipboardListError::Loop(err.to_string());
     let mut event_loop: EventLoop<'static, App> =
         EventLoop::try_new().map_err(|err| failed(&err))?;
-    let mut app = connect(wayland_socket, &event_loop, model)?;
+    let mut app = connect(&event_loop, model)?;
     app.pointer_at = at;
     if let Some(keeper) = keeper {
         app.keeper = Some(keeper.try_clone().map_err(|err| failed(&err))?);
@@ -348,14 +343,14 @@ pub fn run_clipboard_list(
     Ok(())
 }
 
-fn connect(
-    wayland_socket: Option<&Path>,
-    event_loop: &EventLoop<'static, App>,
-    model: Model,
-) -> Result<App, ClipboardListError> {
+/// Connects on the socket that was handed over (`$WAYLAND_SOCKET`), and nowhere else: whoever
+/// listens at a path could be anybody, and would see the list.
+fn connect(event_loop: &EventLoop<'static, App>, model: Model) -> Result<App, ClipboardListError> {
     let failed = |err: &dyn std::fmt::Display| ClipboardListError::Connect(err.to_string());
-    let conn =
-        crate::wayland_connect::connect(wayland_socket).map_err(ClipboardListError::Connect)?;
+    if std::env::var_os("WAYLAND_SOCKET").is_none() {
+        return Err(ClipboardListError::NoConnection);
+    }
+    let conn = Connection::connect_to_env().map_err(|err| failed(&err))?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn).map_err(|err| failed(&err))?;
     let qh = queue.handle();
     let compositor = CompositorState::bind(&globals, &qh).map_err(|err| failed(&err))?;

@@ -12,6 +12,7 @@
 //! - [`history`]: the list of entries: the same copy twice is one entry, walking through the
 //!   list reorders nothing, clearing overwrites, limits on entries and bytes.
 //! - [`label`] and [`picture`]: what the list shows of an entry, one line or a small picture.
+//! - [`offers`]: what the keeper offered as the clipboard, and whether it was accepted.
 //! - [`open_list`]: the socket to the window with the list, and what the user does there.
 //! - [`transfer`]: pipes that never block, with a size limit.
 //! - [`keeper`]: the Wayland client (`ext-data-control-v1`) and its loop.
@@ -84,6 +85,7 @@ pub mod entry;
 pub mod history;
 pub mod keeper;
 pub mod label;
+pub mod offers;
 pub mod open_list;
 pub mod picture;
 pub mod shield;

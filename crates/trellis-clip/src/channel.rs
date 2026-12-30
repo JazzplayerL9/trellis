@@ -71,10 +71,14 @@ impl Channel {
 
     /// Takes everything that waits, without blocking.
     ///
+    /// Everything, even after a message that is not understood: the keeper ends then, and what
+    /// is left would end the one that is started next.
+    ///
     /// # Errors
     /// [`ChannelError`] when nothing more can come.
     pub fn take(&self) -> Result<News, ChannelError> {
         let mut news = News::default();
+        let mut understood = true;
         loop {
             let mut message = [0_u8; KEEPER_MESSAGE_BYTES + 1];
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -87,7 +91,8 @@ impl Channel {
             );
             let bytes = match received {
                 Ok(received) => received.bytes,
-                Err(Errno::AGAIN) => return Ok(news),
+                Err(Errno::AGAIN) if understood => return Ok(news),
+                Err(Errno::AGAIN) => return Err(ChannelError::NotUnderstood),
                 Err(Errno::INTR) => continue,
                 Err(Errno::CONNRESET) => return Err(ChannelError::Ended),
                 Err(err) => return Err(err.into()),
@@ -102,15 +107,16 @@ impl Channel {
                     with = fds.last().map(UnixStream::from);
                 }
             }
-            match message.ok_or(ChannelError::NotUnderstood)? {
-                KeeperMessage::State(order) => {
+            match message {
+                None => understood = false,
+                Some(KeeperMessage::State(order)) => {
                     news.order = Some(order);
                     news.paused_meanwhile |= order.paused;
                     news.forget |= order.forget;
                     news.cleared |= order.cleared;
                     news.connection = with.or(news.connection);
                 }
-                KeeperMessage::List(order) => news.list.push((order, with)),
+                Some(KeeperMessage::List(order)) => news.list.push((order, with)),
             }
         }
     }
@@ -203,6 +209,17 @@ mod tests {
         assert_eq!(old.read(&mut got)?, 0, "the old connection is still open");
         let flags = rustix::io::fcntl_getfd(&connection)?;
         assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
+        Ok(())
+    }
+
+    #[test]
+    fn messages_of_another_version_end_one_keeper_and_not_the_next() -> TestResult {
+        let (compositor, keeper) = pair()?;
+        for _ in 0..3 {
+            send(&compositor, &[1, 0], None)?;
+        }
+        assert!(matches!(keeper.take(), Err(ChannelError::NotUnderstood)));
+        assert_eq!(keeper.take()?.order, None, "the next keeper ends too");
         Ok(())
     }
 

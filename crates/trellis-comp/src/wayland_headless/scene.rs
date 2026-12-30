@@ -25,14 +25,14 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{TraversalAction, with_surface_tree_upward};
 use smithay::wayland::viewporter::ViewportCachedState;
-use trellis_proto::clipboard_list::CLIPBOARD_LIST_NAMESPACE;
 use trellis_proto::config::BarEdge;
 use trellis_proto::{Rect, WindowSummary, WmState};
 
 use super::layout_txn::{ClosingSnapshot, SnapshotContent};
 use super::{
     CapturedShmBuffer, DmabufSurfacePlacement, HeadlessWaylandState, build_dmabuf_placement,
-    layer_shell, shm_physical_size_from_states, subsurface_loc, xdg_geometry_offset,
+    clipboard_list, layer_shell, shm_physical_size_from_states, subsurface_loc,
+    xdg_geometry_offset,
 };
 use crate::headless_render::Framebuffer;
 use crate::look::motion::Pose;
@@ -269,13 +269,14 @@ impl HeadlessWaylandState {
     }
 
     /// [`Self::scene`] as screenshots, screen sharing and the AI get it: without the clipboard
-    /// list, which shows a line of everything that was copied.
+    /// list, which shows a line of everything that was copied. Only the window that this
+    /// compositor started for it is left out; no other program can hide something that way.
     #[must_use]
     pub fn capture_scene(&self) -> Vec<SceneNode<'_>> {
         let private: Vec<ObjectId> = self
             .layer_surfaces
             .iter()
-            .filter(|surface| layer_shell::has_namespace(surface, CLIPBOARD_LIST_NAMESPACE))
+            .filter(|surface| clipboard_list::is_the_list(surface))
             .map(|surface| surface.wl_surface().id())
             .collect();
         let mut nodes = self.scene();

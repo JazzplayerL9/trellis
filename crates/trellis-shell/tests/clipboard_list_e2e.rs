@@ -27,20 +27,25 @@ const DOWN: u32 = 108;
 const DELETE: u32 = 111;
 const LEFT_SUPER: u32 = 125;
 
-/// A desktop with the real window. The user's own settings do not reach it.
+/// A desktop with the real window, started with the environment that the compositor gives it;
+/// only the folders with the user's own settings are replaced.
 fn start(name: &str, config: &str) -> Checked<(Desktop, Keeper)> {
     let mut desktop = Desktop::start_with(name, config)?;
-    let real = env!("CARGO_BIN_EXE_trellis-shell");
-    let program = desktop.dir.join("list");
-    let script = format!(
-        "#!/bin/sh\nexec env -i PATH=/usr/bin:/bin HOME=\"$XDG_RUNTIME_DIR\" \
-         XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" WAYLAND_DISPLAY=\"$WAYLAND_DISPLAY\" \
-         '{real}' \"$@\"\n"
-    );
-    install_executable(&program, script.as_bytes())?;
-    desktop.server.set_clipboard_list_program(program);
+    use_the_real_window(&mut desktop)?;
     let keeper = desktop.keeper()?;
     Ok((desktop, keeper))
+}
+
+fn use_the_real_window(desktop: &mut Desktop) -> TestResult {
+    let real = env!("CARGO_BIN_EXE_trellis-shell");
+    let script = format!(
+        "#!/bin/sh\nunset XDG_CACHE_HOME XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME \
+         XDG_DATA_DIRS XDG_STATE_HOME\nHOME=\"$XDG_RUNTIME_DIR\" exec '{real}' \"$@\"\n"
+    );
+    let program = desktop.dir.join("list");
+    install_executable(&program, script.as_bytes())?;
+    desktop.server.set_clipboard_list_program(program);
+    Ok(())
 }
 
 /// Copies each of `texts`, one after another, in a program that stays open.
@@ -438,6 +443,125 @@ fn without_a_keeper_it_says_so() -> TestResult {
     let _ = open(&mut desktop, &mut run)?;
     press(&mut desktop, &mut run, ESCAPE)?;
     gone(&mut desktop, &mut run)
+}
+
+/// Any program of the user can put its own socket in the place of the compositor's. The window
+/// must not talk to it: it would hand over the list and take keys from it.
+#[test]
+fn another_socket_in_the_place_of_the_compositors_gets_nothing() -> TestResult {
+    let (mut desktop, _keeper) = start("l13", "")?;
+    let mut run = copied(&mut desktop, &["one", "two"])?;
+    let path = desktop.server.socket_path().to_owned();
+    std::fs::rename(&path, desktop.dir.join("moved"))?;
+    let impostor = std::os::unix::net::UnixListener::bind(&path)?;
+    impostor.set_nonblocking(true)?;
+    tap(&mut desktop)?;
+    let_go(&mut desktop)?;
+    let shown = desktop.work(&mut run, WAIT, |desktop, _| picture(desktop).is_some())?;
+    check(
+        impostor.accept().is_err(),
+        "the window went to the impostor",
+    )?;
+    check(shown, "the list never appeared")?;
+    press(&mut desktop, &mut run, ENTER)?;
+    let text = pasted(&mut desktop, &mut run)?;
+    check(text == "one", &format!("took {text:?}"))?;
+    check(
+        impostor.accept().is_err(),
+        "the window went to the impostor",
+    )
+}
+
+/// The environment and the descriptors that the compositor gives the window.
+#[test]
+fn the_window_is_started_with_what_it_needs_and_nothing_else() -> TestResult {
+    let mut desktop = Desktop::start("l14")?;
+    let _keeper = desktop.keeper()?;
+    let mut run = desktop.open()?;
+    let out = desktop.dir.join("out");
+    let script = format!(
+        "#!/bin/sh\n{{ /usr/bin/env -0 | /usr/bin/tr '\\n\\0' ' \\n'; \
+         for f in /proc/$$/fd/*; do echo \"fd ${{f##*/}} $(readlink $f)\"; done; \
+         echo end; }} > '{}'\nexec sleep 20\n",
+        out.display()
+    );
+    let program = desktop.dir.join("list");
+    install_executable(&program, script.as_bytes())?;
+    desktop.server.set_clipboard_list_program(program);
+    tap(&mut desktop)?;
+    let whole = |_: &Desktop, _: &Running| {
+        std::fs::read_to_string(&out).is_ok_and(|text| text.ends_with("end\n"))
+    };
+    check(desktop.work(&mut run, WAIT, whole)?, "it wrote nothing")?;
+    let text = std::fs::read_to_string(&out)?;
+    // The user's own of these are passed on; the shell makes PWD, SHLVL and _ itself.
+    let passed_on = [
+        "HOME",
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CONFIG_DIRS",
+        "XDG_DATA_HOME",
+        "XDG_DATA_DIRS",
+        "XDG_STATE_HOME",
+    ];
+    let set = [
+        format!("XDG_RUNTIME_DIR={}", desktop.dir.display()),
+        "XDG_SESSION_TYPE=wayland".to_owned(),
+        "PATH=/usr/bin:/bin".to_owned(),
+        "WAYLAND_SOCKET=1".to_owned(),
+    ];
+    for line in &set {
+        check(
+            text.lines().any(|l| l == line),
+            &format!("{line} is missing"),
+        )?;
+    }
+    for name in passed_on {
+        let given = text
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+        let ours = std::env::var(name)
+            .ok()
+            .map(|value| value.replace('\n', " "));
+        check(
+            given == ours.as_deref(),
+            &format!("{name} is not passed on"),
+        )?;
+    }
+    for line in text
+        .lines()
+        .filter(|line| !line.starts_with("fd ") && *line != "end")
+    {
+        let name = line.split('=').next().unwrap_or_default();
+        let known = passed_on.contains(&name)
+            || ["PWD", "OLDPWD", "SHLVL", "_"].contains(&name)
+            || set.iter().any(|set| set == line);
+        check(known, &format!("{name} is in the environment"))?;
+    }
+    // Its two sockets, and none of anybody else's. The script's own output has replaced 1 for
+    // the part in braces, and the shell keeps the socket elsewhere meanwhile.
+    let sockets = text.lines().filter(|line| line.contains("socket:")).count();
+    check(sockets == 2, &format!("{sockets} sockets"))
+}
+
+#[test]
+fn a_list_that_was_open_at_a_reload_is_forgotten() -> TestResult {
+    let (mut desktop, _keeper) = start("l15", "")?;
+    let mut run = copied(&mut desktop, &["one", "two", "three"])?;
+    let _ = open(&mut desktop, &mut run)?;
+    drop(run);
+    let mut desktop = desktop.reload(Duration::from_millis(100))?;
+    use_the_real_window(&mut desktop)?;
+    let mut run = desktop.open_and_wait_for_offer()?;
+    let _ = open(&mut desktop, &mut run)?;
+    press(&mut desktop, &mut run, ENTER)?;
+    let text = pasted(&mut desktop, &mut run)?;
+    check(text == "two", &format!("took {text:?}"))
 }
 
 /// Writes the window as it looks with this machine's fonts to `$CLIPBOARD_LIST_PNG`-`NAME`.png:

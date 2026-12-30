@@ -7,12 +7,20 @@
 //! and the keeper carries what it kept over a restart of the compositor. X11 programs are in
 //! `clipboard_keeper_x11_e2e.rs`.
 
+use std::io::Read as _;
+use std::os::fd::AsFd as _;
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 
 use clipboard_support::lock::Lock;
 use clipboard_support::{Desktop, HINT, HTML, Running, TEXT, TestResult, check, types_of};
 use trellis_clip::channel::Channel;
+use trellis_clip::history::History;
+use trellis_clip::keeper::Session;
 use trellis_comp::{KeyModifiers, KeySymbol};
+use trellis_test_support::install_executable;
 use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, QueueHandle, event_created_child};
 use wayland_protocols::ext::data_control::v1::client::{
@@ -590,4 +598,185 @@ fn a_clipboard_cleared_on_purpose_stays_clear() -> TestResult {
         desktop.paste(&mut fourth, TEXT)? == "new",
         "the new copy is lost",
     )
+}
+
+/// A keeper that does one thing at a time when told to, so that a test can put events between
+/// what it hears and what it does.
+struct HeldKeeper {
+    /// How many turns it may do; a negative number is no limit.
+    turns: Arc<AtomicI32>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HeldKeeper {
+    fn start(desktop: &mut Desktop) -> Result<Self, Box<dyn std::error::Error>> {
+        let turns = Arc::new(AtomicI32::new(-1));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (left, end) = (Arc::clone(&turns), Arc::clone(&stop));
+        let channel = Channel::new(desktop.channel.keepers.try_clone()?);
+        let thread = std::thread::spawn(move || {
+            let mut history = History::default();
+            let connection = loop {
+                match channel.take() {
+                    Ok(news) if news.connection.is_some() => break news.connection,
+                    Ok(_) if !end.load(Ordering::SeqCst) => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    _ => return,
+                }
+            };
+            let Some(Ok(mut session)) = connection.map(|c| Session::on(c, &mut history)) else {
+                return;
+            };
+            while !end.load(Ordering::SeqCst) {
+                let turns = left.load(Ordering::SeqCst);
+                if turns == 0 {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                if session
+                    .turn_with(Duration::from_millis(20), Some(&channel))
+                    .is_err()
+                {
+                    return;
+                }
+                if turns > 0 {
+                    left.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        });
+        let keeper = Self {
+            turns,
+            stop,
+            thread: Some(thread),
+        };
+        desktop.wait_for_keeper()?;
+        Ok(keeper)
+    }
+
+    /// Lets it do `turns` turns, and waits until it has.
+    fn hold_after(&self, turns: i32) -> TestResult {
+        self.turns.store(turns, Ordering::SeqCst);
+        for _ in 0..5000 {
+            if self.turns.load(Ordering::SeqCst) == 0 {
+                // One that began before it was held is over, too.
+                std::thread::sleep(Duration::from_millis(50));
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err("the keeper does not work".into())
+    }
+
+    fn go_on(&self) {
+        self.turns.store(-1, Ordering::SeqCst);
+    }
+}
+
+impl Drop for HeldKeeper {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Goes two steps down the list with the shortcut and lets go. The order to take that entry is
+/// on its way to the keeper then. The window is a program that shows nothing.
+fn choose_the_third(desktop: &mut Desktop) -> TestResult {
+    let program = desktop.dir.join("list");
+    install_executable(&program, b"#!/bin/sh\nexec sleep 20\n")?;
+    desktop.server.set_clipboard_list_program(program);
+    for _ in 0..2 {
+        let _ = desktop
+            .server
+            .simulate_key(KeyModifiers::SUPER, KeySymbol::Letter('v'))?;
+        desktop.server.inject_evdev_key(47, false)?;
+    }
+    desktop.server.inject_evdev_key(125, false)?;
+    let _ = desktop.server.pump_once()?;
+    check(!desktop.server.clipboard_list_open(), "nothing was chosen")
+}
+
+#[test]
+fn a_choice_that_the_lock_overtakes_leaves_the_clipboard_at_work() -> TestResult {
+    let mut desktop = Desktop::start("c20")?;
+    let keeper = HeldKeeper::start(&mut desktop)?;
+    let mut writer = desktop.open()?;
+    for text in ["one", "two", "three"] {
+        desktop.copy_and_wait(&mut writer, &[(TEXT, text)], 1)?;
+    }
+    drop(writer);
+    let mut reader = desktop.open_and_wait_for_offer()?;
+    check(desktop.paste(&mut reader, TEXT)? == "three", "setup")?;
+
+    keeper.hold_after(1)?;
+    choose_the_third(&mut desktop)?;
+    // The lock comes to the compositor before what the keeper makes of the choice.
+    let lock = Lock::ask(&mut desktop.server)?;
+    keeper.hold_after(1)?;
+    let lock = lock.wait(&mut desktop.server)?;
+    keeper.go_on();
+    desktop.idle(Duration::from_millis(300), |_| false)?;
+    reader.app.offered = None;
+    lock.open(&mut desktop.server)?;
+    check(desktop.is_offered(&mut reader)?, "nothing is offered")?;
+    let text = desktop.paste(&mut reader, TEXT)?;
+    check(text == "three", &format!("pasted {text:?}"))?;
+    // And the keeper knows which copy is the current one.
+    choose_the_third(&mut desktop)?;
+    desktop.work(&mut reader, Duration::from_millis(300), |_, _| false)?;
+    let text = desktop.paste(&mut reader, TEXT)?;
+    check(text == "one", &format!("the list is in disorder: {text:?}"))
+}
+
+#[test]
+fn a_copy_made_right_after_a_choice_is_kept_and_the_choice_is_not() -> TestResult {
+    let mut desktop = Desktop::start("c21")?;
+    let keeper = HeldKeeper::start(&mut desktop)?;
+    let mut writer = desktop.open()?;
+    for text in ["one", "two", "three"] {
+        desktop.copy_and_wait(&mut writer, &[(TEXT, text)], 1)?;
+    }
+    keeper.hold_after(1)?;
+    choose_the_third(&mut desktop)?;
+    desktop.copy(&mut writer, &[(TEXT, "newest")])?;
+    keeper.go_on();
+    let read = desktop.work(&mut writer, Duration::from_secs(5), |_, run| {
+        !run.app.asked.is_empty()
+    })?;
+    check(read, "the new copy was never read")?;
+    desktop.work(&mut writer, Duration::from_millis(300), |_, _| false)?;
+    drop(writer);
+    let mut reader = desktop.open_and_wait_for_offer()?;
+    let text = desktop.paste(&mut reader, TEXT)?;
+    check(text == "newest", &format!("pasted {text:?}"))
+}
+
+#[test]
+fn locking_ends_a_paste_that_is_under_way() -> TestResult {
+    let mut desktop = Desktop::start("c22")?;
+    let _keeper = desktop.keeper()?;
+    let mut writer = desktop.open()?;
+    let long = vec![b'x'; 4 * 1024 * 1024];
+    desktop.copy_and_wait(&mut writer, &[(TEXT, &long)], 1)?;
+    desktop.work(&mut writer, Duration::from_millis(500), |_, _| false)?;
+    drop(writer);
+    let mut reader = desktop.open_and_wait_for_offer()?;
+    let offer = reader.app.offered.as_ref().ok_or("nothing to paste")?;
+    let (mut from, to) = UnixStream::pair()?;
+    offer.0.receive(TEXT.to_owned(), to.as_fd());
+    desktop.settle(&mut reader)?;
+    drop(to);
+    // The first piece shows that it has begun.
+    from.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut first = [0_u8; 1];
+    from.read_exact(&mut first)?;
+    let _lock = Lock::close(&mut desktop.server)?;
+    desktop.idle(Duration::from_millis(300), |_| false)?;
+    let mut rest = Vec::new();
+    from.read_to_end(&mut rest)?;
+    check(rest.len() + 1 < long.len(), "the paste went on")
 }
