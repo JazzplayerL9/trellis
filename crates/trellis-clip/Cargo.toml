@@ -1,0 +1,27 @@
+[package]
+name = "trellis-clip"
+description = "Clipboard keeper for Trellis Desktop: what was copied stays when its program closes (ext-data-control-v1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trellis-clip"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "pipe", "process"] }
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+trellis-proto.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+zeroize.workspace = true

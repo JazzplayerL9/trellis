@@ -54,6 +54,7 @@ _programs=(
     trellis-ai
     trellis-awake
     trellis-boot-guard
+    trellis-clip
     trellis-comp
     trellis-conjure
     trellis-desktop-mcp

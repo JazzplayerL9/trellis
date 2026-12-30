@@ -1384,6 +1384,10 @@ fn initialize_wayland_for_drm(
     if let Err(err) = server.enable_capture_socket() {
         warn!(error = %err, "screen capture socket unavailable");
     }
+    // The clipboard keeper (`trellis-clip`) reads copies on a socket of its own.
+    if let Err(err) = server.enable_clipboard_socket() {
+        warn!(error = %err, "clipboard keeper socket unavailable");
+    }
     let xwayland = server.start_xwayland(true, Duration::from_millis(600));
 
     // Terminals live in shpool sessions so their shells survive `trellis-reload`.

@@ -75,6 +75,7 @@ place of `Super`:
 
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
+    trellis-clip \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
     trellis-workbench-mcp trellis-printer-link trellis-settings \
     trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
@@ -210,6 +211,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
 | Widgets made by the AI (`trellis-conjure`) | Used live with Claude; new |
 | Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
+| What was copied stays when its program closes (`trellis-clip`) | Tested, not yet used on hardware; new |
 | AI memory | Tested, not yet used with a real model; new |
 | Power menu | Tested, not yet used on hardware; new |
 | Spoken replies (`trellis-speak`) | Used on hardware |
@@ -355,8 +357,10 @@ refuses screen capture. A coloured border shows that it is on. The AI cannot tur
 
 It does **not** stop other programs that are already running: a coding agent in a terminal can
 still read your files. It does not mute the microphone or cut the network, copy and paste between
-your apps keeps working, and what was already sent stays sent. (Trellis has no Wayland interface
-for watching the clipboard or faking key presses, with or without Blackout.)
+your apps keeps working, and what was already sent stays sent. (No program but Trellis's own clipboard
+keeper, `trellis-clip`, can watch the clipboard, and none can fake key presses, with or without
+Blackout. The keeper holds the newest copy in memory, so that it is still there when its program
+closes; it writes nothing to disk or to a log and gives nothing to the AI.)
 
 **Limits you should know:**
 
@@ -388,6 +392,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-workbench` | The tools of a workshop chat: one project folder, and SolidCraft. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
+| `trellis-clip` | The clipboard keeper: what was copied stays when its program closes. Works on any compositor with `ext-data-control-v1`. |
 | `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |
 | `trellis-rhai-host` | The sandbox for widget scripts, and where widgets are stored. |
 | `trellis-boot-guard` | Boot fallback and the rescue console `trellis-rescue-tui`. |

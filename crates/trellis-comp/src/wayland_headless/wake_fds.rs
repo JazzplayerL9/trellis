@@ -34,6 +34,9 @@ impl HeadlessWaylandServer {
         if let Some((listener, _)) = &self.capture_listener {
             fds.push(listener.as_fd().try_clone_to_owned()?);
         }
+        if let Some(keeper) = &self.clipboard_listener {
+            fds.push(keeper.listener().as_fd().try_clone_to_owned()?);
+        }
         Ok(fds)
     }
 }
