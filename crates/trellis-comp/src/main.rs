@@ -79,6 +79,10 @@ struct Cli {
     #[arg(long, requires = "drm")]
     wayland_fd: Option<i32>,
 
+    /// Internal: channel to the clipboard keeper, inherited from `--session` (requires `--drm`).
+    #[arg(long, requires = "drm")]
+    clip_fd: Option<i32>,
+
     /// Modifier key for `--nested` mode (defaults to `alt` to avoid fighting host `Super`).
     #[arg(long, value_enum, default_value_t = NestedModArg::Alt)]
     nested_mod: NestedModArg,
@@ -379,13 +383,20 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 .wayland_fd
                 .map(trellis_comp::session_wrapper::adopt_inherited_listener)
                 .transpose()?;
+            let clip_channel = cli
+                .clip_fd
+                .map(trellis_comp::session_wrapper::adopt_inherited_socket)
+                .transpose()?;
             let user_cfg = load_config_or_default(default_user_config_path().as_deref());
             let exit = trellis_comp::wayland_drm::run_drm_session(
                 &runtime_dir,
                 &cli.wayland_display,
                 &user_cfg,
                 cli.scale,
-                inherited,
+                trellis_comp::wayland_drm::Inherited {
+                    listener: inherited,
+                    clip_channel,
+                },
             )?;
             return Ok(match exit {
                 trellis_comp::wayland_drm::SessionExit::Logout => ExitCode::SUCCESS,

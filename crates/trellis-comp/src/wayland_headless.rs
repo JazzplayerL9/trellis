@@ -108,8 +108,8 @@ use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
 use crate::actions::{
-    ActionOutcome, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, WIDGETS_SHORTCUT,
-    resolve_keybind,
+    ActionOutcome, CompositorAction, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID,
+    WIDGETS_SHORTCUT,
 };
 use crate::headless_render::hit_test_bar_tag;
 use crate::locked_hint::LockedHint;
@@ -132,8 +132,10 @@ mod buffer_ingest;
 mod capture_protocol;
 mod chat_panel;
 mod client_cursor;
+mod clipboard_keeper;
 #[doc(hidden)]
 pub use chat_panel::PointerLoss;
+use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 mod command_terminal;
 mod content;
 mod daylight_state;
@@ -141,10 +143,12 @@ mod dialogs;
 mod frame_pacing;
 mod fullscreen;
 mod idle_inhibit;
+mod key_sheet;
 mod keyboard_focus;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
+mod night_light_state;
 mod pointer_constraint;
 mod pointer_drag;
 mod pointer_target;
@@ -155,9 +159,11 @@ mod scene;
 mod screen_power;
 mod selections;
 mod shm_store;
+mod show_desktop;
 mod stacking;
 mod terminal_apps;
 mod wake_fds;
+mod window_keys;
 
 pub use base_frame::BaseFrame;
 pub use capture_protocol::{
@@ -199,6 +205,10 @@ pub struct TrellisClientData {
     /// ([`HeadlessWaylandServer::enable_capture_socket`]); the capture globals' `can_view`
     /// filters check it. It is fixed when the connection is accepted and never changes.
     capture_trusted: bool,
+    /// Set only for the connection made for the clipboard keeper
+    /// ([`HeadlessWaylandServer::enable_clipboard_keeper`]), which shares it with the server.
+    /// See `clipboard_keeper`.
+    clipboard_keeper: Option<Arc<clipboard_keeper::Connection>>,
 }
 
 impl TrellisClientData {
@@ -213,7 +223,12 @@ impl TrellisClientData {
 
 impl ClientData for TrellisClientData {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        if let Some(connection) = &self.clipboard_keeper {
+            connection.ended();
+        }
+        clipboard_keeper::note_client_gone();
+    }
 }
 
 /// RGBA8 pixel snapshot captured from a committed client `wl_shm` buffer.
@@ -346,6 +361,10 @@ pub struct HeadlessWaylandState {
     _viewporter_state: ViewporterState,
     data_device_state: DataDeviceState,
     primary_selection_state: PrimarySelectionState,
+    data_control_state: clipboard_keeper::DataControlState,
+    /// The channel to the clipboard keeper, once
+    /// [`HeadlessWaylandServer::enable_clipboard_keeper`] was given it.
+    keeper: Option<clipboard_keeper::KeeperLink>,
     seat_state: SeatState<Self>,
     seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
@@ -417,6 +436,10 @@ pub struct HeadlessWaylandState {
     lock_surfaces: Vec<LockSurface>,
     /// Whether an `ext-session-lock-v1` lock is currently active (fail-closed until unlock).
     session_locked: bool,
+    /// Held shortcut keys and the `Super+Tab` cycle; see `window_keys`.
+    window_keys: window_keys::WindowKeyState,
+    /// The keyboard shortcuts in effect.
+    shortcuts: key_sheet::Shortcuts,
     /// The lock we confirmed with `locked`; only it may end the session lock.
     confirmed_lock: Option<ConfirmedSessionLock>,
     /// Whether at least one lock surface has committed a frame during the active lock.
@@ -424,7 +447,7 @@ pub struct HeadlessWaylandState {
     /// Tracks `ext-idle-notify-v1` subscriptions and inactivity auto-lock state (`Send`-safe).
     idle_tracker: IdleTracker,
     /// `zwp_idle_inhibit_manager_v1` global (kept alive for clients).
-    _idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
+    _idle_inhibit_state: IdleInhibitManagerState,
     /// Surfaces with a live `zwp_idle_inhibitor_v1` (one entry per inhibitor; see the
     /// `idle_inhibit` submodule).
     idle_inhibitors: Vec<WlSurface>,
@@ -432,6 +455,9 @@ pub struct HeadlessWaylandState {
     screensaver: Option<ScreenSaverBus>,
     /// Manual stay-awake level and its logind sleep blocker ([`crate::stay_awake`]).
     stay_awake: crate::stay_awake::StayAwake,
+    /// The night light: its mode and the temperature the screens should show
+    /// ([`crate::night_light`]).
+    night_light: crate::night_light::NightLight,
     /// Whether the displays are dark, and the input swallowed while waking them.
     screen: crate::screen_power::ScreenPower,
     /// Automatic idle-lock requests so far ([`Self::idle_lock_requests`]).
@@ -469,6 +495,8 @@ pub struct HeadlessWaylandState {
     backdrop: crate::look::backdrop::Backdrop,
     /// The window being moved or resized with the mouse.
     drag: pointer_drag::PointerDrag,
+    /// Whether the modifiers of a shortcut that steps while they are held still are.
+    hold: crate::hold_gesture::HoldGesture,
     /// Requests of windows for the focus.
     activation: activation::Activation,
     /// Kept for its global.
@@ -499,22 +527,17 @@ impl HeadlessWaylandState {
         let dmabuf_state = DmabufState::new();
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
-        let repeat_delay = i32::from(core.config().input.repeat_delay_ms);
-        let repeat_rate = i32::from(core.config().input.repeat_rate);
-        let keyboard = seat
-            .add_keyboard(XkbConfig::default(), repeat_delay, repeat_rate)
-            .map_err(|err| HeadlessError::WaylandInit(format!("add_keyboard failed: {err}")))?;
+        let keyboard = Self::add_keyboard(&mut seat, core.config())?;
         let pointer = seat.add_pointer();
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
-        let idle_inhibit_state =
-            smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
         let capture = capture_protocol::CaptureProtocolState::new(dh);
 
         let output = create_headless_output(dh, phys_width, phys_height, scale);
 
         Ok(Self {
+            shortcuts: key_sheet::Shortcuts::of(&core),
             core,
             display_handle: dh.clone(),
             compositor_state,
@@ -524,6 +547,8 @@ impl HeadlessWaylandState {
             _viewporter_state: ViewporterState::new::<Self>(dh),
             data_device_state: DataDeviceState::new::<Self>(dh),
             primary_selection_state: PrimarySelectionState::new::<Self>(dh),
+            data_control_state: clipboard_keeper::new_data_control_state(dh),
+            keeper: None,
             seat_state,
             seat,
             keyboard,
@@ -563,13 +588,15 @@ impl HeadlessWaylandState {
             popups: PopupManager::default(),
             lock_surfaces: Vec::new(),
             session_locked: false,
+            window_keys: window_keys::WindowKeyState::default(),
             confirmed_lock: None,
             lock_surface_committed: false,
             idle_tracker: IdleTracker::new(),
-            _idle_inhibit_state: idle_inhibit_state,
+            _idle_inhibit_state: IdleInhibitManagerState::new::<Self>(dh),
             idle_inhibitors: Vec::new(),
             screensaver: None,
             stay_awake: crate::stay_awake::StayAwake::default(),
+            night_light: crate::night_light::NightLight::default(),
             screen: crate::screen_power::ScreenPower::new(Instant::now()),
             idle_lock_requests: 0,
             shm_buffers: HashMap::new(),
@@ -587,12 +614,24 @@ impl HeadlessWaylandState {
             motion_clock: None,
             backdrop: crate::look::backdrop::Backdrop::default(),
             drag: pointer_drag::PointerDrag::default(),
+            hold: crate::hold_gesture::HoldGesture::default(),
             activation: activation::Activation::new(dh),
             _cursor_shapes: CursorShapeManagerState::new::<Self>(dh),
             constraints: pointer_constraint::Constraints::new(dh),
             client_cursor: crate::cursor::CursorShape::default(),
             light: daylight_state::Light::default(),
         })
+    }
+
+    /// Gives `seat` its keyboard, with the key repeat from the settings.
+    fn add_keyboard(
+        seat: &mut Seat<Self>,
+        config: &TrellisConfig,
+    ) -> Result<KeyboardHandle<Self>, HeadlessError> {
+        let repeat_delay = i32::from(config.input.repeat_delay_ms);
+        let repeat_rate = i32::from(config.input.repeat_rate);
+        seat.add_keyboard(XkbConfig::default(), repeat_delay, repeat_rate)
+            .map_err(|err| HeadlessError::WaylandInit(format!("add_keyboard failed: {err}")))
     }
 
     fn alloc_serial(&mut self) -> Serial {
@@ -773,7 +812,9 @@ impl HeadlessWaylandState {
         let repeat_rate = i32::from(config.input.repeat_rate);
         let repeat_delay = i32::from(config.input.repeat_delay_ms);
         self.core.apply_config(config)?;
+        self.shortcuts.follow_settings(&self.core);
         self.ask_for_light();
+        self.night_light.look_again();
         self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
         self.idle_tracker.lock_triggered = false;
         self.idle_tracker.last_input_activity = Instant::now();
@@ -924,6 +965,14 @@ impl HeadlessWaylandState {
     ///
     /// A key that wakes a dark screen is swallowed (see [`crate::screen_power`]).
     pub fn forward_key_event(&mut self, xkb_keycode: u32, state: KeyState) {
+        if state == KeyState::Released {
+            // Before anything can swallow the key: a gesture must not outlive its modifiers,
+            // and the letter of a shortcut, kept back below, can be tapped again.
+            self.hold_sees_release(xkb_keycode);
+        }
+        if self.keeps_back_key(xkb_keycode, state) {
+            return;
+        }
         if state == KeyState::Pressed {
             self.note_press();
         }
@@ -942,6 +991,7 @@ impl HeadlessWaylandState {
         if state == KeyState::Pressed {
             self.key_may_free_pointer();
         }
+        self.window_switch_follows_keys();
     }
 
     /// Applies relative pointer motion `(dx, dy)` (e.g., from `libinput` on `--drm`) and
@@ -1016,7 +1066,10 @@ impl HeadlessWaylandState {
             return Vec::new();
         }
         let wm = self.core.export_wm_state();
-        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let active_tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         let cover = self.fullscreen_cover();
         let mut out = Vec::new();
         for level in [0, 1] {
@@ -1271,12 +1324,16 @@ impl HeadlessWaylandState {
             return Some(PointerHit::other(popup, origin));
         }
         let wm = self.core.export_wm_state();
-        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let active_tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         let cover = self.fullscreen_cover();
 
         // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.
+        let menus_hidden = self.hides_x11_menus();
         for x11 in self.x11_windows.values() {
-            if !x11.override_redirect || !x11.surface.is_mapped() {
+            if menus_hidden || !x11.override_redirect || !x11.surface.is_mapped() {
                 continue;
             }
             let Some(wl) = x11.surface.wl_surface() else {
@@ -2531,6 +2588,7 @@ impl SessionLockHandler for HeadlessWaylandState {
         // Engage compositor-authoritative screen-lock Privacy Blackout BEFORE confirming lock.
         let _ = self.core.privacy_gate_mut().set_screen_locked(true);
         self.session_locked = true;
+        self.tell_keeper(false);
         // The lock screen gets its full time lit, however long the idle time that led here.
         self.screen.restart_idle(Instant::now());
         self.lock_surface_committed = false;
@@ -2548,7 +2606,8 @@ impl SessionLockHandler for HeadlessWaylandState {
         });
         confirmation.lock();
         // Release any held keys (e.g. Super+Shift from Super+Shift+L) and pull keyboard, pointer,
-        // and clipboard focus off the desktop immediately before the lock surface maps.
+        // and clipboard focus off the desktop immediately before the lock surface maps. A held
+        // shortcut (`hold_gesture`) ends with them: its keys go to the lock screen from here on.
         self.release_all_pressed_keys();
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
@@ -2865,6 +2924,8 @@ pub struct HeadlessWaylandServer {
     /// Program that locks the session, and the power menu's state.
     locker_program: PathBuf,
     power_menu: power_menu::PowerMenuLink,
+    /// The list of shortcuts, while it is open.
+    key_sheet: key_sheet::KeySheetLink,
     power_press: power_press::ButtonLink,
     /// Tells logind whether the session is locked; live backends only.
     locked_hint: Option<LockedHint>,
@@ -3001,6 +3062,7 @@ impl HeadlessWaylandServer {
             chat_panel: chat_panel::ChatPanelLink::default(),
             locker_program: PathBuf::from("trellis-shell"),
             power_menu: power_menu::PowerMenuLink::default(),
+            key_sheet: key_sheet::KeySheetLink::default(),
             power_press: power_press::ButtonLink::default(),
             locked_hint: None,
         })
@@ -3186,11 +3248,26 @@ impl HeadlessWaylandServer {
             // toggle, launcher…); keys fall through to the lock surface instead.
             return Ok(None);
         }
-        let Some(action) = resolve_keybind(mods, key) else {
+        if self.state.window_switch_gives_up(key) {
+            self.display.flush_clients()?;
+            return Ok(Some(ActionOutcome::RelayoutRequired));
+        }
+        let Some(action) = self.state.shortcuts.table.resolve(mods, key) else {
             return Ok(None);
         };
+        if action != CompositorAction::ToggleKeySheet {
+            self.close_key_sheet();
+        }
         let moves_focus = action.moves_focus();
-        let outcome = self.state.core.execute_action(action);
+        let outcome = match action {
+            CompositorAction::ShowDesktop => match self.state.show_desktop_tap(mods, key) {
+                Some(outcome) => outcome,
+                // The keyboard repeats the letter: taken, and nothing happens.
+                None => return Ok(Some(ActionOutcome::NoOp)),
+            },
+            CompositorAction::Window(action) => self.state.run_window_action(action),
+            action => self.state.core.execute_action(action),
+        };
         match outcome {
             ActionOutcome::RelayoutRequired => {
                 if moves_focus && self.state.core.focused_window_id().is_some() {
@@ -3230,7 +3307,9 @@ impl HeadlessWaylandServer {
                 self.state.apply_stay_awake(cmd);
                 self.state.surface_dirty = true;
             }
+            ActionOutcome::NightLightRequested(cmd) => self.state.apply_night_light(cmd),
             ActionOutcome::PowerMenuRequested => self.open_power_menu(),
+            ActionOutcome::KeySheetRequested => self.toggle_key_sheet(),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("talk_to_ai") => self.talk_to_chat_panel(),
             ActionOutcome::ShellSignal("safe_mode") => {
@@ -3371,8 +3450,9 @@ impl HeadlessWaylandServer {
             let Some(pid) = self.client_pid_for_window(summary.id) else {
                 continue;
             };
-            let focused = wm.focused_window_id == Some(summary.id);
             let core = &self.state.core;
+            // Behind a shown desktop nobody has the focus; the one who had it gets it back.
+            let focused = core.focus_to_restore() == Some(summary.id);
             // Its own choice: the layout is saved by itself.
             let own = core.window_placement(summary.id);
             let floating = own.is_some_and(|placed| placed.floating);
@@ -4185,16 +4265,7 @@ impl HeadlessWaylandServer {
         let wanted_session = self
             .terminal_persistence
             .then(|| session.map_or_else(crate::persistence::new_session_name, str::to_owned));
-        let mut candidates: Vec<String> = Vec::new();
-        if let Ok(term) = std::env::var("TERMINAL")
-            && !term.trim().is_empty()
-        {
-            candidates.push(term);
-        }
-        for bin in ["foot", "kitty", "alacritty", "konsole", "wezterm"] {
-            candidates.push(bin.to_owned());
-        }
-        for bin in candidates {
+        for bin in key_sheet::terminal_programs() {
             let supports = crate::persistence::terminal_supports_sessions(&bin);
             if session.is_some() && self.terminal_persistence && !supports {
                 // Reattaching an existing session needs a terminal that can host it; a plain
@@ -4394,6 +4465,9 @@ impl HeadlessWaylandServer {
             }
         }
         let _ = self.display.dispatch_clients(&mut self.state)?;
+        self.state.tell_keeper(false);
+        self.connect_clipboard_keeper();
+        self.drop_copies_of_closed_programs();
         self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
         if let Some(hint) = &mut self.locked_hint {
@@ -4404,7 +4478,9 @@ impl HeadlessWaylandServer {
         self.state.tick_look();
         self.sync_chat_panel();
         self.sync_power_menu();
+        self.sync_key_sheet();
         self.poll_stay_awake_trigger();
+        self.state.tick_night_light();
         self.state.refresh_idle_inhibit();
         let idle_lock = self.state.tick_idle_notifications();
         if self.state.tick_screen_power() || idle_lock {

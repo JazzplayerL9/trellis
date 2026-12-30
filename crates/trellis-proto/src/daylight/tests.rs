@@ -209,3 +209,41 @@ fn each_night_key_alone_counts() {
         assert!(theme.follows_daylight());
     }
 }
+
+#[test]
+fn the_clock_says_since_when_within_the_window_asked_about() -> TestResult {
+    let times = Schedule::Times {
+        day: hour(7),
+        night: hour(19),
+    };
+    let window = TimeDelta::minutes(30);
+    let at = |text: &str| -> Result<Phase, chrono::ParseError> {
+        Ok(times.since_change(utc(text)?, &Utc, window))
+    };
+    assert_eq!(
+        at("2026-12-23T18:59:59Z")?,
+        Phase {
+            night: false,
+            since: None
+        }
+    );
+    // Found to within a 16000th of the window, here a ninth of a second.
+    for (text, night, secs) in [
+        ("2026-12-23T19:00:00Z", true, 0),
+        ("2026-12-23T19:10:00Z", true, 600),
+        ("2026-12-23T19:29:59Z", true, 1799),
+        ("2026-12-24T07:20:00Z", false, 1200),
+    ] {
+        let phase = at(text)?;
+        let since = phase.since.ok_or("no change found")?;
+        assert_eq!(phase.night, night, "{text}");
+        let off = (since - TimeDelta::seconds(secs)).num_milliseconds().abs();
+        assert!(off <= 120, "{text}: {since}");
+    }
+    assert_eq!(at("2026-12-23T19:30:00Z")?.since, None);
+    assert_eq!(at("2026-12-24T03:00:00Z")?.since, None);
+    // A time before all clocks is "long ago", not a panic.
+    let first = times.since_change(DateTime::<Utc>::MIN_UTC, &Utc, window);
+    assert_eq!(first.since, None);
+    Ok(())
+}

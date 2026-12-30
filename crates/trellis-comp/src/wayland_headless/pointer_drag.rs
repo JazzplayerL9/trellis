@@ -192,6 +192,11 @@ impl HeadlessWaylandState {
         }
     }
 
+    /// Whether `Alt` stands in for `Super` (see [`Self::use_alt_as_super`]).
+    pub(super) const fn alt_is_super(&self) -> bool {
+        self.drag.alt_is_super
+    }
+
     /// Exactly Super is held.
     fn super_held(&self) -> bool {
         let mods = self.keyboard.modifier_state();

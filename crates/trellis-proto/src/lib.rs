@@ -14,12 +14,16 @@
 //!   structured diagnostics.
 //! - **Bounded IPC Framing ([`ipc`]):** Client role identification and size-capped
 //!   newline-delimited JSON encoding/decoding used over local Unix domain sockets.
+//! - **Layout names ([`layout_id`]):** the open id of a tiling layout; the layouts themselves are
+//!   the `trellis-layout` crate.
 //! - **Stay awake ([`stay_awake`]):** the levels, trigger words, file paths and status format
 //!   shared by the compositor, `trellis-awake` and the bar.
 //! - **Look limits ([`look_config`]):** bounds and checks for the `[theme]` keys behind rounded
 //!   corners, shadows, wallpaper and animations.
 //! - **Day and night ([`daylight`], [`zone_place`]):** which of the `[theme]`'s day and night
 //!   values apply now, from the sun at the time zone's city.
+//! - **Night light ([`night_light`]):** the `[night_light]` section, a colour temperature as
+//!   channel factors and a gamma ramp, its course over an evening, and `trellis-night`'s words.
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
 //! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
@@ -40,6 +44,8 @@
 //! - **AI actions ([`ai_actions`]):** the closed list of things the desktop's AI may do, the
 //!   `[ai.actions]` permission groups, and the audit-log entry.
 //! - **Power menu ([`power_menu`]):** the lines between the compositor and its power menu.
+//! - **Own shortcuts ([`keys`]):** the `[keys]` section and how a chord is written.
+//! - **List of shortcuts ([`key_sheet`]):** what the compositor hands to the window that shows them.
 //! - **Installed applications ([`desktop_apps`]):** finding an application by desktop-file id.
 //!
 //! ## What This Crate Intentionally Does NOT Own
@@ -60,6 +66,7 @@ pub mod chat_presence;
 pub mod chat_signal;
 pub mod claude_cli;
 pub mod clean_text;
+pub mod clipboard;
 pub mod clock;
 pub mod config;
 pub mod confirm;
@@ -72,11 +79,15 @@ pub mod documents;
 pub mod error;
 pub mod file_change;
 pub mod ipc;
+pub mod key_sheet;
+pub mod keys;
 pub mod known_apps;
 pub mod launcher_config;
+pub mod layout_id;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
 pub mod look_config;
+pub mod night_light;
 pub mod notifications_config;
 pub mod power;
 pub mod power_menu;
@@ -108,13 +119,14 @@ pub use config::{
 pub use contracts::{CURRENT_PROTOCOL_VERSION, CompositorBackend, ConfigStore, ProtocolVersion};
 pub use error::ProtoError;
 pub use ipc::{ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent};
+pub use layout_id::{LayoutId, LayoutIdError};
 pub use power::{
     AudioState, BatteryStatus, MAX_AUDIO_VOLUME_PCT, MAX_BATTERY_PCT, PowerProfile, PowerState,
     SleepLockDirective, SleepLockEvent, SleepLockMachine, SleepLockPhase,
 };
 pub use state::{
-    AiProviderMode, AiStatusState, HealthEvent, HealthRingBuffer, HealthSeverity, LayoutKind,
-    OutputState, PrivacyState, PrivacyTrigger, Rect, StateDelta, StateSnapshot, VoiceState,
+    AiProviderMode, AiStatusState, HealthEvent, HealthRingBuffer, HealthSeverity, OutputState,
+    PrivacyState, PrivacyTrigger, Rect, ShowDesktop, StateDelta, StateSnapshot, VoiceState,
     WindowSummary, WmState,
 };
 pub use tool_lifecycle::{ConceptCard, ToolRecord, ToolRegistry, ToolStage, ToolSurfaceMode};

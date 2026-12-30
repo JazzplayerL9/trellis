@@ -39,7 +39,8 @@ use wayland_protocols::xdg::shell::client::{
 
 /// x, y, width and height.
 type Place = (i32, i32, i32, i32);
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type BoxedError = Box<dyn std::error::Error>;
+type TestResult = Result<(), BoxedError>;
 
 #[derive(Default)]
 struct Client {
@@ -387,6 +388,110 @@ fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -
         assert!(
             client.popup_done,
             "a click outside the menu must dismiss it"
+        );
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// A menu left open goes out of view with its window when the desktop is shown
+/// (`Super+Ctrl+D`): it is not drawn and the pointer finds nothing there; it is there again when
+/// the windows come back.
+#[test]
+fn an_open_menu_goes_out_of_view_with_its_window_when_the_desktop_is_shown() -> TestResult {
+    use trellis_comp::{KeyModifiers, KeySymbol};
+    let dir = runtime_dir();
+    let config = still(TrellisConfig::default());
+    let server =
+        HeadlessWaylandServer::bind_in_dir(&dir, "wayland-trellis-popdesk-0", config, 1280, 800)?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+        let shm = client.shm.clone().ok_or("no wl_shm")?;
+        let wm_base = client.wm_base.clone().ok_or("no xdg_wm_base")?;
+        let seat = client.seat.clone().ok_or("no wl_seat")?;
+        let _pointer = seat.get_pointer(&qh, ());
+        let parent = compositor.create_surface(&qh, ());
+        let parent_xdg = wm_base.get_xdg_surface(&parent, &qh, ());
+        let _toplevel = parent_xdg.get_toplevel(&qh, ());
+        parent.commit();
+        queue.roundtrip(&mut client)?;
+        let red = solid_buffer(&shm, &qh, &dir, (200, 200), RED)?;
+        parent.attach(Some(&red), 0, 0);
+        parent.commit();
+        queue.roundtrip(&mut client)?;
+        let positioner = wm_base.create_positioner(&qh, ());
+        positioner.set_size(40, 30);
+        positioner.set_anchor_rect(10, 10, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        let menu = compositor.create_surface(&qh, ());
+        let menu_xdg = wm_base.get_xdg_surface(&menu, &qh, ());
+        let _popup = menu_xdg.get_popup(Some(&parent_xdg), &positioner, &qh, ());
+        menu.commit();
+        queue.roundtrip(&mut client)?;
+        let green = solid_buffer(&shm, &qh, &dir, (40, 30), GREEN)?;
+        menu.attach(Some(&green), 0, 0);
+        menu.commit();
+        queue.roundtrip(&mut client)?;
+
+        let (win_x, win_y, _) = snapshot_frame(&srv)?;
+        let at = (win_x + 25, win_y + 20);
+        // What is drawn in the middle of the menu, and whether the pointer finds anything of
+        // this program there.
+        let mut look = |client: &mut Client| -> Result<(Option<RgbaColor>, bool), BoxedError> {
+            let mut s = srv.lock().map_err(|_| "server mutex poisoned")?;
+            s.handle_pointer_absolute(1000.0, 700.0)?;
+            s.handle_pointer_absolute(f64::from(at.0), f64::from(at.1))?;
+            let mut fb = Framebuffer::new(1280, 800, rgb(0, 0, 0));
+            s.state().composite_shm_windows_only(&mut fb);
+            drop(s);
+            queue.roundtrip(client)?;
+            let on_menu = client.pointer_on.is_some();
+            Ok((
+                fb.get_pixel(u32::try_from(at.0)?, u32::try_from(at.1)?),
+                on_menu,
+            ))
+        };
+        let press = || -> TestResult {
+            let mut s = srv.lock().map_err(|_| "server mutex poisoned")?;
+            let _ = s.simulate_key(KeyModifiers::SUPER_CTRL, KeySymbol::Letter('d'))?;
+            // The keys go up again: the next press is a new one.
+            for code in [32, 29, 125] {
+                s.inject_evdev_key(code, false)?;
+            }
+            drop(s);
+            Ok(())
+        };
+        assert_eq!(look(&mut client)?, (Some(rgb(0, 255, 0)), true), "at first");
+        press()?;
+        assert_eq!(
+            look(&mut client)?,
+            (Some(rgb(0, 0, 0)), false),
+            "the menu hangs over the desktop"
+        );
+        press()?;
+        if client.popup_done {
+            // The compositor may close a menu whose window lost the keyboard; then it is gone.
+            return Ok(());
+        }
+        assert_eq!(
+            look(&mut client)?,
+            (Some(rgb(0, 255, 0)), true),
+            "the menu did not come back with its window"
         );
         Ok(())
     })();

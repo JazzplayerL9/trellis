@@ -272,18 +272,21 @@ fn the_provider_is_stopped_when_the_reader_goes_away() -> TestResult {
     Ok(())
 }
 
-/// Whether `pid` is a live (not zombie) process.
+/// Whether `pid` is a live process: neither a zombie (`Z`) nor being removed (`X`).
 fn running(pid: &str) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
         stat.rsplit_once(')')
-            .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+            .is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
     })
 }
 
 /// Waits up to ten seconds for `done`.
 fn eventually(mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && !done() {
+    while Instant::now() < deadline {
+        if done() {
+            return true;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
     done()

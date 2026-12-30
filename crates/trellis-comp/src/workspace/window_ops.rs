@@ -126,6 +126,8 @@ impl CompositorCore {
             return false;
         };
         let (output, tags) = (win.output.clone(), win.tags);
+        // Its tag may be in view behind a shown desktop: then that is all there is to end.
+        let _ = self.leave_show_desktop(&output);
         if !self.is_window_visible_on(id, &output) {
             let lowest = TagMask::from_raw(1_u16 << tags.bits().trailing_zeros().min(8));
             if !self.view_tags_on(&output, lowest) {
@@ -215,7 +217,7 @@ impl CompositorCore {
                 .get(&tags.bits())
                 .copied()
                 .unwrap_or(TagLayoutState {
-                    layout: trellis_proto::LayoutKind::Tile,
+                    layout: trellis_proto::LayoutId::TILE,
                     mfact: self.config.tiling.mfact,
                     nmaster: self.config.tiling.nmaster,
                 }),

@@ -669,6 +669,52 @@ fn trusted_tool_captures_a_window_and_the_output_pixel_exact() -> TestResult {
     Ok(())
 }
 
+/// While the desktop is shown (`Super+Ctrl+D`) a screenshot of the output is what is on the
+/// screen, so without the windows, and a window can still be captured by itself, as one on
+/// another tag can. Afterwards both are as before.
+#[test]
+fn an_output_capture_shows_the_desktop_and_a_window_capture_the_window() -> TestResult {
+    let h = Harness::start("desktop", TrellisConfig::default(), 1)?;
+    let empty = h.shoot(&Target::Output(None))?;
+    let mut owner = connect(&h.socket)?;
+    map_pattern_window(&mut owner, &h.dir, "capture-probe")?;
+    let win = h.window("capture-probe")?;
+    let origin = (
+        u32::try_from(win.geometry.x)? + BORDER,
+        u32::try_from(win.geometry.y)? + BORDER,
+    );
+    let before = h.shoot(&Target::Output(None))?;
+    assert_pattern_at(&before, origin, 1)?;
+    let press = || {
+        h.with_server(|s| -> TestResult {
+            let _ = s.simulate_key(KeyModifiers::SUPER_CTRL, KeySymbol::Letter('d'))?;
+            // The keys go up again: the next press is a new one.
+            for code in [32, 29, 125] {
+                s.inject_evdev_key(code, false)?;
+            }
+            Ok(())
+        })?
+    };
+
+    press()?;
+    assert!(h.with_server(|s| s.state().shown_desktop().hides_windows())?);
+    let screen = h.shoot(&Target::Output(None))?;
+    assert_eq!((screen.width, screen.height), (1280, 800));
+    assert!(
+        screen.rgba == empty.rgba,
+        "something of a window out of view is in the screenshot"
+    );
+    let shot = h.shoot(&Target::Window(win.id))?;
+    assert_eq!((shot.width, shot.height), content_size(&win));
+    assert_pattern_at(&shot, (0, 0), 1)?;
+
+    press()?;
+    let after = h.shoot(&Target::Output(None))?;
+    assert!(after.rgba == before.rgba, "the screenshot is not as before");
+    drop(owner);
+    Ok(())
+}
+
 #[test]
 fn hidpi_window_capture_is_in_physical_pixels() -> TestResult {
     let h = Harness::start("hidpi", TrellisConfig::default(), 2)?;

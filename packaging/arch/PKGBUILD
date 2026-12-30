@@ -54,11 +54,13 @@ _programs=(
     trellis-ai
     trellis-awake
     trellis-boot-guard
+    trellis-clip
     trellis-comp
     trellis-conjure
     trellis-desktop-mcp
     trellis-lock
     trellis-mcp
+    trellis-night
     trellis-printer-link
     trellis-rescue-tui
     trellis-safe-shell

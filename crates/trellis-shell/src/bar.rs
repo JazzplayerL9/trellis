@@ -118,7 +118,7 @@ pub fn render_status_bar(
                     }
                     ui.separator();
                     ui.label(
-                        RichText::new(active_output.layout.symbol())
+                        RichText::new(active_output.layout_label())
                             .monospace()
                             .color(theme.muted),
                     );

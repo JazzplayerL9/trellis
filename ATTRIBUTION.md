@@ -298,6 +298,21 @@ Surveyed per Rule #5 for `crates/trellis-notify` and `osd.rs` in `trellis-shell`
 | **IANA time zone database** (`zone1970.tab`, `zone.tab`, `tzdata.zi`) | Public domain *(the system's installed copy is read at run time)* | Coordinates of the time zone's city, and links from older zone names. |
 | **US Naval Observatory**, "Computing Approximate Solar Coordinates" and rise and set times (`aa.usno.navy.mil`) | Public domain (US government); published formulas | The sun's declination and the equation of time; reference values in the sunrise and sunset tests. |
 
+## Night light (`trellis_proto::night_light`; `trellis-comp`: `night_light`, `wayland_drm::night_light`, 2026-12-30)
+
+Surveyed per Rule #0 and #5; the full notes are in the `//!` docs of `crates/trellis-proto/src/night_light.rs` (colour and timing) and `crates/trellis-comp/src/night_light.rs` (gamma table or drawing pass). `channel_factors` is a port of one MIT function; nothing was copied from the GPL projects.
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **wlsunset** (`git.sr.ht/~kennylevinsen/wlsunset`, `color.c`: `calc_whitepoint`, `illuminant_d`, `planckian_locus`; `main.c`: `fill_gamma_table`) | MIT, Copyright 2020 Kenny Levinsen *(one function ported to Rust for 1700 K to 6500 K; notice below)* | The white of a temperature: the CIE daylight locus above 4000 K, the Planckian locus below 2500 K, a cosine blend between, as sRGB factors scaled to a largest of 1; a gamma table that is a straight line times the factor; the table set once per output and again only when the temperature moves. |
+| **KWin** (`src/plugins/nightlight/nightlightmanager.cpp`, `constants.h`; `src/backends/drm/drm_output.cpp`: `setChannelFactors`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | 6500 K by day and 4500 K at night, 30 minutes of transition starting at sunset, kelvin interpolated linearly; a two-second "quick adjust" for every other change; updates in small kelvin steps; inhibit and preview, which became `pause` and `warm`. Three channel factors per output go into the CRTC's colour pipeline when the driver takes them, otherwise through a shader: the order Trellis follows. |
+| **GNOME** (`gnome-settings-daemon`, `plugins/color/gsd-night-light.c`; `mutter`, `src/backends/meta-color-device.c`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | "Disabled until tomorrow", which ends by itself; every change smoothed over seconds; 1700 K as the warmest setting; the gamma ramp computed from the temperature and programmed through KMS. |
+| **niri** (`src/backend/tty.rs`: `GammaProps`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | The gamma table is reset when a CRTC is taken and set again when the session comes back from another VT; `CTM` only as a last resort, because some drivers apply it per plane. |
+| **Hyprland** and **hyprsunset** (`src/protocols/CTMControl.cpp`; `hyprsunset/src/Hyprsunset.cpp`) | BSD-3-Clause *(behavior reference only; zero code copied)* | One colour matrix per monitor, back to identity when its owner leaves, faded by the compositor and not by the tool. |
+| **sway / wlroots** (`sway/server.c`: `wlr_gamma_control_manager_v1`) | MIT *(behavior reference only; zero code copied)* | One owner of an output's gamma table at a time. Trellis is that owner itself for now; `wlr-gamma-control` for other tools is not offered. |
+
+wlsunset's notice, for the ported function: Copyright 2020 Kenny Levinsen. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## Chat panel, event stream and spoken replies (`trellis-shell::chat`, `trellis-ai ask --events`, 2026-12-23)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.rs`, `chat/markdown.rs`, `chat/fonts.rs`, `chat/group.rs` and `trellis_proto::ai_events`. No code was copied.
@@ -556,3 +571,111 @@ No code was copied.
 | **`terminal_size`** (`github.com/eminence/terminal-size`), through `clap`'s `wrap_help` | MIT OR Apache-2.0 *(dependency)* | `clap` wraps the `--help` texts of `trellis-ai` to the terminal. |
 | **`textwrap`** (`github.com/mgeisler/textwrap`) | MIT *(evaluated, not used)* | Wraps a complete text. A reply arrives in pieces, and code spans, code blocks and tables must stay whole, which would have to be built around it. |
 | **CommonMark 0.31** | CC-BY-SA 4.0 *(public documentation)* | What a fenced or indented code block, a code span and a list item is. |
+
+---
+
+## Architectural Inspirations & References (Clipboard keeper: `trellis-clip`)
+
+Read 2026-12-30 from the upstream sources before writing `crates/trellis-clip` and `crates/trellis-comp/src/wayland_headless/clipboard_keeper.rs`. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Klipper** (KDE `plasma-workspace` `139ed4b`, `klipper/systemclipboard.cpp`, `klipper/historymodel.cpp`) | GPL-2.0-or-later *(behaviour reference only; zero code copied)* | The model: every copy is read when it is made, so it is still there when its program closes; the newest entry is put back when the clipboard goes empty, with a type of its own so that Klipper knows its own offer (`application/x-kde-onlyReplaceEmpty`; ours is `application/x-trellis-clip-kept`); a copy whose `x-kde-passwordManagerHint` is `secret` never enters the history. Different here: pictures are kept by default within a size limit, no read can block, and nothing is saved on disk. |
+| **`KWin`**, **sway**/wlroots, **niri** (who may use data control) | GPL-2.0-or-later / MIT / GPL-3.0-or-later *(behaviour reference only)* | All three offer data control to every program outside a sandbox. Trellis offers it only to the keeper that its session starts, on a connection handed over through a private socket pair. |
+| **wl-clipboard** (`github.com/bugaevc/wl-clipboard` `5ec4f89`) | GPL-3.0-or-later *(behaviour reference only; used as a test client, not linked)* | `wl-copy` serves pastes until another copy replaces it, and `wl-paste --watch` follows the clipboard through data control: pipes are the whole transport, and a sender must expect readers that go away. |
+| **cliphist** (`github.com/sentriz/cliphist` `9dc71f4`) | GPL-3.0 *(behaviour reference only)* | A history fed by `wl-paste --watch`, kept in a database on disk, one type per entry, with a size limit per entry. Trellis keeps several types per entry and nothing on disk. |
+| **Smithay** 0.7 (`wayland/selection/ext_data_control`) | MIT *(dependency)* | The server side of the protocol, with a filter per client. Its sources are only checked for a dead owner when the focus changes; Trellis looks again whenever a client disconnects. |
+| **ext-data-control-v1** (wayland-protocols, staging) | MIT *(public protocol)* | The standard way to read and set the selection without the keyboard. |
+| **`zeroize`** (`github.com/RustCrypto/utils`) | MIT OR Apache-2.0 *(dependency, already in the tree)* | Overwrites kept content when it is dropped. |
+| **Mutter** (clients it starts itself, `WAYLAND_SOCKET`; see also the row on `trellis-sandbox`) | GPL-2.0-or-later *(behaviour reference only)* | A helper is known by the connected socket it was started with, not by its name or path. Here the socket pair carries connections instead of being one, because the keeper lives longer than the compositor. |
+
+---
+
+## Window keys: focus and swap by direction, `Super+Tab`, new-window placement (`trellis-comp`: `direction`, `hold_cycle`, `window_keys`, `workspace::window_keys`, `wayland_headless::window_keys`, 2026-12-30)
+
+Surveyed per Rule #0; notes are in the `//!` docs of the modules. One function was ported from
+Hyprland, with its notice below; nothing else was copied.
+
+| Project / Specification | Upstream License | What Trellis Took |
+| :--- | :--- | :--- |
+| **Hyprland** (`src/helpers/math/Direction.cpp`: `adjacentEdgeLength`, `isAdjacent`) | BSD-3-Clause *(code ported to Rust; notice below)* | `direction::adjacent_edge_length`: two boxes are neighbours on a side when their edges touch there and overlap along it; how far they may sink into each other. Changed: a layout gap between the edges is allowed for. |
+| **Hyprland** (`src/desktop/state/WindowQuery.cpp` `inDirection`, `src/state/MonitorQueryCore.cpp`, `src/layout/algorithm/tiled/master/MasterAlgorithm.cpp`, `src/actions/Actions.cpp`) | BSD-3-Clause *(behavior reference; zero code copied)* | Among the neighbours on a side, the window used last; floating windows by the angle to their middles; the monitor with the longest shared edge; a swap over the edge sends the window to that monitor; the second window comes up when the master is asked to become master; `new_status`, `new_on_top`, `new_on_active` for new windows; one press of "last window" goes one step back in the history. |
+| **Awesome** (`awesomerc.lua`, `lib/awful/client.lua`, `lib/awful/client/urgent.lua`, `lib/gears/geometry.lua`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | The keys: `Mod+Tab` for the window before, `Mod+Shift+J`/`K` to swap with the next and previous, `Mod+Ctrl+Return` for the master, `Mod+O` for the next screen, `Mod+U` for the urgent window; swapping around the ends; the tags viewed before. Its direction rule (nearest corner) was not followed. |
+| **`KWin`** (`src/tabbox/tabbox.cpp`, `src/tabbox/tabboxconfig.h`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | `Super+Tab` held: most recently used first, the windows of the current desktop on all screens, taken when the modifier is no longer held whatever else is, `Escape` gives up, `Shift` goes backwards; the windows passed do not count as used. |
+| **sway** (`sway/commands/focus.c`, `sway/tree/output.c`) | MIT *(behavior reference only; zero code copied)* | An arrow at the edge goes on to the output on that side; wrapping inside a stack of tabs; a window behind a fullscreen one may be focused by key. |
+| **`dwm`** / **`dwl`** (`zoom`, as their manuals describe it) | MIT / GPL-3.0 *(behavior reference only; zero code copied)* | Making a window the master moves it to the front and the others keep their order. |
+| **niri** (`resources/default-config.kdl`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | `Mod` + arrow keys move the focus, as in sway's default configuration (`config.in`: `$mod+Left` focuses, `$mod+Shift+Left` moves). |
+
+Notice for the code ported from Hyprland:
+
+```text
+BSD 3-Clause License
+
+Copyright (c) 2022-2026, vaxerski
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+---
+
+## Show desktop (`trellis-comp`: `workspace::show_desktop`, `hold_gesture`, 2026-12-30)
+
+No code was copied; the GPL projects were read for behaviour only.
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **KWin** (`src/workspace.cpp` `setShowingDesktop`, `src/window.cpp` `setHiddenByShowDesktop`, `src/activation.cpp` `activateWindow`) | GPL-2.0-or-later *(behaviour only)* | What ends it: a new window, an activated window and a change of desktop bring the windows back, a menu or tooltip does not; the focus returns to the window that had it; docks stay. Followed. KWin keeps one state for the whole session; Trellis keeps one per output. |
+| **KWin** (`src/tabbox/tabbox.cpp`: `navigatingThroughWindows`, `areModKeysDepressed`, `modifiersReleased`) | GPL-2.0-or-later *(behaviour only)* | A held shortcut: further presses walk on while the modifiers stay down, and what is on screen when they are let go stays; a press after that is a new one. Followed for `Super+Ctrl+D`. KWin ends the hold when none of the shortcut's modifiers is down; Trellis ends it with the first that goes up. |
+| **Mutter** (`src/core/meta-workspace-manager.c` `meta_workspace_manager_show_desktop`; `src/core/window.c` `meta_window_showing_on_its_workspace`, `maybe_leave_show_desktop_mode`) | GPL-2.0-or-later *(behaviour only)* | State per workspace; windows are shown or hidden by one test of "showing on its workspace". The one test is followed (`is_window_visible_on`). Leaving the state by raising one window minimises the others there; not followed, because Trellis has no minimised windows. |
+| **Awesome** (`lib/awful/tag.lua`, `awful.tag.viewnone`) | GPL-2.0-or-later *(behaviour only)* | Showing the desktop is selecting no tag on one screen, and viewing a tag ends it. The model followed most closely: a view of the output, with the selected tags kept beside it instead of in a history. |
+| **Hyprland**, **sway**, **niri** | BSD-3-Clause, MIT, GPL-3.0-or-later *(read, nothing to follow)* | None has it: an empty workspace, the scratchpad or a special workspace stand in. They confirmed that a tiling compositor should do it by changing what is in view, not by a state per window. |
+| **EWMH** `_NET_SHOWING_DESKTOP`, **KDE** `org_kde_plasma_window_management.show_desktop` | *(specifications)* | The only published ways for a client to ask for it or learn of it. Not offered: X11 programs do not need it under a Wayland compositor, and the KDE protocol belongs to Plasma's shell. `wm.outputs[].show_desktop` in the state graph tells Trellis' own programs. |
+
+## Tiling layouts (`trellis-layout`; `trellis-comp`: `workspace::layouts`, 2026-12-30)
+
+How others do it was read from their source on 2026-12-30 and written down as rules in our own
+words (the notes are in the `//!` docs of `trellis-layout` and of each layout). The crate was
+built from those rules. No code was copied, and no GPL source was opened while it was written.
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Awesome** (`lib/awful/layout/init.lua`, `suit/tile.lua`, `tag.lua`) | GPL-2.0-or-later *(behavior only; zero code copied)* | A layout is a function from the windows and an area to rectangles and knows nothing about gaps: the host shrinks the area first and every rectangle afterwards. A layout that fails changes nothing. Each tag has its own layout, master share, master count and column count; the others are spread over columns in order, and room that is not needed can be kept free. |
+| **Hyprland** (`src/layout/algorithm/`, `src/config/lua/layout/`) | BSD-3-Clause *(behavior reference only; zero code copied)* | A layout is registered under a name and gets helpers that cut rectangles; an answer that cannot be used falls back to a built-in layout; a workspace rule names the layout a workspace starts in; layouts take messages. |
+| **`dwm`** / **`dwl`** | MIT / GPL-3.0-only *(behavior only; zero code copied)* | Master and stack, monocle with the focused window on top, and the symbols `[]=`, `[M]`, `><>`. |
+| **Awesome** (documented behaviour of `awful.layout.suit`: `tile.*`, `fair`, `spiral`, `corner`, `magnifier`, `max`) | GPL-2.0-or-later *(behavior only; zero code copied, source not opened while building)* | The family of layouts: tile on four sides named after the side of the others, the fair grids, dwindle and spiral, the four corners, magnifier, max and max over the whole screen; column count, the fill policy and a master count of zero. |
+| **Hyprland** (master layout `orientation = center`; the example layout `columns`) | BSD-3-Clause *(behavior reference only; zero code copied)* | `center`: the master in the middle with the others alternating to both sides, and `tile` below a least number of others. `columns` and `rows`. |
+| **sway** (`sway/tree/arrange.c`) | MIT *(read for comparison; nothing used)* | Gaps shrink before tiles vanish: noted for the later step on sizes that do not fit. |
+
+---
+
+## The table of shortcuts and its window (`trellis-comp`: `key_table`, `wayland_headless::key_sheet`; `trellis-shell`: `key_sheet`, 2026-12-30)
+
+No code was copied.
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **Awesome** (`lib/awful/hotkeys_popup/widget.lua`, `awful.key`) | GPL-2.0-or-later *(behaviour only)* | The model followed: a shortcut is declared with its group and description, and the window is made from the shortcuts in effect. `Super+S` opens it, groups are in columns, a long group goes on in the next column, shortcuts with one description share an entry, one without a description is left out, a click closes it, and another shortcut closes it and runs. Different here: it scrolls instead of turning pages, and typing filters. |

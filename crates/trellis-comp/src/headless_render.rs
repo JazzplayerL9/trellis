@@ -636,7 +636,7 @@ fn render_windows(
     let look = WindowLook::from_theme(&snapshot.config.theme, scale);
     let border_px = u32::from(snapshot.config.theme.border_px);
     for win in &snapshot.wm.windows {
-        if win.output != output.name || (win.tag_mask & output.selected_tags) == 0 {
+        if win.output != output.name || (win.tag_mask & output.window_tags()) == 0 {
             continue;
         }
         let focused = snapshot.wm.focused_window_id == Some(win.id);
@@ -775,7 +775,7 @@ fn render_bar_tags(
         cursor_x = cursor_x.saturating_add(BAR_TAG_PITCH);
     }
     cursor_x = cursor_x.saturating_add(10);
-    let sym = output.layout.symbol();
+    let sym = output.layout_label();
     fb.draw_text(cursor_x, text_y, sym, text_scale, pal.muted);
     cursor_x.saturating_add(text_pixel_width(sym, text_scale).saturating_add(18))
 }

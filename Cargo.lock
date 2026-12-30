@@ -4048,6 +4048,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellis-clip"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "rustix 1.1.6",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "trellis-comp",
+ "trellis-proto",
+ "trellis-sandbox",
+ "wayland-client",
+ "wayland-protocols",
+ "zeroize",
+]
+
+[[package]]
 name = "trellis-comp"
 version = "0.1.0"
 dependencies = [
@@ -4065,6 +4082,8 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "trellis-clip",
+ "trellis-layout",
  "trellis-pointer",
  "trellis-proto",
  "trellis-shot",
@@ -4088,6 +4107,14 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "vello_cpu",
+]
+
+[[package]]
+name = "trellis-layout"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "trellis-proto",
 ]
 
 [[package]]
@@ -4229,6 +4256,7 @@ dependencies = [
  "trellis-client",
  "trellis-comp",
  "trellis-draw",
+ "trellis-layout",
  "trellis-lock",
  "trellis-notify",
  "trellis-proto",

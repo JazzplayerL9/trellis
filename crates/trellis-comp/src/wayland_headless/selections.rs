@@ -70,6 +70,12 @@ impl HeadlessWaylandState {
         if self.session_locked {
             return;
         }
+        if ty == SelectionTarget::Clipboard {
+            self.tell_keeper(false);
+            if let Some(keeper) = &mut self.keeper {
+                keeper.owns_clipboard = false;
+            }
+        }
         let (display, seat) = (&self.display_handle, &self.seat);
         match ty {
             SelectionTarget::Clipboard => {
@@ -139,9 +145,22 @@ impl SelectionHandler for HeadlessWaylandState {
         source: Option<SelectionSource>,
         _seat: Seat<Self>,
     ) {
+        let by_a_program = source
+            .as_ref()
+            .is_some_and(super::clipboard_keeper::is_a_programs_copy);
+        if ty == SelectionTarget::Clipboard {
+            // An empty selection set by a program is a clear on purpose; one that is gone with
+            // its program never comes through here.
+            self.tell_keeper(source.is_none());
+            if let Some(keeper) = &mut self.keeper {
+                keeper.owns_clipboard = source.is_some() && !by_a_program;
+            }
+        }
         // Only a real new copy (a source with content) lifts the post-blackout mask; clearing
         // the clipboard (`source == None`) must not.
-        if ty == SelectionTarget::Clipboard && source.is_some() {
+        // Nor may the keeper's offer of what a closed program had copied: that is no copy by
+        // the user. Anything not known to be a program's counts as the keeper's.
+        if ty == SelectionTarget::Clipboard && by_a_program {
             self.core.privacy_gate_mut().notify_user_clipboard_copy();
         }
         if !self.session_locked

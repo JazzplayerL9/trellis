@@ -46,7 +46,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
 };
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::SlotPool;
-use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
+use trellis_proto::{ShowDesktop, StateSnapshot, is_twelve_hour_clock};
 use trellis_rhai_host::WidgetStore;
 use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::Place;
@@ -54,7 +54,7 @@ use trellis_rhai_host::widgets::Place;
 use self::gallery::Asked;
 use super::WidgetsError;
 use super::alerts::tell;
-use super::aside::{Aside, is_covered};
+use super::aside::{Aside, desktop_shown, is_covered};
 use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
 use super::opened::Opened;
@@ -431,17 +431,23 @@ impl App {
         .min()
     }
 
-    /// Lets floating widgets make way for a window that covers their screen, and remembers what
-    /// the user has hidden.
+    /// Lets floating widgets make way for a window that covers their screen, shows the hidden
+    /// ones while the user looks at the desktop to see the widgets, and remembers what the user
+    /// has hidden.
     fn make_way(&mut self, now: Instant) {
         let snapshot = self.desk.snapshot();
+        let name = self.output.as_ref().map(|output| output.name.as_str());
+        let desktop = name.map_or(ShowDesktop::Off, |name| desktop_shown(&snapshot.wm, name));
         let covered = snapshot.config.conjure.step_aside
-            && self
-                .output
-                .as_ref()
-                .is_some_and(|output| is_covered(&snapshot.wm, &output.name));
+            && name.is_some_and(|name| is_covered(&snapshot.wm, name));
+        if desktop.hides_windows() {
+            self.aside.stand_down();
+        }
         let aside = self.aside.update(covered, now);
         self.desk.set_aside(aside);
+        // At the last step the compositor takes every widget out of view by itself; the hidden
+        // ones are put away again here meanwhile, so that none shows when the windows return.
+        self.desk.set_peek(desktop == ShowDesktop::Widgets);
         if *self.desk.away() != self.hidden {
             self.hidden.clone_from(self.desk.away());
             if let Err(err) = remember(&self.hidden_file, &self.hidden) {
