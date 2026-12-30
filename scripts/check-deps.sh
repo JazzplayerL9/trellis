@@ -26,7 +26,7 @@ ALLOW = {
     "trellis-notify": {"trellis-draw"},
     "trellis-tray": {"trellis-draw"},
     "trellis-client": {"trellis-proto"},
-    "trellis-clip": {"trellis-proto"},  # a program as well
+    "trellis-clip": {"trellis-proto", "trellis-sandbox"},  # a program as well; it confines itself
     "trellis-pointer": {"trellis-proto"},
     "trellis-layout": {"trellis-proto"},
     "trellis-mcp": {"trellis-client", "trellis-proto", "trellis-sandbox"},

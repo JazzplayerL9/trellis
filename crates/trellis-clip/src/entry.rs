@@ -176,7 +176,7 @@ fn cut_becomes_copy(kind: Kind, data: &mut Zeroizing<Vec<u8>>) {
                 return;
             }
             let room = data.len().saturating_add(2);
-            let mut copy = Zeroizing::new(Vec::with_capacity(room));
+            let mut copy = crate::shield::buffer(room);
             if marked {
                 copy.extend_from_slice(NAUTILUS_MARK);
                 copy.push(b'\n');

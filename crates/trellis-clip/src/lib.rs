@@ -15,11 +15,14 @@
 //!   list reorders nothing, clearing overwrites, limits on entries and bytes.
 //! - [`transfer`]: pipes that never block, with a size limit.
 //! - [`keeper`]: the Wayland client (`ext-data-control-v1`) and its loop.
-//! - [`run`] and [`harden_process`]: what the program `trellis-clip` does.
+//! - [`channel`]: the private channel to the compositor that started the keeper.
+//! - [`shield`]: what the process does to itself so that the content stays in it.
+//! - [`run_handed_over`] and [`run`]: what the program `trellis-clip` does.
 //!
 //! # What it does not own
-//! - **Who may be the keeper.** The compositor decides that. Trellis serves the protocol on a
-//!   socket of its own, to one client at a time (`trellis-comp`, `clipboard_keeper`).
+//! - **Who may be the keeper.** Trellis starts the keeper itself and hands it its connection
+//!   over a private channel, so no other program can take its place (`trellis-comp`,
+//!   `clipboard_process` and `clipboard_keeper`).
 //! - **Pasting.** The keeper makes an entry the current copy; the user pastes. It never
 //!   presses a key.
 //! - **The primary selection** (select and middle click): not kept, it changes all the time.
@@ -32,14 +35,15 @@
 //!   read beyond the hint. This cannot be switched off. A password copied from a program
 //!   that sets no hint cannot be told from other text.
 //! - Content is overwritten with zeros when it is dropped; the process writes no core dump
-//!   and cannot be read with a debugger by another program of the user
-//!   ([`harden_process`]); its systemd unit keeps its memory out of swap.
-//! - A keeper that crashed starts empty. A compositor that restarts finds the keeper still
-//!   there, with what it kept ([`run`] connects again).
+//!   and cannot be read with a debugger by another program of the user; under Trellis it can
+//!   open no file and no socket. Content is locked in memory, out of swap, as far as the
+//!   system's limit for that goes: a large picture may be beyond it ([`shield`]).
+//! - A keeper that crashed starts empty. A compositor that reloads finds the keeper still
+//!   there, with what it kept. When the session ends, the keeper ends.
 //!
 //! # Using it without the rest of Trellis
-//! `trellis-clip --socket "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"` keeps copies on any compositor
-//! that offers `ext-data-control-v1` on its normal socket (`KWin`, sway, niri, Hyprland).
+//! `trellis-clip` without arguments keeps copies on any compositor that offers
+//! `ext-data-control-v1` on its normal socket (`KWin`, sway, niri, Hyprland).
 //! As a library:
 //!
 //! ```no_run
@@ -70,24 +74,30 @@
 //!
 //! No code was copied from any of them.
 
+pub mod channel;
 pub mod entry;
 pub mod history;
 pub mod keeper;
+pub mod shield;
 pub mod transfer;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use keeper::Session;
+use channel::{Channel, ChannelError};
+use keeper::{KeeperError, Session};
 
 /// How many entries [`run`] keeps: one, the newest, until the list can be seen and cleared by
 /// the user. Nothing is held that the user cannot find and remove. The list for a hundred
 /// ([`history::DEFAULT_ENTRIES`]) is ready for the day the keys and the surface exist.
 const ENTRIES_FOR_NOW: usize = 1;
 
-/// How long [`run`] waits before it tries the socket again.
+/// How long the keeper waits after a connection ended or failed, before the next one.
 const RETRY_EVERY: Duration = Duration::from_millis(500);
+
+/// As [`RETRY_EVERY`], for a keeper that is handed its connections: the next one waits for it.
+const NEXT_AFTER: Duration = Duration::from_millis(100);
 
 /// How long one turn of the loop may sleep; `stop` is looked at that often.
 const TURN: Duration = Duration::from_millis(250);
@@ -96,8 +106,7 @@ const TURN: Duration = Duration::from_millis(250);
 ///
 /// When the connection ends (the compositor restarts, or is not there yet), what is kept
 /// stays in memory and the socket is tried again every half second. A compositor that
-/// answers but does not offer clipboard control (another keeper is connected) is tried again
-/// as well.
+/// answers but does not offer clipboard control is tried again as well.
 pub fn run(socket: &Path, stop: &AtomicBool) {
     let mut kept = history::History::new(ENTRIES_FOR_NOW, history::DEFAULT_BYTES);
     let mut told = false;
@@ -128,25 +137,57 @@ pub fn run(socket: &Path, stop: &AtomicBool) {
     }
 }
 
-/// Makes this process harder to read from outside: no core dumps, and no debugger or
-/// `/proc/<pid>/mem` for other programs of the same user.
+/// Keeps the clipboard of the compositor at the other end of `channel`.
 ///
-/// Call it once, first thing. Both settings are for this process only and best effort: the
-/// result says which did not take, for a log line. Swap is not handled here; the systemd unit
-/// of `trellis-clip` sets `MemorySwapMax=0`.
-#[must_use]
-pub fn harden_process() -> Vec<&'static str> {
-    use rustix::process::{DumpableBehavior, Resource, Rlimit, set_dumpable_behavior, setrlimit};
-    let mut failed = Vec::new();
-    let no_core = Rlimit {
-        current: Some(0),
-        maximum: Some(0),
-    };
-    if setrlimit(Resource::Core, no_core).is_err() {
-        failed.push("core dump limit");
+/// The Wayland connection comes over the channel, too. It runs until the other end is closed
+/// or `stop` is set. This is how Trellis runs it: nothing is connected to, so no other
+/// program can take the keeper's place.
+///
+/// When a connection ends, what is kept stays in memory and the next connection is waited
+/// for: a compositor that reloads sends one.
+///
+/// # Errors
+/// [`channel::ChannelError`] when the channel failed or speaks another version. The end of the
+/// session is no error.
+pub fn run_handed_over(channel: &Channel, stop: &AtomicBool) -> Result<(), ChannelError> {
+    let mut kept = history::History::new(ENTRIES_FOR_NOW, history::DEFAULT_BYTES);
+    let mut next = None;
+    while !stop.load(Ordering::SeqCst) {
+        let Some(connection) = next.take() else {
+            channel.wait(TURN)?;
+            match channel.take() {
+                Ok(news) => next = news.connection,
+                Err(ChannelError::Ended) => return Ok(()),
+                Err(err) => return Err(err),
+            }
+            continue;
+        };
+        match Session::on(connection, &mut kept) {
+            Ok(mut session) => {
+                tracing::info!("keeping the clipboard");
+                let ended = loop {
+                    if stop.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    match session.turn_with(TURN, Some(channel)) {
+                        Ok(None) => {}
+                        Ok(newer) => {
+                            next = newer;
+                            break None;
+                        }
+                        Err(KeeperError::Channel(ChannelError::Ended)) => return Ok(()),
+                        Err(KeeperError::Channel(err)) => return Err(err),
+                        Err(err) => break Some(err),
+                    }
+                };
+                if let Some(reason) = ended {
+                    tracing::info!(%reason, "connection ended; what is kept stays");
+                }
+                kept = session.into_history();
+            }
+            Err(err) => tracing::warn!(reason = %err, "the connection cannot be used"),
+        }
+        std::thread::sleep(NEXT_AFTER);
     }
-    if set_dumpable_behavior(DumpableBehavior::NotDumpable).is_err() {
-        failed.push("not dumpable");
-    }
-    failed
+    Ok(())
 }

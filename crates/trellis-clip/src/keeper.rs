@@ -29,6 +29,7 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_offer_v1 as offer, ext_data_control_source_v1 as source,
 };
 
+use crate::channel::{Channel, ChannelError};
 use crate::entry::{
     Entry, EntryBuilder, Kind, OfferedTypes, PASSWORD_HINT, hint_says_secret, is_own, types_to_keep,
 };
@@ -62,6 +63,9 @@ pub enum KeeperError {
     /// The connection broke.
     #[error("the connection to the compositor ended: {0}")]
     Lost(String),
+    /// The channel to the compositor that started this keeper is over, and so is the keeper.
+    #[error(transparent)]
+    Channel(#[from] ChannelError),
 }
 
 /// One type being read: its name, what it is (`None` for the password hint), and the pipe.
@@ -408,6 +412,22 @@ impl Dispatch<source::ExtDataControlSourceV1, ()> for State {
     }
 }
 
+/// Loads the Wayland library, for a process that can open no file later on
+/// ([`crate::shield::confine`]).
+///
+/// Depending on how the program was built, `libwayland-client` is opened with the first
+/// connection. So one is made here, to nobody.
+///
+/// # Errors
+/// [`KeeperError::Connect`] if the library cannot be loaded.
+pub fn load_wayland() -> Result<(), KeeperError> {
+    UnixStream::pair()
+        .map_err(|err| err.to_string())
+        .and_then(|(end, _)| Connection::from_socket(end).map_err(|err| err.to_string()))
+        .map(|_| ())
+        .map_err(KeeperError::Connect)
+}
+
 /// One connection of the keeper to a compositor.
 pub struct Session {
     conn: Connection,
@@ -426,18 +446,27 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    /// Connects to the Wayland socket at `socket` and starts following the clipboard.
+    /// Connects to the Wayland socket at `socket`; otherwise as [`Self::on`].
+    ///
+    /// # Errors
+    /// [`KeeperError::Connect`] if the socket cannot be reached, or as [`Self::on`].
+    pub fn connect(socket: &Path, history: &mut History) -> Result<Self, KeeperError> {
+        let stream =
+            UnixStream::connect(socket).map_err(|err| KeeperError::Connect(err.to_string()))?;
+        Self::on(stream, history)
+    }
+
+    /// Starts following the clipboard on a connected Wayland socket.
+    ///
     /// `history` is what an earlier connection held; if its newest entry was the current copy,
     /// it is offered at once when the clipboard is empty. It is taken only when the connection
     /// stands: after an error it is still with the caller, for the next attempt.
     ///
     /// # Errors
-    /// [`KeeperError::Connect`] if the socket cannot be reached, [`KeeperError::NotOffered`]
-    /// if the compositor does not offer `ext-data-control-v1` on it,
-    /// [`KeeperError::Lost`] if the connection breaks at once.
-    pub fn connect(socket: &Path, history: &mut History) -> Result<Self, KeeperError> {
-        let stream =
-            UnixStream::connect(socket).map_err(|err| KeeperError::Connect(err.to_string()))?;
+    /// [`KeeperError::NotOffered`] if the compositor does not offer `ext-data-control-v1`
+    /// here, [`KeeperError::Connect`] or [`KeeperError::Lost`] if the connection breaks at
+    /// once.
+    pub fn on(stream: UnixStream, history: &mut History) -> Result<Self, KeeperError> {
         let conn =
             Connection::from_socket(stream).map_err(|err| KeeperError::Connect(err.to_string()))?;
         let mut queue = conn.new_event_queue::<State>();
@@ -462,6 +491,20 @@ impl Session {
     /// [`KeeperError::Lost`] when the connection is over; what is kept can be carried to the
     /// next one with [`Self::into_history`].
     pub fn turn(&mut self, wait: Duration) -> Result<(), KeeperError> {
+        self.turn_with(wait, None).map(|_| ())
+    }
+
+    /// As [`Self::turn`], and follows the orders on `channel`. Returns the next Wayland
+    /// connection if one came: the compositor of this one is gone, whether or not that has
+    /// been noticed here.
+    ///
+    /// # Errors
+    /// As [`Self::turn`], and [`KeeperError::Channel`] when the keeper should end.
+    pub fn turn_with(
+        &mut self,
+        wait: Duration,
+        channel: Option<&Channel>,
+    ) -> Result<Option<UnixStream>, KeeperError> {
         let lost = |err: &dyn std::fmt::Display| KeeperError::Lost(err.to_string());
         self.queue
             .dispatch_pending(&mut self.state)
@@ -474,7 +517,7 @@ impl Session {
         self.state.handed_over.clear();
 
         let Some(guard) = self.queue.prepare_read() else {
-            return Ok(());
+            return Ok(None);
         };
         let now = Instant::now();
         let wait = self
@@ -496,6 +539,9 @@ impl Session {
                     arriving.reading.fd(),
                     PollFlags::IN,
                 ));
+            }
+            if let Some(channel) = channel {
+                fds.push(PollFd::from_borrowed_fd(channel.fd(), PollFlags::IN));
             }
             for (writing, _) in &self.state.pastes {
                 fds.push(PollFd::from_borrowed_fd(writing.fd(), PollFlags::OUT));
@@ -520,11 +566,18 @@ impl Session {
         } else {
             drop(guard);
         }
+        // Before the events that were just read are looked at: the compositor sends an order
+        // before the change of the clipboard that it is about.
+        let next = match channel {
+            Some(channel) => channel.take()?.connection,
+            None => None,
+        };
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(|err| lost(&err))?;
         self.state.step_pipes(Instant::now());
-        self.flush()
+        self.flush()?;
+        Ok(next)
     }
 
     /// Sends what is waiting to go out. A full socket is not an error; the rest goes later.

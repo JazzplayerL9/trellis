@@ -17,11 +17,16 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "pipe", "process"] }
+rustix = { workspace = true, features = ["event", "fs", "mm", "net", "pipe", "process", "thread"] }
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 trellis-proto.workspace = true
+trellis-sandbox.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+# The program is tested against the real compositor.
+trellis-comp.workspace = true

@@ -13,9 +13,14 @@
 //! Same idea as `KWin`'s `kwin_wayland_wrapper` and the standalone `wl-restart`; both are GPL,
 //! so this is an independent MIT implementation from their documented behavior only.
 //!
+//! The wrapper also starts the clipboard keeper and holds the channel to it
+//! ([`crate::clipboard_process`]), handed to each child via `--clip-fd`, so that what was copied
+//! survives a reload too.
+//!
 //! # Invariants
-//! - The child marks the inherited fd close-on-exec immediately ([`adopt_inherited_listener`])
-//!   so apps it launches never hold the compositor socket.
+//! - The child marks the inherited fd close-on-exec immediately ([`adopt_inherited_listener`],
+//!   [`adopt_inherited_socket`]) so apps it launches never hold the compositor socket or the
+//!   keeper's channel.
 //! - Only the wrapper deletes the socket file (children never do).
 //! - A crash (any exit code other than `0`/`42`) ends the session, as before; rapid repeated
 //!   reloads are capped so a broken upgrade cannot spin forever.
@@ -37,7 +42,7 @@
 
 use std::fs::File;
 use std::io::Write as _;
-use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -50,6 +55,7 @@ use smithay::reexports::rustix;
 use tracing::{info, warn};
 
 use crate::autostart::live::LiveAutostart;
+use crate::clipboard_process::{KEEPER_BINARY, KeeperProcess};
 use crate::reload::EXIT_CODE_RELOAD;
 
 /// At most this many reloads within [`RELOAD_BURST_WINDOW`] before the wrapper gives up.
@@ -147,8 +153,8 @@ pub enum SessionWrapperError {
     /// Another compositor already owns `<display>.lock`.
     #[error("Wayland display {0} is already in use (lock held)")]
     DisplayInUse(String),
-    /// The inherited `--wayland-fd` is not a socket.
-    #[error("--wayland-fd {0} is not a listening socket")]
+    /// The inherited `--wayland-fd` or `--clip-fd` is not a socket.
+    #[error("the inherited descriptor {0} is not a socket")]
     NotASocket(i32),
 }
 
@@ -157,21 +163,21 @@ fn io_err(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> SessionW
     move |source| SessionWrapperError::Io { context, source }
 }
 
-/// Takes ownership of the listening socket passed by the wrapper as `fd`, marking it
-/// close-on-exec so it is never leaked into applications this compositor spawns.
+/// Takes ownership of the socket passed by the wrapper as `fd`, marking it close-on-exec so it
+/// is never leaked into applications this compositor spawns.
 ///
 /// # Errors
 /// Returns [`SessionWrapperError::NotASocket`] if `fd` is not an open socket.
-pub fn adopt_inherited_listener(fd: i32) -> Result<UnixListener, SessionWrapperError> {
+pub fn adopt_inherited_socket(fd: i32) -> Result<OwnedFd, SessionWrapperError> {
     if fd < 3 {
         // Never adopt stdin/stdout/stderr.
         return Err(SessionWrapperError::NotASocket(fd));
     }
-    // SAFETY: `--wayland-fd` is only passed by `trellis-comp --session` (our parent), which
-    // cleared CLOEXEC on exactly this descriptor for us to own. This is called once at startup
-    // before any other code could open or close descriptors, so nothing else in this process
-    // owns `fd`. If the number is bogus, `fstat` below fails and dropping the `OwnedFd` just
-    // closes a descriptor no one is using.
+    // SAFETY: `--wayland-fd` and `--clip-fd` are only passed by `trellis-comp --session` (our
+    // parent), which cleared CLOEXEC on exactly these descriptors for us to own. This is called
+    // once for each at startup, before any other code could open or close descriptors, so
+    // nothing else in this process owns `fd`. If the number is bogus, `fstat` below fails and
+    // dropping the `OwnedFd` just closes a descriptor no one is using.
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
     let stat = rustix::fs::fstat(&owned).map_err(|_| SessionWrapperError::NotASocket(fd))?;
     if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Socket {
@@ -179,7 +185,15 @@ pub fn adopt_inherited_listener(fd: i32) -> Result<UnixListener, SessionWrapperE
     }
     rustix::io::fcntl_setfd(&owned, rustix::io::FdFlags::CLOEXEC)
         .map_err(|e| io_err("set CLOEXEC on inherited socket")(e.into()))?;
-    let listener = UnixListener::from(owned);
+    Ok(owned)
+}
+
+/// [`adopt_inherited_socket`] for the listening Wayland socket.
+///
+/// # Errors
+/// As [`adopt_inherited_socket`], or if the socket cannot be made non-blocking.
+pub fn adopt_inherited_listener(fd: i32) -> Result<UnixListener, SessionWrapperError> {
+    let listener = UnixListener::from(adopt_inherited_socket(fd)?);
     listener
         .set_nonblocking(true)
         .map_err(io_err("set inherited socket non-blocking"))?;
@@ -267,8 +281,39 @@ fn strip_deleted_suffix(exe: &Path) -> PathBuf {
         .map_or_else(|| exe.to_path_buf(), PathBuf::from)
 }
 
+/// The session's apps and the clipboard keeper, which runs from before the first compositor to
+/// the end of the session.
+struct LiveSession {
+    autostart: LiveAutostart,
+    keeper: Option<KeeperProcess>,
+}
+
+impl SessionApps for LiveSession {
+    fn compositor_ready(&mut self, x11_display: Option<&str>) {
+        self.autostart.compositor_ready(x11_display);
+    }
+    fn display_ready(&mut self, x11_display: &str) {
+        self.autostart.display_ready(x11_display);
+    }
+    fn tick(&mut self) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.poll(Instant::now());
+        }
+    }
+    fn poll(&mut self) {
+        self.autostart.poll();
+    }
+    fn compositor_exited(&mut self, took: Duration) {
+        self.autostart.compositor_exited(took);
+    }
+    fn session_ended(&mut self) {
+        self.keeper = None;
+        self.autostart.session_ended();
+    }
+}
+
 /// Runs the bare-metal session: binds the display socket once, then runs
-/// `trellis-comp --drm --wayland-fd <fd>` children, restarting on exit code `42`.
+/// `trellis-comp --drm --wayland-fd <fd> --clip-fd <fd>` children, restarting on exit code `42`.
 ///
 /// `extra_child_args` are appended to each child invocation (e.g. `--scale 2`). Returns the
 /// final child exit code (`0` for a clean logout).
@@ -288,7 +333,19 @@ pub fn run_session(
     let config = crate::runtime_config::load_config_or_default(
         crate::runtime_config::default_user_config_path().as_deref(),
     );
-    let mut autostart = LiveAutostart::new(runtime_dir, display, &config);
+    // Without a keeper the clipboard works as on any desktop, so this never stops a session.
+    let keeper = KeeperProcess::new(exe.with_file_name(KEEPER_BINARY))
+        .map_err(|err| warn!(error = %err, "no clipboard keeper"))
+        .ok();
+    let channel = keeper
+        .as_ref()
+        .map(|keeper| keeper.compositors_end().try_clone_to_owned())
+        .transpose()
+        .map_err(io_err("duplicate the clipboard keeper's channel"))?;
+    let mut session = LiveSession {
+        autostart: LiveAutostart::new(runtime_dir, display, &config),
+        keeper,
+    };
     let marker = ready_marker_path(runtime_dir);
 
     let mut spawn = || {
@@ -296,12 +353,17 @@ pub fn run_session(
         command
             .args(["--drm", "--wayland-display", display, "--wayland-fd", &fd])
             .args(extra_child_args);
-        spawn_compositor(&mut command, &bound.listener)
+        let mut sockets = vec![bound.listener.as_fd()];
+        if let Some(channel) = &channel {
+            command.args(["--clip-fd", &channel.as_raw_fd().to_string()]);
+            sockets.push(channel.as_fd());
+        }
+        spawn_compositor(&mut command, &sockets)
     };
     drive_session(
         &mut spawn,
         &marker,
-        &mut autostart,
+        &mut session,
         &mut restart_user_services,
         &termination_flag(),
     )
@@ -314,7 +376,9 @@ pub trait SessionApps {
     fn compositor_ready(&mut self, x11_display: Option<&str>);
     /// `XWayland` came up only after [`Self::compositor_ready`]: later starts get `DISPLAY`.
     fn display_ready(&mut self, x11_display: &str);
-    /// Called periodically while the compositor runs.
+    /// Called periodically while the compositor runs, from its start on.
+    fn tick(&mut self) {}
+    /// Called periodically while the compositor runs, once it is ready.
     fn poll(&mut self);
     /// The compositor exited for a reload, `took` after it had agreed to it.
     fn compositor_exited(&mut self, took: Duration);
@@ -398,18 +462,31 @@ fn run_compositors(
     }
 }
 
-/// Spawns `command` with `listener` inheritable for exactly that spawn: close-on-exec is
-/// cleared just before and set again right after, so no other child (autostart apps) gets
-/// the socket. The wrapper is single-threaded, so nothing else can spawn in between.
+/// Spawns `command` with `sockets` inheritable for exactly that spawn: close-on-exec is
+/// cleared just before and set again right after, so no other child (autostart apps, the
+/// clipboard keeper) gets them. The wrapper spawns from one thread only, so nothing else can
+/// spawn in between.
 fn spawn_compositor(
     command: &mut Command,
-    listener: &UnixListener,
+    sockets: &[BorrowedFd<'_>],
 ) -> Result<Child, SessionWrapperError> {
-    rustix::io::fcntl_setfd(listener, rustix::io::FdFlags::empty())
-        .map_err(|e| io_err("clear CLOEXEC on Wayland socket")(e.into()))?;
-    let spawned = command.spawn().map_err(io_err("run trellis-comp --drm"));
-    rustix::io::fcntl_setfd(listener, rustix::io::FdFlags::CLOEXEC)
-        .map_err(|e| io_err("restore CLOEXEC on Wayland socket")(e.into()))?;
+    let set_all = |flags: rustix::io::FdFlags, context: &str| {
+        // Every one is tried, whatever becomes of the others.
+        sockets
+            .iter()
+            .map(|socket| rustix::io::fcntl_setfd(socket, flags))
+            .fold(Ok(()), Result::and)
+            .map_err(|e| io_err(context)(e.into()))
+    };
+    let spawned = set_all(
+        rustix::io::FdFlags::empty(),
+        "clear CLOEXEC on the inherited sockets",
+    )
+    .and_then(|()| command.spawn().map_err(io_err("run trellis-comp --drm")));
+    set_all(
+        rustix::io::FdFlags::CLOEXEC,
+        "restore CLOEXEC on the inherited sockets",
+    )?;
     spawned
 }
 
@@ -501,6 +578,7 @@ fn supervise_child(
         if let Some(status) = child.try_wait().map_err(io_err("wait for trellis-comp"))? {
             return Ok(status.code().unwrap_or(1));
         }
+        apps.tick();
         if watch.started {
             apps.poll();
         }
@@ -758,24 +836,34 @@ mod tests {
         let dir = scratch("cloexec");
         let _ = std::fs::remove_dir_all(&dir);
         let bound = bind_display(&dir, "wayland-test-2")?;
-        let cloexec = |l: &UnixListener| {
+        let (channel, _keepers_end) = crate::clipboard_process::keeper_channel()?;
+        let sockets = [bound.listener.as_fd(), channel.as_fd()];
+        let cloexec = |l: BorrowedFd<'_>| {
             rustix::io::fcntl_getfd(l).map(|f| f.contains(rustix::io::FdFlags::CLOEXEC))
         };
-        assert!(cloexec(&bound.listener)?, "bound close-on-exec");
-        let fd = bound.listener.as_raw_fd();
+        for socket in sockets {
+            assert!(cloexec(socket)?, "made close-on-exec");
+        }
         // `test -e /proc/self/fd/N` succeeds only if the child inherited the descriptor.
-        let mut inherit = Command::new("/bin/sh");
-        inherit.args(["-c", &format!("test -e /proc/self/fd/{fd}")]);
-        let status = spawn_compositor(&mut inherit, &bound.listener)?.wait()?;
-        assert!(status.success(), "the compositor child inherits the socket");
-        assert!(
-            cloexec(&bound.listener)?,
-            "close-on-exec restored after the spawn"
-        );
-        let other = Command::new("/bin/sh")
-            .args(["-c", &format!("test -e /proc/self/fd/{fd}")])
-            .status()?;
-        assert!(!other.success(), "any other child does not inherit it");
+        let sees = |socket: BorrowedFd<'_>, spawn: &mut dyn FnMut(&mut Command) -> _| {
+            let mut sh = Command::new("/bin/sh");
+            sh.args([
+                "-c",
+                &format!("test -e /proc/self/fd/{}", socket.as_raw_fd()),
+            ]);
+            let mut child: Child = spawn(&mut sh)?;
+            Ok::<_, Box<dyn std::error::Error>>(child.wait()?.success())
+        };
+        for socket in sockets {
+            let inherited = sees(socket, &mut |sh| spawn_compositor(sh, &sockets))?;
+            assert!(inherited, "the compositor child inherits the socket");
+            assert!(cloexec(socket)?, "close-on-exec restored after the spawn");
+            let failed = spawn_compositor(&mut Command::new("/nonexistent/x"), &sockets);
+            assert!(failed.is_err());
+            assert!(cloexec(socket)?, "close-on-exec restored after a failure");
+            let other = sees(socket, &mut |sh| sh.spawn().map_err(io_err("sh")))?;
+            assert!(!other, "any other child does not inherit it");
+        }
         drop(bound);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

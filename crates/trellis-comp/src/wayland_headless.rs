@@ -205,10 +205,10 @@ pub struct TrellisClientData {
     /// ([`HeadlessWaylandServer::enable_capture_socket`]); the capture globals' `can_view`
     /// filters check it. It is fixed when the connection is accepted and never changes.
     capture_trusted: bool,
-    /// Set only for the clipboard keeper, accepted on its own socket
-    /// ([`HeadlessWaylandServer::enable_clipboard_socket`]): the flag it shares with the
-    /// server, which is `true` while this connection lives. See `clipboard_keeper`.
-    clipboard_keeper: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Set only for the connection made for the clipboard keeper
+    /// ([`HeadlessWaylandServer::enable_clipboard_keeper`]), which shares it with the server.
+    /// See `clipboard_keeper`.
+    clipboard_keeper: Option<Arc<clipboard_keeper::Connection>>,
 }
 
 impl TrellisClientData {
@@ -224,8 +224,8 @@ impl TrellisClientData {
 impl ClientData for TrellisClientData {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
-        if let Some(connected) = &self.clipboard_keeper {
-            connected.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(connection) = &self.clipboard_keeper {
+            connection.ended();
         }
         clipboard_keeper::note_client_gone();
     }
@@ -362,6 +362,9 @@ pub struct HeadlessWaylandState {
     data_device_state: DataDeviceState,
     primary_selection_state: PrimarySelectionState,
     data_control_state: clipboard_keeper::DataControlState,
+    /// The channel to the clipboard keeper, once
+    /// [`HeadlessWaylandServer::enable_clipboard_keeper`] was given it.
+    keeper: Option<clipboard_keeper::KeeperLink>,
     seat_state: SeatState<Self>,
     seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
@@ -544,6 +547,7 @@ impl HeadlessWaylandState {
             data_device_state: DataDeviceState::new::<Self>(dh),
             primary_selection_state: PrimarySelectionState::new::<Self>(dh),
             data_control_state: clipboard_keeper::new_data_control_state(dh),
+            keeper: None,
             seat_state,
             seat,
             keyboard,
@@ -2908,8 +2912,6 @@ pub struct HeadlessWaylandServer {
     socket_ownership: SocketOwnership,
     /// Trusted capture socket, once [`Self::enable_capture_socket`] bound it.
     capture_listener: Option<(UnixListener, PathBuf)>,
-    /// The clipboard keeper's socket, once [`Self::enable_clipboard_socket`] bound it.
-    clipboard_listener: Option<clipboard_keeper::KeeperListener>,
     /// Who renders screen captures.
     capture_rendering: CaptureRendering,
     /// Program run for the `Super+N` quick-note popup (`trellis-shell` on `PATH` by default;
@@ -3050,7 +3052,6 @@ impl HeadlessWaylandServer {
             relaunched_apps: HashMap::new(),
             socket_ownership: SocketOwnership::Inherited,
             capture_listener: None,
-            clipboard_listener: None,
             capture_rendering: CaptureRendering::Cpu,
             note_popup_program: PathBuf::from("trellis-shell"),
             chat_panel_program: PathBuf::from("trellis-shell"),
@@ -4462,8 +4463,8 @@ impl HeadlessWaylandServer {
                 }
             }
         }
-        self.accept_clipboard_keeper()?;
         let _ = self.display.dispatch_clients(&mut self.state)?;
+        self.connect_clipboard_keeper();
         self.drop_copies_of_closed_programs();
         self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
@@ -4584,9 +4585,6 @@ impl Drop for HeadlessWaylandServer {
         }
         if let Some((_, path)) = &self.capture_listener {
             let _ = std::fs::remove_file(path);
-        }
-        if let Some(keeper) = &self.clipboard_listener {
-            let _ = std::fs::remove_file(keeper.path());
         }
     }
 }
