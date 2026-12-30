@@ -32,12 +32,13 @@ chrono.workspace = true
 clap.workspace = true
 eframe = { workspace = true, optional = true }
 egui.workspace = true
-rustix = { workspace = true, features = ["event", "time"] }
+rustix = { workspace = true, features = ["event", "stdio", "time"] }
 smithay-client-toolkit = { workspace = true, features = ["calloop"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+trellis-clip.workspace = true
 trellis-draw = { workspace = true, features = ["text"] }
 trellis-proto = { workspace = true, features = ["tokio"] }
 trellis-layout.workspace = true
@@ -58,6 +59,7 @@ zbus.workspace = true
 trellis-tray = { workspace = true, features = ["testing"] }
 trellis-draw = { workspace = true, features = ["testing"] }
 trellis-client.workspace = true
+wayland-protocols.workspace = true
 rusqlite.workspace = true
 trellis-ai = { path = "../trellis-ai" }
 trellis-test-support.workspace = true
