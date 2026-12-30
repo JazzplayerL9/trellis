@@ -652,9 +652,11 @@ fn the_keeper_carries_the_copy_over_a_restart_of_the_compositor() -> TestResult 
     desktop.copy_and_wait(&mut writer, &[(TEXT, "survives")], 1)?;
     drop(writer);
 
-    // The compositor goes and a new one binds the same sockets.
+    // The compositor goes and a new one binds the same sockets, after the keeper has tried in
+    // vain a few times.
     let dir = desktop.dir.clone();
     drop(desktop);
+    std::thread::sleep(Duration::from_millis(1300));
     let mut desktop = Desktop::start_in(dir)?;
     desktop.idle(Duration::from_secs(10), |desktop| {
         desktop.server.clipboard_keeper_connected()
@@ -667,5 +669,50 @@ fn the_keeper_carries_the_copy_over_a_restart_of_the_compositor() -> TestResult 
     check(
         desktop.paste(&mut reader, TEXT)? == "survives",
         "the copy did not survive",
+    )
+}
+
+#[test]
+fn an_older_copy_does_not_come_back_after_a_password_and_a_restart() -> TestResult {
+    let mut desktop = Desktop::start("c7")?;
+    let _keeper = desktop.keeper()?;
+    let mut writer = desktop.open()?;
+    desktop.copy_and_wait(&mut writer, &[(TEXT, "harmless")], 1)?;
+    desktop.copy_and_wait(&mut writer, &[(TEXT, "hunter2"), (HINT, "secret")], 1)?;
+    check(writer.app.asked == [HINT], "the password was read")?;
+    drop(writer);
+
+    let dir = desktop.dir.clone();
+    drop(desktop);
+    let mut desktop = Desktop::start_in(dir)?;
+    desktop.idle(Duration::from_secs(10), |desktop| {
+        desktop.server.clipboard_keeper_connected()
+    })?;
+    check(
+        desktop.server.clipboard_keeper_connected(),
+        "the keeper did not come back",
+    )?;
+    let mut reader = desktop.open()?;
+    let _ = desktop.work(&mut reader, Duration::from_millis(500), |_, _| false)?;
+    check(
+        reader.app.offered.is_none(),
+        "the copy from before the password came back",
+    )
+}
+
+#[test]
+fn an_offer_with_the_keepers_mark_by_another_program_is_a_copy_like_any_other() -> TestResult {
+    let mut desktop = Desktop::start("c8")?;
+    let _keeper = desktop.keeper()?;
+    let mut writer = desktop.open()?;
+    desktop.copy_and_wait(&mut writer, &[(TEXT, "first")], 1)?;
+    let mark = trellis_clip::entry::OWN_MARK;
+    desktop.copy_and_wait(&mut writer, &[(TEXT, "second"), (mark, "")], 1)?;
+    check(writer.app.asked == [TEXT], "the marked copy was not read")?;
+    drop(writer);
+    let mut reader = desktop.open_and_wait_for_offer()?;
+    check(
+        desktop.paste(&mut reader, TEXT)? == "second",
+        "an older copy came back in place of the marked one",
     )
 }

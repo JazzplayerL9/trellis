@@ -41,6 +41,8 @@ pub struct History {
     max_bytes: usize,
     /// The entry the user is on while walking; `None` when not walking.
     cursor: Option<usize>,
+    /// Whether the newest entry is the current copy.
+    current: bool,
 }
 
 impl Default for History {
@@ -58,6 +60,7 @@ impl History {
             max_entries: max_entries.max(1),
             max_bytes,
             cursor: None,
+            current: false,
         }
     }
 
@@ -66,6 +69,8 @@ impl History {
     ///
     /// A walk that is going on stays on the entry it is on, wherever that moved to.
     pub fn add(&mut self, mut entry: Entry) {
+        // Even one that is not kept is newer than all that are.
+        self.current = false;
         if entry.bytes() > self.max_bytes {
             return;
         }
@@ -79,6 +84,7 @@ impl History {
             entry.keep_id_of(&old);
         }
         self.entries.insert(0, entry);
+        self.current = true;
         self.trim();
         self.cursor = on.and_then(|id| self.entries.iter().position(|entry| entry.id() == id));
     }
@@ -110,6 +116,21 @@ impl History {
     #[must_use]
     pub fn top(&self) -> Option<&Entry> {
         self.entries.first()
+    }
+
+    /// The entry that is the current copy, the one to offer when the clipboard goes empty.
+    ///
+    /// `None` after a copy that was not kept (a password, or one that never arrived): an
+    /// older entry never comes back in its place. This is part of the list, so that it holds
+    /// across connections too.
+    #[must_use]
+    pub fn current(&self) -> Option<&Entry> {
+        self.top().filter(|_| self.current)
+    }
+
+    /// A newer copy was made that is not (yet) in the list: no entry is current any more.
+    pub const fn set_all_past(&mut self) {
+        self.current = false;
     }
 
     /// The entries, newest first.
@@ -174,6 +195,7 @@ impl History {
         }
         let entry = self.entries.remove(at);
         self.entries.insert(0, entry);
+        self.current = true;
         self.entries.first()
     }
 
@@ -195,6 +217,7 @@ impl History {
         let before = self.entries.len();
         self.entries.retain(Entry::pinned);
         self.cursor = None;
+        self.current = false;
         before.saturating_sub(self.entries.len())
     }
 }
@@ -375,5 +398,32 @@ mod tests {
         add(&mut history, "a");
         add(&mut history, "b");
         assert_eq!(labels(&history), ["b"]);
+    }
+
+    #[test]
+    fn only_the_newest_copy_is_current_and_only_while_nothing_newer_was_made() {
+        let mut history = History::new(3, 100);
+        let shape = |history: &History| history.current().map(Entry::bytes);
+        assert_eq!(shape(&history), None);
+        add(&mut history, "one");
+        add(&mut history, "three");
+        assert_eq!(shape(&history), Some(5));
+        // A password was copied: the older entry is there, but it is not the current copy.
+        history.set_all_past();
+        assert_eq!(shape(&history), None);
+        assert_eq!(history.len(), 2);
+        // Taking an entry makes it the current copy.
+        history.go_to(1);
+        assert!(history.take().is_some());
+        assert_eq!(shape(&history), Some(3));
+        // A copy too big for the list is newer all the same.
+        add(&mut history, &"x".repeat(101));
+        assert_eq!(shape(&history), None);
+        assert_eq!(history.len(), 2);
+        // Clearing leaves none, even with a pinned entry on top.
+        add(&mut history, "four");
+        history.set_pinned(0, true);
+        history.clear();
+        assert_eq!((history.len(), shape(&history)), (1, None));
     }
 }

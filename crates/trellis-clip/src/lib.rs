@@ -97,13 +97,12 @@ const TURN: Duration = Duration::from_millis(250);
 /// When the connection ends (the compositor restarts, or is not there yet), what is kept
 /// stays in memory and the socket is tried again every half second. A compositor that
 /// answers but does not offer clipboard control (another keeper is connected) is tried again
-/// as well; what was kept is dropped then, as it may be out of date by the time this keeper
-/// gets in.
+/// as well.
 pub fn run(socket: &Path, stop: &AtomicBool) {
     let mut kept = history::History::new(ENTRIES_FOR_NOW, history::DEFAULT_BYTES);
     let mut told = false;
     while !stop.load(Ordering::SeqCst) {
-        match Session::connect(socket, std::mem::take(&mut kept)) {
+        match Session::connect(socket, &mut kept) {
             Ok(mut session) => {
                 tracing::info!("keeping the clipboard");
                 told = false;

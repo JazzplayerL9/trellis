@@ -16,7 +16,7 @@
 //! - **One keeper at a time.** While one connection on that socket lives, every further one is
 //!   closed at once. With the keeper running, no other program gets in this way.
 //! - What the keeper offers after a program closed is not a copy by the user: it does not lift
-//!   the mask that Privacy Blackout leaves on the clipboard ([`is_keepers_offer`]).
+//!   the mask that Privacy Blackout leaves on the clipboard ([`is_a_programs_copy`]).
 //! - **A copy whose program is gone is gone at once.** Smithay notices a dead owner only at
 //!   the next change of focus; until then the clipboard would offer what nobody can deliver,
 //!   and the keeper would not hear that it should take over. So after a client disconnected,
@@ -105,15 +105,20 @@ pub(super) fn new_data_control_state(display: &DisplayHandle) -> DataControlStat
     DataControlState::new::<HeadlessWaylandState, _>(display, None, client_is_keeper)
 }
 
-/// Whether `source` was set through data control, which only the keeper can do: its offer of
-/// what a closed program had copied.
+/// Whether `source` was set by an ordinary program through `wl_data_device`: a copy by the
+/// user, as opposed to the keeper's offer of what a closed program had copied.
 ///
 /// Smithay 0.7 keeps the kind of a source private, so this reads it from the `Debug` output
-/// (`SelectionSourceProvider::ExtDataControl`). Should a later Smithay change that text, the
-/// keeper's offer would lift the mask again, and the test
+/// (`SelectionSourceProvider::DataDevice`). Should a later Smithay change that text, no copy
+/// counts as the user's any more: the mask then stays on, which is the safe side, and the test
 /// `the_keepers_offer_does_not_lift_the_mask_of_privacy_blackout` fails.
-pub(super) fn is_keepers_offer(source: &SelectionSource) -> bool {
-    format!("{source:?}").contains("ExtDataControl(")
+pub(super) fn is_a_programs_copy(source: &SelectionSource) -> bool {
+    names_a_data_device(&format!("{source:?}"))
+}
+
+/// The text part of [`is_a_programs_copy`].
+fn names_a_data_device(debug: &str) -> bool {
+    debug.starts_with("SelectionSource { provider: DataDevice(")
 }
 
 impl DataControlHandler for HeadlessWaylandState {
@@ -224,6 +229,29 @@ impl HeadlessWaylandServer {
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
                 Err(err) => return Err(HeadlessError::Io(err)),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_source_known_to_be_a_programs_lifts_the_mask() {
+        assert!(names_a_data_device(
+            "SelectionSource { provider: DataDevice(WlDataSource { id: 1 }) }"
+        ));
+        for other in [
+            "SelectionSource { provider: ExtDataControl(ExtDataControlSourceV1 { id: 1 }) }",
+            "SelectionSource { provider: WlrDataControl(x) }",
+            // A later Smithay with other names: unknown is not the user's copy.
+            "SelectionSource { provider: ExtDataCtl(x) }",
+            "SelectionSource { provider: ExtDataControl(DataDevice(x)) }",
+            "SelectionSource",
+            "",
+        ] {
+            assert!(!names_a_data_device(other), "{other}");
         }
     }
 }

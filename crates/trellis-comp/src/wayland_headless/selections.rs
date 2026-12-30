@@ -142,11 +142,11 @@ impl SelectionHandler for HeadlessWaylandState {
         // Only a real new copy (a source with content) lifts the post-blackout mask; clearing
         // the clipboard (`source == None`) must not.
         // Nor may the keeper's offer of what a closed program had copied: that is no copy by
-        // the user.
+        // the user. Anything not known to be a program's counts as the keeper's.
         if ty == SelectionTarget::Clipboard
             && source
                 .as_ref()
-                .is_some_and(|source| !super::clipboard_keeper::is_keepers_offer(source))
+                .is_some_and(super::clipboard_keeper::is_a_programs_copy)
         {
             self.core.privacy_gate_mut().notify_user_clipboard_copy();
         }
