@@ -59,7 +59,7 @@ use tracing::{info, warn};
 
 use crate::autostart::live::LiveAutostart;
 use crate::clipboard_process::{KEEPER_BINARY, KeeperProcess};
-use crate::crash_recovery::{Crashes, GuardWatch, Guards, Reason, TakeOver, guard_channel};
+use crate::crash_recovery::{Crashes, GuardWatch, Reason, TakeOver, guard_channel};
 use crate::reload::EXIT_CODE_RELOAD;
 
 /// At most this many reloads within [`RELOAD_BURST_WINDOW`] before the wrapper gives up.
@@ -560,12 +560,11 @@ fn run_compositors(
             on_reload();
             continue;
         }
-        next = guards
-            .filter(|guards| *guards != Guards::NONE)
-            .map(|guards| TakeOver {
-                reason: Reason::Reload,
-                guards,
-            });
+        // Also if nothing guards the user: a lock may have been asked for since.
+        next = guards.map(|guards| TakeOver {
+            reason: Reason::Reload,
+            guards,
+        });
         // The marker is in the same folder as the answer to `trellis-reload`.
         let folder = marker.parent().unwrap_or(marker);
         apps.compositor_exited(crate::reload_guard::reloading_for(folder));
@@ -1049,7 +1048,7 @@ mod tests {
             )
         };
         for (name, say, expected) in [
-            ("reload-open", "\\240", "none"),
+            ("reload-open", "\\240", "reload"),
             ("reload-lock-asked", "\\241", "reload,locked"),
             ("reload-blackout", "\\246", "reload,blackout,masked"),
         ] {
