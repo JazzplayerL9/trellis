@@ -176,6 +176,11 @@ reached when no tile is on that side, by where their middles lie. With one windo
 left and up go to the previous window and right and down to the next. At the edge of a screen
 the arrow goes on to the screen beside it. The gaps may be as wide as `inner_gap_px` allows.
 
+`Super+Ctrl` + arrow changes the size by 5 % of the screen: right and down make the window larger,
+left and up smaller, whichever side its neighbour is on. A tile keeps at least a tenth of what it
+shares with that neighbour. `Super+Ctrl+E` gives all tiles the same size again, and pressed once
+more the master area the size of `mfact`. The sizes are kept over a reload and saved in a scene.
+
 A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`, or `Super+]` and `Super+[` for the
 next and previous one) or in the bar stays on that workspace until you
 log out, also over a reload. Changing `tag_layouts` in the

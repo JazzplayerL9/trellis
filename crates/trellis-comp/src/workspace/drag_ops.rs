@@ -1,4 +1,4 @@
-//! What dragging with the mouse asks of the layout.
+//! What resizing asks of the layout: dragging with the mouse, and the keys that do the same.
 //!
 //! The geometry is worked out by `trellis-pointer` and the drag itself lives in the Wayland
 //! frontend (`wayland_headless::pointer_drag`); this part only answers and applies.
@@ -9,12 +9,20 @@
 //!   belongs to the window. Taken over, also that the edge next to the pointer is meant.
 //! - **Awesome** (`client.lua`, `setwfact`): the size belongs to the place, so that swapping two
 //!   windows changes no size. Taken over for swapping.
+//! - **i3** and **sway** (`resize`): the right and down arrows make a window larger, the others
+//!   smaller, whichever side its neighbour is on. Taken over for the keys.
 
 use trellis_layout::{Axis, MasterAt};
 use trellis_pointer::{Edges, split_ratio};
 use trellis_proto::Rect;
 
 use super::{CompositorCore, ManagedOutput};
+use crate::direction::Direction;
+
+/// What a key changes a size by, as a part of the screen. As `Super+H` and `Super+L` do.
+const KEY_STEP: f32 = 0.05;
+/// The smallest a floating window is made with the keys.
+const LEAST_BY_KEYS: u32 = 80;
 
 /// The borders between tiles that a drag holds; see [`CompositorCore::grip_tile`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -259,6 +267,127 @@ impl CompositorCore {
         changed
     }
 
+    /// Makes the focused window larger or smaller by a step. `false` if it has nobody to take the
+    /// room from, or is as large or small as it can be.
+    pub(super) fn resize_focused(&mut self, dir: Direction) -> bool {
+        let Some(id) = self.focused_window_id() else {
+            return false;
+        };
+        let (axis, larger) = match dir {
+            Direction::Left => (Axis::Horizontal, false),
+            Direction::Right => (Axis::Horizontal, true),
+            Direction::Up => (Axis::Vertical, false),
+            Direction::Down => (Axis::Vertical, true),
+        };
+        let Some(area) = self.work_area_of(id) else {
+            return false;
+        };
+        let length = match axis {
+            Axis::Horizontal => area.width,
+            Axis::Vertical => area.height,
+        };
+        let step = f64::from(length) * f64::from(KEY_STEP);
+        let step = if larger { step } else { -step };
+        if self.floats(id) {
+            return self.resize_floating(id, axis, step);
+        }
+        let edge = match axis {
+            Axis::Horizontal => Edges::RIGHT,
+            Axis::Vertical => Edges::BOTTOM,
+        };
+        let from = self.windows.get(&id).map(|win| {
+            let rect = win.geometry;
+            let middle = |at: i32, length: u32| f64::from(length).mul_add(0.5, f64::from(at));
+            (middle(rect.x, rect.width), middle(rect.y, rect.height))
+        });
+        let Some(mut grip) = from.and_then(|from| self.grip_tile(id, edge, from)) else {
+            return false;
+        };
+        // Only the border that was asked for, and it goes away from the window to make it larger.
+        grip.pair = grip.pair.filter(|pair| pair.axis == axis);
+        grip.master = grip.master.filter(|master| master.axis == axis);
+        let away = if let Some(pair) = grip.pair {
+            grip.master = None;
+            pair.first == id
+        } else if let Some(master) = grip.master {
+            self.is_master(id) != master.reversed
+        } else {
+            return false;
+        };
+        let by = if away { step } else { -step };
+        let to = match axis {
+            Axis::Horizontal => (grip.from.0 + by, grip.from.1),
+            Axis::Vertical => (grip.from.0, grip.from.1 + by),
+        };
+        self.pull_grip(&grip, to)
+    }
+
+    fn resize_floating(&mut self, id: u64, axis: Axis, by: f64) -> bool {
+        let Some(win) = self.windows.get(&id).filter(|win| !win.is_fullscreen()) else {
+            return false;
+        };
+        let (old, least) = (win.geometry, win.least);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to what a window can be"
+        )]
+        let grown = |length: u32, least: u32| {
+            let least = least.max(LEAST_BY_KEYS).min(length);
+            (f64::from(length) + by).clamp(f64::from(least), 16_384.0) as u32
+        };
+        let mut new = old;
+        match axis {
+            Axis::Horizontal => new.width = grown(old.width, least.0),
+            Axis::Vertical => new.height = grown(old.height, least.1),
+        }
+        new != old && self.set_floating_geometry(id, new) != Some(old)
+    }
+
+    /// Whether tile `id` is in the master area.
+    fn is_master(&self, id: u64) -> bool {
+        let Some(out) = self
+            .windows
+            .get(&id)
+            .and_then(|win| self.outputs.get(&win.output))
+        else {
+            return false;
+        };
+        let tiles = self
+            .window_order
+            .iter()
+            .filter(|&&tile| self.is_shown_tile(tile) && self.is_on(tile, &out.name));
+        tiles
+            .take(usize::from(out.nmaster))
+            .any(|&master| master == id)
+    }
+
+    /// Gives all tiles on the focused window's screen an equal share. If they have one, the
+    /// master area gets the size it has in the settings. `false` if both are so already.
+    pub(super) fn even_out(&mut self) -> bool {
+        let Some(id) = self.focused_window_id() else {
+            return false;
+        };
+        let Some(output) = self.windows.get(&id).map(|win| win.output.clone()) else {
+            return false;
+        };
+        let tiles: Vec<u64> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|&tile| self.is_shown_tile(tile) && self.is_on(tile, &output))
+            .collect();
+        let mut changed = false;
+        for tile in &tiles {
+            changed |= self.set_weight(*tile, 1.0);
+        }
+        if changed {
+            self.relayout_all();
+            return true;
+        }
+        !tiles.is_empty() && self.set_master_share(id, self.config.tiling.mfact)
+    }
+
     /// The share window `id` has of the row or column it is tiled in; `1.0` is an equal one.
     #[must_use]
     pub fn tile_share(&self, id: u64) -> f32 {
@@ -345,6 +474,10 @@ mod tests {
         core.window_placement(id).map(|p| p.geometry)
     }
 
+    fn places(core: &CompositorCore, ids: &[u64]) -> Vec<Option<Rect>> {
+        ids.iter().map(|&id| at(core, id)).collect()
+    }
+
     fn pair(ids: &[u64]) -> Result<(u64, u64), ProtoError> {
         if let [a, b, ..] = *ids {
             return Ok((a, b));
@@ -422,6 +555,92 @@ mod tests {
         core.pull_grip(&grip, (from.0 + f64::from(by.0), from.1 + f64::from(by.1)));
         let after = size(core)?;
         Some((after.0 - before.0, after.1 - before.1))
+    }
+
+    #[test]
+    fn the_arrows_make_a_tile_larger_or_smaller_wherever_its_neighbour_is() -> Result<(), ProtoError>
+    {
+        use Direction::{Down, Left, Right, Up};
+        let (mut core, ids) = core_with(4)?;
+        let even = places(&core, &ids);
+        let [master, top, middle, bottom] = ids[..] else {
+            return pair(&[]).map(|_| ());
+        };
+        let press = |core: &mut CompositorCore, id: u64, dir| {
+            core.focus_window(Some(id));
+            let size = |core: &CompositorCore| {
+                let rect = at(core, id).unwrap_or(Rect {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                });
+                (rect.width.cast_signed(), rect.height.cast_signed())
+            };
+            let before = size(core);
+            let changed = core.resize_focused(dir);
+            let after = size(core);
+            (changed, after.0 - before.0, after.1 - before.1)
+        };
+        // 5 % of 1000 and of 700, give or take a pixel.
+        let near = |got: (bool, i32, i32), want: (i32, i32)| {
+            got.0 && (got.1 - want.0).abs() <= 2 && (got.2 - want.1).abs() <= 2
+        };
+        for (id, dir, want) in [
+            (master, Right, (50, 0)),
+            (master, Left, (-50, 0)),
+            (bottom, Right, (50, 0)),
+            (bottom, Left, (-50, 0)),
+            (top, Down, (0, 35)),
+            (top, Up, (0, -35)),
+            (middle, Down, (0, 35)),
+            (bottom, Down, (0, 35)),
+            (bottom, Up, (0, -35)),
+        ] {
+            let got = press(&mut core, id, dir);
+            assert!(near(got, want), "{id} {dir:?}: {got:?}");
+        }
+        assert_eq!(
+            press(&mut core, master, Down),
+            (false, 0, 0),
+            "it has no neighbour there"
+        );
+        for _ in 0..40 {
+            let _ = press(&mut core, top, Up);
+        }
+        assert!(!press(&mut core, top, Up).0, "there is an end to it");
+        assert!(at(&core, top).is_some_and(|rect| rect.height > 0));
+
+        // First the tiles of the stack, then the master area.
+        let _ = press(&mut core, master, Right);
+        assert!(core.even_out());
+        assert_ne!(places(&core, &ids), even);
+        assert!(core.even_out());
+        assert_eq!(places(&core, &ids), even);
+        assert!(!core.even_out());
+        Ok(())
+    }
+
+    #[test]
+    fn the_arrows_resize_a_floating_window_but_not_below_its_least_size() -> Result<(), ProtoError>
+    {
+        let (mut core, ids) = core_with(2)?;
+        let (a, b) = pair(&ids)?;
+        let tile = at(&core, a);
+        core.focus_window(Some(b));
+        assert!(core.toggle_floating());
+        let before = at(&core, b).map(|rect| (rect.x, rect.width));
+        assert!(core.resize_focused(Direction::Right));
+        let after = at(&core, b).map(|rect| (rect.x, rect.width));
+        assert_eq!(after, before.map(|(x, width)| (x, width + 50)));
+        for _ in 0..60 {
+            let _ = core.resize_focused(Direction::Left);
+        }
+        assert_eq!(at(&core, b).map(|rect| rect.width), Some(LEAST_BY_KEYS));
+        assert_ne!(at(&core, a), tile, "alone in the tiling");
+        core.focus_window(None);
+        assert!(!core.resize_focused(Direction::Right) && !core.even_out());
+        Ok(())
     }
 
     fn close(got: Option<(i32, i32)>, want: (i32, i32)) -> bool {

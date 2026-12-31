@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::direction::Direction;
+use crate::window_keys::WindowAction;
 
 /// Every key the key table knows.
 fn all_keys() -> Vec<KeySymbol> {
@@ -178,7 +180,37 @@ fn old_resolve_window_key(mods: KeyModifiers, key: KeySymbol) -> Option<WindowAc
 }
 
 /// The chords added since then, which had no meaning before.
-const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 9] = [
+const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 15] = [
+    (
+        KeyModifiers::SUPER_CTRL,
+        KeySymbol::Left,
+        CompositorAction::Window(WindowAction::Resize(Direction::Left)),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL,
+        KeySymbol::Right,
+        CompositorAction::Window(WindowAction::Resize(Direction::Right)),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL,
+        KeySymbol::Up,
+        CompositorAction::Window(WindowAction::Resize(Direction::Up)),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL,
+        KeySymbol::Down,
+        CompositorAction::Window(WindowAction::Resize(Direction::Down)),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL,
+        KeySymbol::Letter('e'),
+        CompositorAction::Window(WindowAction::EvenOut),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL,
+        KeySymbol::Letter('E'),
+        CompositorAction::Window(WindowAction::EvenOut),
+    ),
     (
         KeyModifiers::SUPER,
         KeySymbol::Letter('v'),

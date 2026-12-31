@@ -174,6 +174,8 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+U` | The window that asks for attention |
 | `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
+| `Super+Ctrl+←/→/↑/↓` | Make the window wider (→), narrower (←), taller (↓) or less tall (↑); its neighbour takes or gives the room |
+| `Super+Ctrl+E` | Make all tiles the same size again; once more for the size of the master area from the settings |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
 | `Super+]` / `Super+[` | The next / previous layout of this workspace (19 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
 | `Super+Shift+F` | The window fullscreen, or back to its place |

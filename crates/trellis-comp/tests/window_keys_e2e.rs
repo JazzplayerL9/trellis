@@ -348,21 +348,28 @@ fn keys_trellis_does_not_use_reach_the_client_and_releases_match_presses() -> Te
             format!("{modifier:?}+{key}: the client got {keys:?}"),
         )?;
     }
-    // Super+Ctrl+Left is no shortcut either.
+    // Super+Ctrl+Shift+Left is no shortcut either.
     desk.down(SUPER)?;
     desk.down(CTRL)?;
-    check(desk.tap(LEFT)?.is_none(), "Super+Ctrl+Left was used up")?;
+    desk.down(SHIFT)?;
+    check(
+        desk.tap(LEFT)?.is_none(),
+        "Super+Ctrl+Shift+Left was used up",
+    )?;
+    desk.up(SHIFT)?;
     desk.up(CTRL)?;
     let keys = desk.heard_keys()?;
     check(
         keys == [
             (SUPER, true),
             (CTRL, true),
+            (SHIFT, true),
             (LEFT, true),
             (LEFT, false),
+            (SHIFT, false),
             (CTRL, false),
         ],
-        format!("Super+Ctrl+Left: the client got {keys:?}"),
+        format!("Super+Ctrl+Shift+Left: the client got {keys:?}"),
     )?;
     // A shortcut: neither its press nor its release, whichever goes up first.
     check(desk.down(TAB)?.is_some(), "Super+Tab is a shortcut")?;
