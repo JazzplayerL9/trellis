@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use trellis_proto::ai_actions::ActionGroup;
-use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app, list_apps};
+use trellis_proto::desktop_apps::{
+    InstalledApp, application_dirs, find_app, find_app_for_file, list_apps,
+};
 use trellis_proto::runtime_paths::{verify_private_dir, write_private_atomic};
 use trellis_proto::scene::{self, Scene, SceneWorkspace, TERMINAL};
 
@@ -48,7 +50,7 @@ use crate::wayland_headless::scene_windows::{SCENE_SCOPE_PREFIX, ScenePlace, Sta
 pub const REQUEST_FILE: &str = "scene.request";
 /// Name of the answer file in `$XDG_RUNTIME_DIR/trellis`.
 pub const ANSWER_FILE: &str = "scene.answer";
-const MAX_REQUEST_BYTES: u64 = 1024;
+const MAX_REQUEST_BYTES: u64 = 8 * 1024;
 const DID_NOT_WORK: &str = "Did not work";
 const MAX_NAME_CHARS: usize = 60;
 const MAX_ANSWER_BYTES: u64 = 16 * 1024;
@@ -73,6 +75,9 @@ struct Save {
     name: String,
     /// Over one with that name.
     replace: bool,
+    /// The folder of the project it is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<PathBuf>,
 }
 
 /// What the compositor says to it.
@@ -147,7 +152,7 @@ impl SceneServer {
         };
         let done = match (&request.start, &request.save) {
             (Some(id), None) => self.start(server, id, May::ALL),
-            (None, Some(save)) => self.save(server, &save.name, save.replace),
+            (None, Some(save)) => self.save(server, save),
             _ => return,
         };
         let (ok, text) = match done {
@@ -240,33 +245,47 @@ impl SceneServer {
         self.set_up(server, &scene, may)
     }
 
-    /// Saves what is open as the scene `name`, and says what is in it.
+    /// Saves what is open as a scene, and says what is in it.
     ///
     /// # Errors
     /// Why there is no such scene now, in words for the user.
-    pub fn save(
-        &self,
-        server: &HeadlessWaylandServer,
-        name: &str,
-        replace: bool,
-    ) -> Result<String, String> {
+    fn save(&self, server: &HeadlessWaylandServer, asked: &Save) -> Result<String, String> {
         if server.state().is_session_locked() {
             return Err("The screen is locked.".to_owned());
         }
-        let id = save::id_for(name)
+        let id = save::id_for(&asked.name)
             .ok_or("The name needs a letter from a to z or a digit, for its file.")?;
+        // As the names of open files are.
+        let home = self
+            .home
+            .canonicalize()
+            .unwrap_or_else(|_| self.home.clone());
+        let project = asked.project.as_deref();
+        if let Some(project) = project {
+            if !project.is_absolute() || !project.is_dir() {
+                return Err("There is no such project folder.".to_owned());
+            }
+            if home.starts_with(project) {
+                return Err("The project needs a folder of its own.".to_owned());
+            }
+        }
         let core = &server.state().core;
         let (output, shown) = core.output_view(None).ok_or("There is no screen.")?;
         let show = (1..=9).find(|&number| TagMask::from_tag(number) == Some(shown));
         let arrangement_of = |tags| core.tag_arrangement(&output, tags);
         let apps = list_apps(&self.app_dirs);
         let open = open_windows(server);
-        let (scene, problems) =
-            save::scene_of(name, &open, show, arrangement_of, &apps, &self.home);
+        let making = save::Making {
+            apps: &apps,
+            home: &home,
+            project,
+            can_open: &|id, path| find_app_for_file(&self.app_dirs, id, path).is_some(),
+        };
+        let (scene, problems) = save::scene_of(&asked.name, &open, show, arrangement_of, &making);
         if scene.workspaces.is_empty() {
             return Err("Nothing is open that a scene could start.".to_owned());
         }
-        save::write(&self.dir, &id, &scene, replace)?;
+        save::write(&self.dir, &id, &scene, asked.replace)?;
         let mut text = format!("Saved as {id}");
         for place in &scene.workspaces {
             let name = |id: &String| {
@@ -274,6 +293,7 @@ impl SceneServer {
                 app.map_or_else(|| short(id), |app| short(&app.name))
             };
             let mut there: Vec<String> = place.apps.iter().map(name).collect();
+            there.extend(place.open.iter().map(items::called));
             match place.terminals.len() {
                 0 => {}
                 1 => there.push("a terminal".to_owned()),
@@ -284,6 +304,13 @@ impl SceneServer {
         }
         if !problems.is_empty() {
             text.extend(["\nLeft out: ", &problems.join(", ")]);
+        }
+        if project.is_some() {
+            text.push_str(
+                "\nFiles that you opened from a program's own menu cannot be seen. Add them under \
+                 \"open\" in ",
+            );
+            text.push_str(&self.dir.join(format!("{id}.toml")).to_string_lossy());
         }
         Ok(text)
     }
@@ -489,6 +516,19 @@ impl SceneServer {
 /// The windows a scene could have, in tiling order.
 fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
     let all = server.build_reload_checkpoint();
+    let windows = server.wm_state().windows;
+    // What a scene opened in the window at `slot`, if that is one of process `pid`.
+    let by_scene = |slot: usize, pid: Option<i32>| {
+        let id = windows.get(slot)?.id;
+        let (app, what) = server.state().scene_item_of(id)?;
+        let what = if what.starts_with('/') {
+            save::Document::Path(what.into())
+        } else {
+            save::Document::Page(what.to_owned())
+        };
+        let same = pid.is_some() && server.client_pid_for_window(id) == pid;
+        same.then(|| (app.to_owned(), what))
+    };
     let terminals = all.terminals.into_iter().map(|one| {
         let folder = one
             .session
@@ -499,9 +539,15 @@ fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
         (one.slot_index, one.tag_mask, one.floating, one.share, what)
     });
     let apps = all.apps.into_iter().map(|one| {
+        let mut args = one.argv;
+        let program = (!args.is_empty()).then(|| args.remove(0));
         let what = save::What::App {
             app_id: one.app_id,
-            program: one.argv.into_iter().next().unwrap_or_default(),
+            program: program.unwrap_or_default(),
+            documents: save::Documents {
+                by_scene: by_scene(one.slot_index, one.pid),
+                given: save::files_in(&args, one.cwd.as_deref()),
+            },
         };
         (one.slot_index, one.tag_mask, one.floating, one.share, what)
     });
@@ -645,7 +691,8 @@ fn take_request(runtime: &Path) -> Option<Request> {
 
 /// `trellis-scene --help` text.
 pub const CLI_USAGE: &str = "\
-Usage: trellis-scene [list | start NAME | save [--replace] NAME]
+Usage: trellis-scene [list | start NAME |
+                      save [--replace] [--project FOLDER] NAME]
 
 Sets the desktop up for a kind of work: programs and terminals, each on its
 workspace. A scene is a file, ~/.config/trellis/scenes/NAME.toml.
@@ -655,7 +702,8 @@ workspace. A scene is a file, ~/.config/trellis/scenes/NAME.toml.
                opened again, and nothing is closed.
   save NAME    Make one of what is open now: programs, folders of terminals,
                layouts, masters and sizes. With --replace over the one of that name,
-               which is kept as NAME.toml.old.
+               which is kept as NAME.toml.old. With --project for the project in
+               FOLDER: also its files that programs were started with.
 ";
 
 /// Runs `trellis-scene` with `args` (without the program name): what to print, and whether it
@@ -679,17 +727,41 @@ pub fn run_cli(
             ask(Some((*id).to_owned()), None, runtime, wait)
         }
         ["save", rest @ ..] => {
-            let (replace, name) = match rest {
-                ["--replace", name @ ..] => (true, name.join(" ")),
-                name => (false, name.join(" ")),
-            };
-            if name.trim().is_empty() || name.starts_with('-') {
-                return Err(CLI_USAGE.to_owned());
-            }
-            ask(None, Some(Save { name, replace }), runtime, wait)
+            let save = save_asked(rest)?;
+            ask(None, Some(save), runtime, wait)
         }
         _ => Err(CLI_USAGE.to_owned()),
     }
+}
+
+/// What the words after `save` ask for.
+fn save_asked(mut words: &[&str]) -> Result<Save, String> {
+    let mut asked = Save {
+        name: String::new(),
+        replace: false,
+        project: None,
+    };
+    loop {
+        words = match words {
+            ["--replace", rest @ ..] => {
+                asked.replace = true;
+                rest
+            }
+            ["--project", folder, rest @ ..] => {
+                let found = std::fs::canonicalize(folder);
+                asked.project = Some(found.map_err(|err| format!("{folder}: {err}\n"))?);
+                rest
+            }
+            name => {
+                asked.name = name.join(" ");
+                break;
+            }
+        };
+    }
+    if asked.name.trim().is_empty() || asked.name.starts_with('-') {
+        return Err(CLI_USAGE.to_owned());
+    }
+    Ok(asked)
 }
 
 fn list_text(scenes: &Path) -> String {

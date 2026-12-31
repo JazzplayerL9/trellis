@@ -3662,7 +3662,7 @@ impl HeadlessWaylandServer {
     /// Wayland toplevels use the client socket's `SO_PEERCRED` PID. `XWayland` windows cannot
     /// (their Wayland client is `Xwayland` itself, which must never be relaunched), so the X
     /// server says whose they are. Many programs, games above all, set no `_NET_WM_PID`.
-    fn client_pid_for_window(&self, window_id: u64) -> Option<i32> {
+    pub(crate) fn client_pid_for_window(&self, window_id: u64) -> Option<i32> {
         if let Some(tracked) = self
             .state
             .toplevels

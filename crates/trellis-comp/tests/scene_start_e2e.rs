@@ -14,6 +14,7 @@ use scene_support::{Scene, TestResult, check};
 use trellis_comp::launcher::program_on_path;
 use trellis_comp::scenes::{May, SceneServer, run_cli};
 use trellis_comp::{KeyModifiers, KeySymbol, TagMask};
+use trellis_proto::scene::SceneItem;
 use trellis_proto::{LayoutId, TrellisConfig};
 use trellis_test_support::install_executable;
 
@@ -183,6 +184,50 @@ fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Pat
     Ok(())
 }
 
+fn check_saved_for_project(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    // Saved for the project, it has them again; without one too, for a scene opened them.
+    let folder = dir
+        .join("home/Projects/lamp")
+        .to_string_lossy()
+        .into_owned();
+    let saved = command(
+        desk,
+        scenes,
+        dir,
+        &["save", "--project", &folder, "Lamp", "two"],
+    )??;
+    check(
+        saved.contains("Saved as lamp-two") && saved.contains("todo.md"),
+        &saved,
+    )?;
+    let scene = trellis_proto::scene::load(&dir.join("scenes"), "lamp-two")?;
+    check(
+        scene.project.as_deref() == Some("~/Projects/lamp"),
+        format!("{scene:?}"),
+    )?;
+    let place = scene.workspaces.iter().find(|place| place.number == 6);
+    let mut items: Vec<_> = place
+        .ok_or("no 6")?
+        .open
+        .iter()
+        .map(SceneItem::text)
+        .collect();
+    items.sort_unstable();
+    let expected = [
+        ".",
+        "base plate.3mf",
+        "https://example.org/a?b=1",
+        "lamp.3mf",
+        "lamp.3mf",
+        "todo.md",
+    ];
+    check(items == expected, format!("{items:?}"))?;
+    let home = dir.join("home").to_string_lossy().into_owned();
+    let whole = command(desk, scenes, dir, &["save", "--project", &home, "Home"])?;
+    check(whole.is_err(), "the home folder is no project")?;
+    Ok(())
+}
+
 /// A scene with a project opens its files, folder and page once each, where they belong.
 fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
     let project = dir.join("home/Projects/lamp");
@@ -264,6 +309,8 @@ fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Test
     let again = command(desk, scenes, dir, &["start", "lamp"])??;
     check(!again.contains("Starting"), again)?;
     check(opened().lines().count() == 6, opened())?;
+
+    check_saved_for_project(desk, scenes, dir)?;
     for window in &open {
         desk.close(window)?;
     }

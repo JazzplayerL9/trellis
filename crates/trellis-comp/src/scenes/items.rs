@@ -132,7 +132,7 @@ impl SceneServer {
 }
 
 /// What the user knows `item` by: a file's name, or an address.
-fn called(item: &SceneItem) -> String {
+pub(super) fn called(item: &SceneItem) -> String {
     let name = item.path.as_deref().and_then(|path| {
         let name = Path::new(path).file_name()?;
         Some(name.to_string_lossy().into_owned())

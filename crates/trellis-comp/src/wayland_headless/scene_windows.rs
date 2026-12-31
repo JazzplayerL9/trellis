@@ -278,6 +278,13 @@ impl HeadlessWaylandState {
         came.or_else(|| self.core.window_named(&what.names, TagMask::ALL, fits))
     }
 
+    /// What a scene opened window `id` for: an application's id and the file or page.
+    pub(crate) fn scene_item_of(&self, id: u64) -> Option<(&str, &str)> {
+        let mut programs = self.scene_windows.programs.iter();
+        let one = programs.find(|one| one.windows.contains(&id))?;
+        one.what.id.split_once(' ')
+    }
+
     /// How many terminals there are on `tags`.
     pub(crate) fn terminals_on(&self, names: &[String], tags: TagMask) -> usize {
         let mut all = self.core.windows_named_on(names, tags);
@@ -311,7 +318,7 @@ impl HeadlessWaylandState {
         }
         let mut x11 = self.x11_windows.values();
         let tracked = x11.find(|t| t.window_id == Some(id))?;
-        crate::xwayland_bridge::client_pid(&tracked.surface)
+        tracked.process()
     }
 
     /// Which program a window that is about to map belongs to, if a scene started it.

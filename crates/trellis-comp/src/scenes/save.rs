@@ -2,8 +2,12 @@
 //!
 //! What is open is read from what a reload would keep ([`ReloadCheckpoint`]). Only what a scene
 //! can say is saved: which installed programs are on which workspace, the folders of the
-//! terminals, the layouts and the masters. Not the documents, not what runs in a terminal, and
-//! no command line, which may have a password in it.
+//! terminals, the layouts and the masters. Not what runs in a terminal, and no command line,
+//! which may have a password in it.
+//!
+//! Files are saved in two cases: a scene opened them, or they are in the project the scene is for
+//! and their program was started with them. Those that the user opened from a program's own menu
+//! cannot be seen from outside.
 //!
 //! # Research (Rule #0; behaviour only)
 //! - **KDE** saves a session on demand and starts all of it at the next login; **GNOME** gave
@@ -17,7 +21,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use trellis_proto::desktop_apps::InstalledApp;
-use trellis_proto::scene::{Scene, SceneWorkspace, TERMINAL};
+use trellis_proto::scene::{Scene, SceneItem, SceneWorkspace, TERMINAL};
 
 use super::short;
 use crate::tags::TagMask;
@@ -46,7 +50,93 @@ pub(super) enum What {
     /// A terminal, with its folder.
     Terminal(PathBuf),
     /// A program, by the name of its window and its executable.
-    App { app_id: String, program: String },
+    App {
+        app_id: String,
+        program: String,
+        documents: Documents,
+    },
+}
+
+/// What is open in a window, as far as that can be seen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Documents {
+    /// The application's id and the file or page, if a scene opened the window.
+    pub by_scene: Option<(String, Document)>,
+    /// Files and folders that its program was started with.
+    pub given: Vec<PathBuf>,
+}
+
+/// Something that a scene can open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Document {
+    /// An absolute path.
+    Path(PathBuf),
+    /// The address of a web page.
+    Page(String),
+}
+
+/// What a scene is made with.
+pub(super) struct Making<'a> {
+    pub apps: &'a [InstalledApp],
+    pub home: &'a Path,
+    /// The folder of the project it is for.
+    pub project: Option<&'a Path>,
+    /// Whether the application with this id can be given this file.
+    pub can_open: &'a dyn Fn(&str, &Path) -> bool,
+}
+
+impl Making<'_> {
+    /// `path` as the scene's file has it, or `None` if it cannot be written there.
+    fn text_of(&self, path: &Path) -> Option<String> {
+        let inside = self
+            .project
+            .and_then(|project| path.strip_prefix(project).ok());
+        let inside = inside.map(|rest| match rest.to_str() {
+            Some("") => Some("."),
+            // The home folder stands for that.
+            text => text.filter(|text| !text.starts_with('~')),
+        });
+        let text = inside.flatten().map(str::to_owned);
+        text.or_else(|| whole_text(path, self.home))
+            .filter(|text| !text.chars().any(char::is_control))
+    }
+
+    /// The application of a window, and the scene's entries for what is open in it.
+    fn items_of(
+        &self,
+        app_id: &str,
+        program: &str,
+        documents: &Documents,
+    ) -> Option<(&InstalledApp, Vec<SceneItem>)> {
+        let by_scene = documents.by_scene.as_ref();
+        let app = by_scene
+            .and_then(|(id, _)| self.apps.iter().find(|app| &app.id == id))
+            .or_else(|| app_of(self.apps, app_id, program))?;
+        let item = |path, page| SceneItem {
+            path,
+            page,
+            with: Some(app.id.clone()),
+        };
+        let items = match by_scene {
+            Some((_, Document::Page(page))) => vec![item(None, Some(page.clone()))],
+            Some((_, Document::Path(path))) => self
+                .text_of(path)
+                .map(|text| item(Some(text), None))
+                .into_iter()
+                .collect(),
+            None => documents
+                .given
+                .iter()
+                .filter(|path| {
+                    self.project
+                        .is_some_and(|project| path.starts_with(project))
+                })
+                .filter(|path| (self.can_open)(&app.id, path))
+                .filter_map(|path| Some(item(Some(self.text_of(path)?), None)))
+                .collect(),
+        };
+        Some((app, items))
+    }
 }
 
 /// The scene that has `open`, and what could not be saved, in words.
@@ -55,8 +145,7 @@ pub(super) fn scene_of(
     open: &[Open],
     show: Option<u8>,
     arrangement_of: impl Fn(TagMask) -> Option<TagLayoutState>,
-    apps: &[InstalledApp],
-    home: &Path,
+    making: &Making<'_>,
 ) -> (Scene, Vec<String>) {
     let mut workspaces: Vec<SceneWorkspace> = Vec::new();
     let mut problems = Vec::new();
@@ -79,15 +168,34 @@ pub(super) fn scene_of(
         for window in open.iter().filter(|w| first_tag(w.tag_mask) == Some(tags)) {
             let (id, sized) = match &window.what {
                 What::Terminal(folder) => {
-                    let folder = folder_text(folder, home);
+                    // One that cannot be written there becomes the home folder.
+                    let folder = making.text_of(folder).unwrap_or_else(|| "~".to_owned());
                     place.terminals.push(folder.clone());
                     (TERMINAL.to_owned(), folder)
                 }
-                What::App { app_id, program } => {
-                    let Some(app) = app_of(apps, app_id, program) else {
+                What::App {
+                    app_id,
+                    program,
+                    documents,
+                } => {
+                    let Some((app, items)) = making.items_of(app_id, program, documents) else {
                         problems.push(format!("{} is not in the list of programs", short(app_id)));
                         continue;
                     };
+                    if !items.is_empty() {
+                        // All windows of a program were started with the same files.
+                        let old = |item: &SceneItem| {
+                            let all = workspaces.iter().chain([&place]);
+                            all.flat_map(|place| &place.open).any(|one| one == item)
+                        };
+                        let new: Vec<_> = items.into_iter().filter(|item| !old(item)).collect();
+                        let Some(text) = new.first().map(|item| item.text().to_owned()) else {
+                            continue;
+                        };
+                        place.open.extend(new);
+                        note(&mut place, window, text.clone(), text);
+                        continue;
+                    }
                     let known = |place: &SceneWorkspace| place.apps.contains(&app.id);
                     if workspaces.iter().any(known) {
                         problems.push(format!(
@@ -102,16 +210,9 @@ pub(super) fn scene_of(
                     (app.id.clone(), app.id.clone())
                 }
             };
-            let size = share_percent(window.share);
-            if !window.floating && size != 100 {
-                // Of two terminals in one folder, the first decides.
-                place.sizes.entry(sized).or_insert(size);
-            }
-            if !window.floating && place.master.is_none() {
-                place.master = Some(id);
-            }
+            note(&mut place, window, id, sized);
         }
-        if place.apps.is_empty() && place.terminals.is_empty() {
+        if place.apps.is_empty() && place.terminals.is_empty() && place.open.is_empty() {
             continue;
         }
         if let Some(now) = arrangement_of(tags) {
@@ -125,10 +226,25 @@ pub(super) fn scene_of(
     let scene = Scene {
         name: name.trim().to_owned(),
         show,
-        project: None,
+        project: making
+            .project
+            .and_then(|project| whole_text(project, making.home)),
         workspaces,
     };
     (scene, problems)
+}
+
+/// Notes the size of `window`, called `sized`, and that it is the master if it is the first.
+fn note(place: &mut SceneWorkspace, window: &Open, id: String, sized: String) {
+    if window.floating {
+        return;
+    }
+    let size = share_percent(window.share);
+    if size != 100 {
+        // Of two terminals in one folder, the first decides.
+        place.sizes.entry(sized).or_insert(size);
+    }
+    place.master.get_or_insert(id);
 }
 
 /// The share of a tile as a scene has it.
@@ -176,15 +292,28 @@ fn app_of<'a>(apps: &'a [InstalledApp], app_id: &str, program: &str) -> Option<&
         })
 }
 
-/// `folder` as a scene file has it. One that cannot be written there becomes the home folder.
-fn folder_text(folder: &Path, home: &Path) -> String {
-    let text = match folder.strip_prefix(home) {
-        Ok(rest) if rest.as_os_str().is_empty() => None,
+/// `path` from the home folder or from the root.
+fn whole_text(path: &Path, home: &Path) -> Option<String> {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => Some("~".to_owned()),
         Ok(rest) => rest.to_str().map(|rest| format!("~/{rest}")),
-        Err(_) => folder.to_str().map(str::to_owned),
+        Err(_) => path.to_str().map(str::to_owned),
+    }
+}
+
+/// The files and folders that a program was started with, among `args` (without the program).
+/// Only what is there is one: an argument that is no path may be anything, a password included.
+pub(super) fn files_in(args: &[String], cwd: Option<&Path>) -> Vec<PathBuf> {
+    let path_of = |arg: &String| {
+        let path = match trellis_proto::desktop_exec::path_of_file_url(arg) {
+            Some(path) => path,
+            None if arg.starts_with('-') => return None,
+            None => cwd.map_or_else(|| PathBuf::from(arg), |cwd| cwd.join(arg)),
+        };
+        let path = path.is_absolute().then_some(path)?.canonicalize().ok()?;
+        (path.is_file() || path.is_dir()).then_some(path)
     };
-    text.filter(|text| !text.chars().any(char::is_control))
-        .unwrap_or_else(|| "~".to_owned())
+    args.iter().filter_map(path_of).collect()
 }
 
 /// The file name for a scene called `name`: "3D printing" is `3d-printing`.
@@ -269,6 +398,7 @@ mod tests {
         let what = What::App {
             app_id: app_id.to_owned(),
             program: program.to_owned(),
+            documents: Documents::default(),
         };
         Open {
             tag_mask,
@@ -317,7 +447,13 @@ mod tests {
             })
         };
         let home = Path::new("/home/a");
-        let (scene, problems) = scene_of(" Work ", &open, Some(2), arranged, &apps, home);
+        let making = Making {
+            apps: &apps,
+            home,
+            project: None,
+            can_open: &|_, _| true,
+        };
+        let (scene, problems) = scene_of(" Work ", &open, Some(2), arranged, &making);
         scene.validate()?;
         let expected = Scene::parse(
             "name = \"Work\"\nshow = 2\n\
@@ -336,6 +472,74 @@ mod tests {
                 "only one window of web can have a workspace"
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_for_a_project_has_its_files() -> Result<(), Box<dyn std::error::Error>> {
+        let apps = [
+            app("slicer", None, "slicer"),
+            app("web", None, "web"),
+            app("notes", None, "notes"),
+            app("game", None, "game"),
+        ];
+        let with = |mut window: Open, by_scene: Option<(&str, Document)>, given: &[&str]| {
+            if let What::App { documents, .. } = &mut window.what {
+                documents.by_scene = by_scene.map(|(id, what)| (id.to_owned(), what));
+                documents.given = given.iter().map(PathBuf::from).collect();
+            }
+            window
+        };
+        let lamp = "/home/a/lamp";
+        let parts = ["/home/a/lamp/a b.3mf", "/home/a/secret.txt", lamp];
+        let page = Document::Page("https://a.b/c".to_owned());
+        let far = Document::Path("/srv/x.md".into());
+        let mut big = with(window(1, "slicer", "slicer"), None, &parts);
+        big.share = 1.5;
+        let open = [
+            big,
+            // Another window of the same process.
+            with(window(0b10, "slicer", "slicer"), None, &parts),
+            with(window(0b10, "Odd name", "x"), Some(("web", page)), &[]),
+            with(window(0b10, "notes", "notes"), Some(("notes", far)), &[]),
+            // Not a program that can be given a file.
+            with(window(0b10, "game", "game"), None, &["/home/a/lamp/level"]),
+            terminal(0b10, lamp),
+            terminal(0b10, "/home/a/lamp/~x"),
+        ];
+        let making = Making {
+            apps: &apps,
+            home: Path::new("/home/a"),
+            project: Some(Path::new(lamp)),
+            can_open: &|id, _| id != "game",
+        };
+        let (scene, problems) = scene_of("Lamp", &open, None, |_| None, &making);
+        scene.validate()?;
+        let expected = Scene::parse(
+            "name = \"Lamp\"\nproject = \"~/lamp\"\n\
+             [[workspace]]\nnumber = 1\nmaster = \"a b.3mf\"\nsizes = { \"a b.3mf\" = 150 }\n\
+             open = [{ path = \"a b.3mf\", with = \"slicer\" }, { path = \".\", with = \"slicer\" }]\n\
+             [[workspace]]\nnumber = 2\nmaster = \"https://a.b/c\"\napps = [\"game\"]\n\
+             terminals = [\".\", \"~/lamp/~x\"]\nsizes = { \".\" = 146, \"~/lamp/~x\" = 146 }\n\
+             open = [{ page = \"https://a.b/c\", with = \"web\" }, { path = \"/srv/x.md\", with = \"notes\" }]\n",
+        )?;
+        assert_eq!(scene, expected);
+        assert_eq!(problems, Vec::<String>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn only_files_that_are_there_are_seen_in_a_command_line() -> io::Result<()> {
+        let dir = ScratchDir::new("scene-files")?;
+        let root = dir.canonicalize()?;
+        std::fs::write(root.join("a b.md"), "")?;
+        std::fs::write(root.join("-c"), "")?;
+        let url = format!("file://{}/a%20b.md", root.display());
+        let args = ["-c", "hunter2", "a b.md", url.as_str(), "https://a/", "."];
+        let args = args.map(str::to_owned);
+        let file = root.join("a b.md");
+        assert_eq!(files_in(&args, Some(&root)), [file.clone(), file, root]);
+        assert_eq!(files_in(&args[..3], None), Vec::<PathBuf>::new());
         Ok(())
     }
 

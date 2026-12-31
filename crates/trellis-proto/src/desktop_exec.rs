@@ -137,6 +137,29 @@ fn file_url(path: &str) -> String {
     url
 }
 
+/// The path in a `file:` URL of this computer, as programs are given it.
+#[must_use]
+pub fn path_of_file_url(url: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt as _;
+    let rest = url.strip_prefix("file://")?;
+    let text = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !text.starts_with('/') {
+        return None;
+    }
+    let mut path = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut digit = || char::from(bytes.next()?).to_digit(16);
+            let (high, low) = (digit()?, digit()?);
+            path.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            path.push(byte);
+        }
+    }
+    (!path.contains(&0)).then(|| std::ffi::OsString::from_vec(path).into())
+}
+
 /// Tokenizes with double/single quotes and backslash escapes; returns `(token, was_quoted)`.
 fn split_exec_tokens(exec: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
@@ -250,6 +273,23 @@ fn expand_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_url_leads_back_to_its_path() {
+        for path in ["/a/base plate.3mf", "/a/100%/\u{fc}b.md", "/"] {
+            let back = path_of_file_url(&file_url(path));
+            assert_eq!(back.as_deref(), Some(std::path::Path::new(path)));
+        }
+        for url in [
+            "file://other/a",
+            "https://a/b",
+            "file:///a%2",
+            "file:///a%zz",
+            "file:///%00",
+        ] {
+            assert_eq!(path_of_file_url(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn a_page_goes_where_an_address_can_go() {

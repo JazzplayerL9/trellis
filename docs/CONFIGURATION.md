@@ -609,8 +609,13 @@ open = [
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
-| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters and the sizes of the tiles. Not the documents, and not what runs in a terminal. |
+| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters and the sizes of the tiles. Not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`. |
+| `trellis-scene save --project ~/Projects/lamp Lamp` | A scene for that project: also the files and folders in it that programs were started with, for instance from your file manager. What a scene opened is saved in every case. |
+
+A file that you opened from a program's own menu cannot be seen from outside. Add it to the scene's
+file under `open`; `trellis-scene save` says which file that is. Files outside the project are left
+out, and no command line is ever saved.
 
 The launcher (`Super+R`) lists them too, as "Scene: 3D printing". A scene can have a shortcut, by the
 name of its file, in `trellis.toml`:
