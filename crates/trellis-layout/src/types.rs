@@ -15,8 +15,7 @@ pub struct Tile {
     /// The window manager's id of the window. A layout only hands it back in a [`Change`].
     pub id: u64,
     /// Least width and height the window can take, `0` for none, with the gap around it where
-    /// the layout has gaps. A layout gives it that much if it can: the built-in ones that share
-    /// by [`Info::shares`] do.
+    /// the layout has gaps. A layout gives it that much if it can, as the built-in ones do.
     pub min: (u32, u32),
     /// Greatest width and height, `0` for none. Reserved: the built-in layouts do not read it.
     pub max: (u32, u32),
@@ -34,6 +33,16 @@ impl Tile {
             min: (0, 0),
             max: (0, 0),
             weight: 1.0,
+        }
+    }
+
+    /// The same with x and y exchanged, for a layout that arranges a transposed area.
+    #[must_use]
+    pub const fn transposed(self) -> Self {
+        Self {
+            min: (self.min.1, self.min.0),
+            max: (self.max.1, self.max.0),
+            ..self
         }
     }
 }

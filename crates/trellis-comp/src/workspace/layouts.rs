@@ -21,6 +21,9 @@ use trellis_proto::{LayoutId, Rect};
 
 use super::{CompositorCore, ManagedOutput};
 
+/// What is left of a tile beside a window that needs much room (sway's least sizes).
+const LEAST_TILE: (u32, u32) = (75, 50);
+
 /// What the core keeps about layouts.
 #[derive(Debug, Clone)]
 pub(super) struct LayoutHost {
@@ -129,7 +132,9 @@ impl CompositorCore {
             .iter()
             .map(|&id| Tile {
                 weight: self.tile_share(id),
-                min: self.windows.get(&id).map_or((0, 0), |win| win.least),
+                min: self.windows.get(&id).map_or(LEAST_TILE, |win| {
+                    (win.least.0.max(LEAST_TILE.0), win.least.1.max(LEAST_TILE.1))
+                }),
                 ..Tile::new(id)
             })
             .collect();

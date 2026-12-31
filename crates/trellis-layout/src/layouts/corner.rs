@@ -11,14 +11,18 @@
 //!   column is long (the whole height) and the row is as wide as the master. With the option
 //!   `long = "row"` the row has the whole width and the column the master's height.
 //! - Column windows share its height equally, row windows share its width equally.
+//!   A window that needs more room gets it, if there is enough.
 //! - Two windows: the master has the whole height and the other is the column. One window has
 //!   the whole area, or with [`Fill::Keep`] the master's width in the middle.
 
 use trellis_proto::{LayoutId, Rect};
 
-use crate::geometry::{Axis, centered, mirrored_x, mirrored_y, share_px, split_both, stack_equal};
+use crate::geometry::{
+    Axis, centered, first_at_least, least_for, least_for_all, mirrored_x, mirrored_y, share_px,
+    split_both, stack_fitting,
+};
 use crate::registry::Layout;
-use crate::types::{Fill, Info, Input, LayoutError, MasterAt, Placement};
+use crate::types::{Fill, Info, Input, LayoutError, MasterAt, Placement, Tile};
 
 /// The corner the master is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,7 +54,24 @@ pub const CORNER_SE: LayoutId = super::id("corner_se");
 fn north_west(input: &Input<'_>) -> Vec<Rect> {
     let area = input.area;
     let count = input.tiles.len();
-    let master_width = share_px(area.width, input.params.master_share);
+    let long_row = input.params.option_text("long") == Some("row");
+    let master = input.tiles.get(..1).unwrap_or_default();
+    let beside: Vec<&Tile> = input.tiles.iter().skip(1).step_by(2).collect();
+    let under: Vec<&Tile> = input.tiles.iter().skip(2).step_by(2).collect();
+    let across = Axis::Horizontal;
+    let down = Axis::Vertical;
+    // The short strip is as long as the master, so its windows have to fit there too.
+    let (wide, tall) = if long_row {
+        (0, least_for_all(down, beside.iter().copied()))
+    } else {
+        (least_for_all(across, under.iter().copied()), 0)
+    };
+    let master_width = first_at_least(
+        area.width,
+        share_px(area.width, input.params.master_share),
+        least_for(across, master).max(wide),
+        least_for(across, beside.iter().copied()),
+    );
     match count {
         0 => return Vec::new(),
         1 if input.params.fill == Fill::Keep => {
@@ -63,9 +84,13 @@ fn north_west(input: &Input<'_>) -> Vec<Rect> {
         }
         _ => {}
     }
-    let master_height = share_px(area.height, input.params.master_share);
+    let master_height = first_at_least(
+        area.height,
+        share_px(area.height, input.params.master_share),
+        least_for(down, master).max(tall),
+        least_for(down, under.iter().copied()),
+    );
     let (left, right) = split_both(area, Axis::Horizontal, master_width);
-    let long_row = input.params.option_text("long") == Some("row");
     let (master, column, row) = if long_row {
         let (top, row) = split_both(area, Axis::Vertical, master_height);
         let (master, column) = split_both(top, Axis::Horizontal, master_width);
@@ -75,9 +100,8 @@ fn north_west(input: &Input<'_>) -> Vec<Rect> {
         (master, right, row)
     };
     let others = count.saturating_sub(1);
-    let in_column = others.div_ceil(2);
-    let mut columns = stack_equal(column, Axis::Vertical, in_column).into_iter();
-    let mut rows = stack_equal(row, Axis::Horizontal, others.saturating_sub(in_column)).into_iter();
+    let mut columns = stack_fitting(column, down, beside).into_iter();
+    let mut rows = stack_fitting(row, across, under).into_iter();
     let mut rects = vec![master];
     for index in 0..others {
         let next = if index % 2 == 0 {

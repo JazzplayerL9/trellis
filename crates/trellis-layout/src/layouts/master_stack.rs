@@ -22,8 +22,8 @@
 use trellis_proto::{LayoutId, Rect};
 
 use crate::geometry::{
-    Axis, centered, least_for, mirrored_x, mirrored_y, share_px, split, split_both, stack_at_least,
-    stack_tiles, transposed,
+    Axis, centered, first_at_least, least_for, mirrored_x, mirrored_y, share_px, split, split_both,
+    stack_at_least, stack_tiles, transposed,
 };
 use crate::registry::Layout;
 use crate::types::{Fill, Info, Input, LayoutError, MasterAt, Placement, Tile};
@@ -80,14 +80,12 @@ pub fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
     let (block, rest) = if masters == 0 {
         split(area, Axis::Horizontal, 0)
     } else if others > 0 {
-        let highest = least.iter().copied().fold(area.width, u32::saturating_sub);
-        let lowest = least_for(Axis::Horizontal, master_tiles);
-        let fits = lowest <= highest && highest > 0;
-        let block_width = if fits {
-            block_width.clamp(lowest, highest)
-        } else {
-            block_width
-        };
+        let block_width = first_at_least(
+            area.width,
+            block_width,
+            least_for(Axis::Horizontal, master_tiles),
+            least.iter().copied().fold(0, u32::saturating_add),
+        );
         split_both(area, Axis::Horizontal, block_width)
     } else if input.params.fill == Fill::Keep {
         let least = least_for(Axis::Horizontal, master_tiles);
@@ -107,15 +105,7 @@ pub fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
 
 /// [`masters_left`] with x and y exchanged: the masters at the top.
 fn masters_top(input: &Input<'_>) -> Vec<Rect> {
-    let turned: Vec<Tile> = input
-        .tiles
-        .iter()
-        .map(|tile| Tile {
-            min: (tile.min.1, tile.min.0),
-            max: (tile.max.1, tile.max.0),
-            ..*tile
-        })
-        .collect();
+    let turned: Vec<Tile> = input.tiles.iter().map(|tile| tile.transposed()).collect();
     let area = transposed(input.area);
     let turned = Input {
         area,

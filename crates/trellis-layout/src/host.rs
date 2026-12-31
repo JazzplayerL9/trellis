@@ -368,10 +368,20 @@ mod tests {
             "center",
             "columns",
             "rows",
+            "fair",
+            "fair_horizontal",
+            "dwindle",
+            "spiral",
+            "corner_nw",
+            "corner_se",
+            "magnifier",
         ] {
             for count in 2..=5_u64 {
                 for big in 0..count {
                     let mut tiles = tiles(count);
+                    for tile in &mut tiles {
+                        tile.min = (75, 50);
+                    }
                     let index = usize::try_from(big).unwrap_or_default();
                     if let Some(tile) = tiles.get_mut(index) {
                         tile.min = (1000, 600);
@@ -385,17 +395,21 @@ mod tests {
                     );
                     let area =
                         |rect: &Rect| (u64::from(rect.width) + 8) * (u64::from(rect.height) + 8);
+                    tested += 1;
+                    if id == "magnifier" {
+                        // Its windows overlap.
+                        continue;
+                    }
                     let all = gaps.area(WORK);
                     assert_eq!(
                         arranged.rects.iter().map(area).sum::<u64>(),
                         u64::from(all.width) * u64::from(all.height),
                         "{id}, {big} of {count}: holes or overlaps"
                     );
-                    tested += 1;
                 }
             }
         }
-        assert_eq!(tested, 7 * 14);
+        assert_eq!(tested, 14 * 14);
         Ok(())
     }
 

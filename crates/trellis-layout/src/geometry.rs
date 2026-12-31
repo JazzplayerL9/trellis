@@ -254,6 +254,41 @@ const fn least_along(tile: &Tile, axis: Axis) -> u32 {
     }
 }
 
+/// Cuts `area` along `axis` into equal pieces, one per tile, by least size.
+#[must_use]
+pub fn stack_fitting<'a>(
+    area: Rect,
+    axis: Axis,
+    tiles: impl IntoIterator<Item = &'a Tile>,
+) -> Vec<Rect> {
+    let least: Vec<u32> = tiles
+        .into_iter()
+        .map(|tile| least_along(tile, axis))
+        .collect();
+    stack_at_least(area, axis, &vec![1.0; least.len()], &least)
+}
+
+/// `first`, the length of the first of two pieces of `length`, moved as little as it takes for
+/// both to have their least length, one pixel at the very least. As it is if there is no room for
+/// both.
+#[must_use]
+pub fn first_at_least(length: u32, first: u32, least: u32, least_of_other: u32) -> u32 {
+    let least = least.max(1);
+    match length.checked_sub(least_of_other.max(1)) {
+        Some(highest) if least <= highest => first.clamp(least, highest),
+        _ => first,
+    }
+}
+
+/// The least length along `axis` that is enough for all of `tiles` one after the other.
+#[must_use]
+pub fn least_for_all<'a>(axis: Axis, tiles: impl IntoIterator<Item = &'a Tile>) -> u32 {
+    tiles
+        .into_iter()
+        .map(|tile| least_along(tile, axis))
+        .fold(0, u32::saturating_add)
+}
+
 /// The least length along `axis` that is enough for each of `tiles`.
 #[must_use]
 pub fn least_for<'a>(axis: Axis, tiles: impl IntoIterator<Item = &'a Tile>) -> u32 {

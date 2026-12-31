@@ -12,7 +12,7 @@
 
 use trellis_proto::LayoutId;
 
-use crate::geometry::{Axis, centered, share_px, stack_equal};
+use crate::geometry::{Axis, centered, share_px, stack_fitting};
 use crate::registry::Layout;
 use crate::types::{Info, Input, LayoutError, MasterAt, Placement};
 
@@ -41,12 +41,22 @@ impl Layout for Magnifier {
         }
         let front = input.focused.filter(|at| *at < count).unwrap_or(0);
         let side = input.params.master_share.max(0.0).sqrt();
+        let front_least = input.tiles.get(front).map_or((0, 0), |tile| tile.min);
         let middle = centered(
             area,
-            share_px(area.width, side),
-            share_px(area.height, side),
+            share_px(area.width, side).max(front_least.0),
+            share_px(area.height, side).max(front_least.1),
         );
-        let strips = stack_equal(area, Axis::Vertical, count.saturating_sub(1));
+        let strips = stack_fitting(
+            area,
+            Axis::Vertical,
+            input
+                .tiles
+                .iter()
+                .cycle()
+                .skip(front.saturating_add(1))
+                .take(count.saturating_sub(1)),
+        );
         let mut rects = vec![area; count];
         for (offset, strip) in (1..count).zip(strips) {
             let index = front.saturating_add(offset) % count;
