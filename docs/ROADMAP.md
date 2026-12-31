@@ -112,9 +112,9 @@ For the AI, in this order:
 - [x] The stay-awake cup always on the bar, with clicks and a menu, and levels that end by themselves (`trellis-awake on --for 1h`) (headless-tested; hardware check pending)
 - [x] Dark screen while awake (`privacy.screen_off_awake_secs`, `trellis-awake blank`, `Super+Shift+B`; wakes unlocked with stay-awake on, locked with it off) and the battery valve that turns the `sleep` level off (headless-tested; hardware check pending)
 - [x] Night light: `[night_light]`, `trellis-night`, `Super+Shift+N`; the display's gamma table with a drawn fallback, on the clock of the day and night wallpaper (tested without a screen; hardware check pending)
-- [x] Scenes: `~/.config/trellis/scenes/NAME.toml`, `trellis-scene start NAME`, the AI's `start_scene` (tested without a screen; hardware check pending)
+- [x] Scenes: `~/.config/trellis/scenes/NAME.toml`, `trellis-scene start NAME`, the AI's `start_scene`
 - [x] Scenes in the launcher (`Super+R`)
-- [x] Scenes: a shortcut (`[keys.scenes]`), `trellis-scene save NAME` makes one of what is open (tested without a screen)
+- [x] Scenes: a shortcut (`[keys.scenes]`), `trellis-scene save NAME` makes one of what is open
 - [ ] Scenes, the rest: saving one from the launcher or by asking the AI
 - [x] Privacy Blackout, what exists today: AI connections cut, running replies and Workshop batches stopped, screen capture and window list refused, note popup refused, automatic while locked
 - [ ] Privacy Blackout, the rest: PipeWire microphone teardown, cgroup v2 freezer, AT-SPI cutoff and clipboard masking (once the AI can use either)
