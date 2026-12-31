@@ -695,3 +695,4 @@ No code was copied.
 | **sway** (`sway/tree/arrange.c`, `sway/tree/view.c`) | MIT *(behaviour only; zero code copied)* | A window smaller than its tile stands in the middle; gaps give way before a tile is smaller than 100 x 60. |
 | **Hyprland** (`MasterAlgorithm.cpp`, `DwindleAlgorithm.cpp`) | BSD-3-Clause *(read, not followed)* | A window whose greatest size is below its tile is made floating. It would leave the user's order. |
 | **sway** (`sway/input/seatop_move_tiling.c`) | MIT *(behaviour only; zero code copied)* | A dragged tile is lifted after 9 pixels, and a rectangle shows where it goes. Here the tiles change places at once, as before, and the outline marks the place. |
+| **Hyprland** (`MasterAlgorithm.cpp`, `DwindleAlgorithm.cpp`: `resizeTarget`) | BSD-3-Clause *(behaviour only; zero code copied)* | The keys move a border the way their arrow points. Until 2026-12-31 they made a tile larger or smaller, as in i3 and sway. |

@@ -176,9 +176,10 @@ reached when no tile is on that side, by where their middles lie. With one windo
 left and up go to the previous window and right and down to the next. At the edge of a screen
 the arrow goes on to the screen beside it. The gaps may be as wide as `inner_gap_px` allows.
 
-`Super+Ctrl` + arrow changes the size by 5 % of the screen: right and down make the window larger,
-left and up smaller, whichever side its neighbour is on. A tile keeps at least a tenth of what it
-shares with that neighbour. `Super+Ctrl+E` gives all tiles the same size again, and pressed once
+`Super+Ctrl` + arrow moves a border of the tile by 5 % of the screen, the way the arrow points: the
+border to its right or below it, or the one on the other side if the tile is the last there. A
+floating window gets larger with right and down, smaller with left and up. A tile keeps at least a
+tenth of what it shares with its neighbour. `Super+Ctrl+E` gives all tiles the same size again, and pressed once
 more the master area the size of `mfact`. The sizes are kept over a reload and saved in a scene.
 
 A window that says it needs more room than its tile gets it, if the screen has enough. The others make
