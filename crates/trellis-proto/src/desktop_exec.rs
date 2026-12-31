@@ -65,9 +65,25 @@ pub fn expand_exec(exec: &str, ctx: &ExecContext) -> Vec<String> {
 pub fn expand_exec_for_file(exec: &str, ctx: &ExecContext, file: &Path) -> Option<Vec<String>> {
     let path = file.to_str().filter(|_| file.is_absolute())?;
     let names = FileNames {
-        path,
+        path: Some(path),
         url: &file_url(path),
     };
+    expand_exec_with(exec, ctx, names)
+}
+
+/// [`expand_exec_for_file`] with the address of a web page, which only `%u` and `%U` can stand
+/// for: `None` for an application that takes files alone.
+#[must_use]
+pub fn expand_exec_for_page(exec: &str, ctx: &ExecContext, page: &str) -> Option<Vec<String>> {
+    let web = page.starts_with("https://") || page.starts_with("http://");
+    let names = FileNames {
+        path: None,
+        url: page,
+    };
+    web.then(|| expand_exec_with(exec, ctx, names)).flatten()
+}
+
+fn expand_exec_with(exec: &str, ctx: &ExecContext, names: FileNames<'_>) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut times = 0_usize;
     for (token, quoted) in split_exec_tokens(exec) {
@@ -100,10 +116,10 @@ fn is_file_argument(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
-/// The two ways to name a file.
+/// The two ways to name a file. A web page has no path.
 #[derive(Clone, Copy)]
 struct FileNames<'a> {
-    path: &'a str,
+    path: Option<&'a str>,
     url: &'a str,
 }
 
@@ -203,7 +219,11 @@ fn expand_token(
             Some('%') | None => result.push('%'),
             Some(code @ ('f' | 'F' | 'u' | 'U')) if file.is_some() => {
                 let is_path = matches!(code, 'f' | 'F');
-                result.push_str(file.map_or("", |f| if is_path { f.path } else { f.url }));
+                let name = file.and_then(|f| if is_path { f.path } else { Some(f.url) });
+                let Some(name) = name else {
+                    return 0;
+                };
+                result.push_str(name);
                 times = times.saturating_add(1);
             }
             // File/URL codes without a file: the whole argument is meaningless.
@@ -230,6 +250,20 @@ fn expand_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_goes_where_an_address_can_go() {
+        let with = |exec: &str, page| expand_exec_for_page(exec, &ExecContext::default(), page);
+        let page = "https://example.org/a?b=%20c";
+        let expected = Some(vec!["web".to_owned(), page.to_owned()]);
+        assert_eq!(with("web %U", page), expected);
+        assert_eq!(with("web %u", page), expected);
+        for exec in ["web %f", "web %F", "web", "sh -c \"web %u\""] {
+            assert_eq!(with(exec, page), None, "{exec}");
+        }
+        assert_eq!(with("web %U", "file:///etc/passwd"), None);
+        assert_eq!(with("web %U", "--version"), None);
+    }
 
     #[test]
     fn a_file_is_one_argument_exactly_once() {

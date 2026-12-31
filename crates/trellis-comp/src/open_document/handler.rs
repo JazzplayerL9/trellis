@@ -11,7 +11,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use trellis_proto::desktop_apps::{InstalledApp, find_app, find_app_for_file};
+use trellis_proto::desktop_apps::{InstalledApp, find_app, find_app_for_file, find_app_for_page};
 
 /// Largest list read.
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
@@ -72,16 +72,30 @@ impl Handlers {
     /// command line contains `file` once.
     #[must_use]
     pub fn for_file(&self, mimes: &[&str], file: &Path) -> Option<InstalledApp> {
-        mimes.iter().find_map(|mime| {
-            let found = self.associations(mime);
-            let others = found.others.iter().filter(|id| !found.removed.contains(id));
-            found
-                .defaults
-                .iter()
-                .chain(others)
-                .take(MAX_TRIED)
-                .find_map(|id| find_app_for_file(&self.app_dirs, id, file))
+        mimes
+            .iter()
+            .find_map(|mime| self.first_for(mime, |id| find_app_for_file(&self.app_dirs, id, file)))
+    }
+
+    /// The application for web pages, with the address `page` in its command line.
+    #[must_use]
+    pub fn for_page(&self, page: &str) -> Option<InstalledApp> {
+        let scheme = page.split_once("://")?.0;
+        self.first_for(&format!("x-scheme-handler/{scheme}"), |id| {
+            find_app_for_page(&self.app_dirs, id, page)
         })
+    }
+
+    /// The first application for `mime` that `start` finds a command line for.
+    fn first_for(
+        &self,
+        mime: &str,
+        start: impl Fn(&str) -> Option<InstalledApp>,
+    ) -> Option<InstalledApp> {
+        let found = self.associations(mime);
+        let others = found.others.iter().filter(|id| !found.removed.contains(id));
+        let all = found.defaults.iter().chain(others).take(MAX_TRIED);
+        all.into_iter().find_map(|id| start(id))
     }
 
     fn associations(&self, mime: &str) -> Associations {

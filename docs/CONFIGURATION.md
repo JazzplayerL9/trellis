@@ -570,6 +570,40 @@ number = 4
 terminals = ["~", "~/Projects"]            # one terminal in each folder
 ```
 
+A scene can also belong to a project and open its files, folders and web pages. `lamp.toml`:
+
+```toml
+name = "Lamp"
+project = "~/Projects/lamp"                # paths below that begin with neither / nor ~ are in it
+
+[[workspace]]
+number = 1
+open = [
+    { path = "lamp.3mf", with = "com.orcaslicer.OrcaSlicer" },   # a file, and what opens it
+    { path = "todo.md" },                                        # a plain document: your default program
+]
+
+[[workspace]]
+number = 2
+terminals = ["."]                          # in the project's folder
+open = [
+    { path = "." },                        # the folder, in your file manager
+    { page = "https://example.org/lamps" },
+]
+```
+
+- `with` is a desktop-file id, like those in `apps`. Without it, text, PDF, pictures and office files
+  open in your default program, folders in your file manager and pages in your browser. Any other
+  file needs `with`, because opening it may run something.
+- `master` and `sizes` name a file or page by its `path` or `page`, as written there.
+- A file that is missing is named, and the rest starts. A file that is open already is not opened
+  again if the scene opened it, or if its program was started with it. If you opened it from the
+  program's own menu, Trellis cannot know; it is handed to the program once more.
+- What you had not saved, and where you were in a file, is up to each program.
+- The scene stays with your settings and is never read from the project's folder, so a project from
+  somebody else cannot start anything.
+- When the AI starts a scene, the files, folders and pages are left out for now.
+
 | Command | What it does |
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |

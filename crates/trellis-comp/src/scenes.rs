@@ -19,6 +19,7 @@
 //! Two files in `$XDG_RUNTIME_DIR/trellis`, as for `trellis-awake`: the command writes
 //! [`REQUEST_FILE`] with a number of its own and waits for that number in [`ANSWER_FILE`].
 
+mod items;
 mod save;
 
 use std::ffi::{OsStr, OsString};
@@ -36,6 +37,7 @@ use trellis_proto::scene::{self, Scene, SceneWorkspace, TERMINAL};
 use crate::ai_actions::{TERMINAL as APP_TERMINAL, app_command, app_env};
 use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component};
 use crate::launcher::program_on_path;
+use crate::open_document::handler::Handlers;
 use crate::stay_awake::{read_capped, take_capped};
 use crate::tags::TagMask;
 use crate::terminal_app::RUNNER_PROGRAM;
@@ -87,6 +89,8 @@ pub struct SceneServer {
     /// Where the scene files are.
     dir: PathBuf,
     app_dirs: Vec<PathBuf>,
+    /// The user's default applications.
+    handlers: Handlers,
     runner: SystemdScopeRunner,
     /// Prepended to an application's command line, as for the launcher.
     app_wrapper: Vec<String>,
@@ -105,6 +109,7 @@ impl SceneServer {
         Some(Self {
             dir: scene::scenes_dir(config.parent()?),
             app_dirs: application_dirs(),
+            handlers: Handlers::live(application_dirs()),
             runner: SystemdScopeRunner::new(&installed),
             app_wrapper: if installed("trellis-shell") {
                 vec!["trellis-shell".to_owned(), "--exec-app".to_owned()]
@@ -120,6 +125,7 @@ impl SceneServer {
     pub fn isolated(dir: PathBuf, app_dirs: Vec<PathBuf>, home: PathBuf) -> Self {
         Self {
             dir,
+            handlers: Handlers::new(&[], app_dirs.clone()),
             app_dirs,
             runner: SystemdScopeRunner::new(&|_| false),
             app_wrapper: Vec::new(),
@@ -202,6 +208,7 @@ impl SceneServer {
                 move_windows: allowed.allows(ActionGroup::Move),
                 switch_view: allowed.allows(ActionGroup::Tags),
                 arrange: allowed.allows(ActionGroup::Arrange),
+                open_items: false,
             };
             // What is wrong may quote the file.
             let scene = scene::load(&self.dir, id).map_err(|_| {
@@ -322,7 +329,10 @@ impl SceneServer {
             for app in &place.apps {
                 self.app(server, app, place, tags, &mut told);
             }
-            self.terminals(server, place, tags, &mut told);
+            for item in &place.open {
+                self.item(server, scene, item, place, tags, &mut told);
+            }
+            self.terminals(server, scene, place, tags, &mut told);
         }
         if let Some(tags) = scene
             .show
@@ -422,6 +432,7 @@ impl SceneServer {
     fn terminals(
         &self,
         server: &mut HeadlessWaylandServer,
+        scene: &Scene,
         place: &SceneWorkspace,
         tags: TagMask,
         told: &mut Told,
@@ -446,7 +457,7 @@ impl SceneServer {
         }
         let master = place.master() == Some(TERMINAL);
         for (index, text) in place.terminals.iter().enumerate().skip(there) {
-            let folder = scene::folder_path(text, &self.home);
+            let folder = scene.path_of(text, &self.home);
             if !folder.is_dir() {
                 told.problems
                     .push(format!("a folder for {} is missing", place.number));
@@ -556,6 +567,10 @@ pub fn menu_data_dirs(
 
 /// What a scene may do besides opening windows out of the way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "permissions that do not depend on each other"
+)]
 pub struct May {
     /// Move windows that are open already.
     pub move_windows: bool,
@@ -563,6 +578,9 @@ pub struct May {
     pub switch_view: bool,
     /// Set layouts.
     pub arrange: bool,
+    /// Open the scene's files, folders and pages. Not for the AI: it could have changed a file
+    /// that the user would be asked about otherwise ([`crate::open_document`]).
+    pub open_items: bool,
 }
 
 impl May {
@@ -571,6 +589,7 @@ impl May {
         move_windows: true,
         switch_view: true,
         arrange: true,
+        open_items: true,
     };
 }
 

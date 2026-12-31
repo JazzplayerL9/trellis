@@ -306,11 +306,11 @@ impl Scene {
     #[must_use]
     pub fn path_of(&self, text: &str, home: &Path) -> PathBuf {
         let whole = text.starts_with('/') || text.starts_with('~');
-        match self.project.as_deref().filter(|_| !whole) {
+        self.project.as_deref().filter(|_| !whole).map_or_else(
+            || folder_path(text, home),
             // `components` takes the `.` out.
-            Some(project) => folder_path(project, home).join(text).components().collect(),
-            None => folder_path(text, home),
-        }
+            |project| folder_path(project, home).join(text).components().collect(),
+        )
     }
 
     /// How many programs, documents and terminals it has.

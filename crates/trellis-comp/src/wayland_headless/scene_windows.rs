@@ -265,6 +265,19 @@ impl HeadlessWaylandState {
         })
     }
 
+    /// A window that came for `what`, or one of a program that was started with `argument`.
+    pub(crate) fn window_with(&self, what: &Wanted, argument: &str) -> Option<u64> {
+        let came = self.windows_that_came(&what.id).into_iter().next();
+        let url = what.argv.iter().find(|arg| arg.starts_with("file://"));
+        let has_it = |pid| {
+            process_fits(pid, &what.argv)
+                && crate::reload::resolve_client_cmdline(pid)
+                    .is_some_and(|args| args.iter().any(|a| a == argument || Some(a) == url))
+        };
+        let fits = |id| self.process_of_window(id).is_some_and(has_it);
+        came.or_else(|| self.core.window_named(&what.names, TagMask::ALL, fits))
+    }
+
     /// How many terminals there are on `tags`.
     pub(crate) fn terminals_on(&self, names: &[String], tags: TagMask) -> usize {
         let mut all = self.core.windows_named_on(names, tags);

@@ -183,6 +183,93 @@ fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Pat
     Ok(())
 }
 
+/// A scene with a project opens its files, folder and page once each, where they belong.
+fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let project = dir.join("home/Projects/lamp");
+    std::fs::create_dir_all(&project)?;
+    for name in ["lamp.3mf", "base plate.3mf", "todo.md", "odd.xyz"] {
+        std::fs::write(project.join(name), "Buy a bulb.\n")?;
+    }
+    let log = dir.join("opened");
+    let opened = || std::fs::read_to_string(&log).unwrap_or_default();
+    for (app, code) in [
+        ("parts", "%f"),
+        ("pages", "%u"),
+        ("files", "%F"),
+        ("texts", "%U"),
+    ] {
+        let program = dir.join(app);
+        let script = format!("#!/bin/sh\necho \"{app} $# $1\" >> {}\n", log.display());
+        install_executable(&program, script.as_bytes())?;
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName={app}\nExec={} {code}\n",
+            program.display()
+        );
+        std::fs::write(dir.join(format!("applications/{app}.desktop")), entry)?;
+    }
+    std::fs::write(
+        dir.join("applications/mimeapps.list"),
+        "[Default Applications]\ninode/directory=files.desktop\n\
+         text/markdown=texts.desktop\nx-scheme-handler/https=pages.desktop\n",
+    )?;
+    std::fs::write(
+        dir.join("scenes/lamp.toml"),
+        "name = \"Lamp\"\nproject = \"~/Projects/lamp\"\n[[workspace]]\nnumber = 6\nopen = [\n\
+         { path = \"lamp.3mf\", with = \"parts\" },\n\
+         { path = \"base plate.3mf\", with = \"parts\" },\n\
+         { path = \"todo.md\" },\n{ path = \".\" },\n\
+         { page = \"https://example.org/a?b=1\" },\n\
+         { path = \"gone.3mf\", with = \"parts\" },\n{ path = \"odd.xyz\" },\n\
+         { path = \"lamp.3mf\", with = \"pages\" },\n{ page = \"https://a.b/\", with = \"parts\" },\n]\n",
+    )?;
+    // Not for the AI yet.
+    let by_ai = scenes.start_or_list(&mut *desk.server()?, "lamp")?;
+    check(!by_ai.contains("Starting") && opened().is_empty(), by_ai)?;
+
+    let told = command(desk, scenes, dir, &["start", "lamp"])??;
+    check(
+        told.contains(
+            "Starting: lamp.3mf on 6, base plate.3mf on 6, todo.md on 6, \
+             the project's folder on 6, https://example.org/a?b=1 on 6, lamp.3mf on 6\n",
+        ) && told.contains("gone.3mf is missing")
+            && told.contains("odd.xyz needs the program it opens with")
+            && told.contains("https://a.b/ cannot be opened with parts"),
+        &told,
+    )?;
+    wait_until("the files", || Ok(opened().lines().count() == 6))?;
+    let at = project.display();
+    for line in [
+        format!("parts 1 {at}/lamp.3mf"),
+        format!("parts 1 {at}/base plate.3mf"),
+        format!("texts 1 file://{at}/todo.md"),
+        format!("files 1 {at}"),
+        "pages 1 https://example.org/a?b=1".to_owned(),
+    ] {
+        check(
+            opened().lines().any(|one| one == line),
+            format!("{line}: {}", opened()),
+        )?;
+    }
+    let mut open = Vec::new();
+    for app in ["parts", "parts", "texts", "files", "pages", "pages"] {
+        open.push(desk.open(app)?);
+    }
+    let there = windows(desk)?;
+    for app in ["parts", "texts", "files", "pages"] {
+        check(
+            there.contains(&(app.to_owned(), 1 << 5)),
+            format!("{app} is not on 6: {there:?}"),
+        )?;
+    }
+    let again = command(desk, scenes, dir, &["start", "lamp"])??;
+    check(!again.contains("Starting"), again)?;
+    check(opened().lines().count() == 6, opened())?;
+    for window in &open {
+        desk.close(window)?;
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "started by the test above, in an environment of its own"]
 fn inside() -> TestResult {
@@ -271,6 +358,7 @@ fn inside() -> TestResult {
     let refused = scenes.start(&mut *desk.server()?, "pipe", May::ALL);
     check(refused.is_err(), "a pipe was read")?;
     check(starts().lines().count() == 2, starts())?;
+    check_project(&mut desk, &mut scenes, &dir)?;
     desk.close(&slicer)?;
     desk.close(&mine)?;
     Ok(())
