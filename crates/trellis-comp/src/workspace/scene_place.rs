@@ -8,7 +8,7 @@
 use trellis_proto::LayoutId;
 use trellis_proto::ai_actions::WindowMove;
 
-use super::{CompositorCore, layouts};
+use super::CompositorCore;
 use crate::tags::TagMask;
 
 impl CompositorCore {
@@ -39,44 +39,63 @@ impl CompositorCore {
             .map_or(0, |at| at.saturating_add(1))
     }
 
-    /// Of the windows named like one of `names` (in lower case) the one on `tags`, or else the
-    /// one that had the focus last, or else any.
+    /// Of the windows named like one of `names` (in lower case) that `fits` accepts: the one on
+    /// `tags`, or else the one that had the focus last, or else any.
     #[must_use]
-    pub fn window_named(&self, names: &[String], tags: TagMask) -> Option<u64> {
-        let is_meant = |id: &u64| {
-            self.windows.get(id).is_some_and(|win| {
-                !win.is_scratchpad_hidden() && names.contains(&win.app_id.to_lowercase())
-            })
-        };
+    pub fn window_named(
+        &self,
+        names: &[String],
+        tags: TagMask,
+        fits: impl Fn(u64) -> bool,
+    ) -> Option<u64> {
+        let meant: Vec<u64> = self
+            .window_order
+            .iter()
+            .copied()
+            .filter(|&id| self.is_named(id, names) && fits(id))
+            .collect();
         let there = |id: &u64| {
             self.windows
                 .get(id)
                 .is_some_and(|win| win.tags.intersects(tags))
         };
-        let order = || self.window_order.iter().copied().filter(is_meant);
-        order()
+        let recent = || self.focus_history.iter().rev().copied();
+        meant
+            .iter()
+            .copied()
             .find(there)
-            .or_else(|| self.focus_history.iter().rev().copied().find(is_meant))
-            .or_else(|| order().next())
+            .or_else(|| recent().find(|id| meant.contains(id)))
+            .or_else(|| meant.first().copied())
     }
 
-    /// How many windows on `tags` are named like one of `names` (in lower case).
+    fn is_named(&self, id: u64, names: &[String]) -> bool {
+        self.windows.get(&id).is_some_and(|win| {
+            !win.is_scratchpad_hidden() && names.contains(&win.app_id.to_lowercase())
+        })
+    }
+
+    /// The windows on `tags` that are named like one of `names` (in lower case).
     #[must_use]
-    pub fn count_named(&self, names: &[String], tags: TagMask) -> usize {
-        self.windows
-            .values()
-            .filter(|win| win.tags.intersects(tags) && names.contains(&win.app_id.to_lowercase()))
-            .count()
+    pub fn windows_named_on(&self, names: &[String], tags: TagMask) -> Vec<u64> {
+        let here = |id: &u64| {
+            self.windows
+                .get(id)
+                .is_some_and(|win| win.tags.intersects(tags))
+        };
+        let order = self.window_order.iter().copied();
+        order
+            .filter(|id| here(id) && self.is_named(*id, names))
+            .collect()
     }
 
     /// Sets the layout of `tags` on `output`, whether or not they are shown. `false`, having
     /// changed nothing, if there is no such output or layout.
     pub fn set_layout_of(&mut self, output: &str, tags: TagMask, layout: LayoutId) -> bool {
-        if !self.layouts.registry.contains(layout) {
-            // Written by hand; it may be another word for one.
-            let meant = layouts::known_or_tile(&self.layouts.registry, layout);
-            return meant != LayoutId::TILE && self.set_layout_of(output, tags, meant);
-        }
+        // Written by hand; it may be another word for one.
+        let known = Some(layout).filter(|&id| self.layouts.registry.contains(id));
+        let Some(layout) = known.or_else(|| self.layouts.registry.resolve(layout.as_str())) else {
+            return false;
+        };
         let Some((_, shown)) = self.output_view(Some(output)) else {
             return false;
         };
@@ -159,15 +178,19 @@ mod tests {
         let (a, b) = (open(&mut core, "Web"), open(&mut core, "web"));
         let names = ["web".to_owned()];
         assert_eq!(
-            core.window_named(&names, four),
+            core.window_named(&names, four, |_| true),
             Some(b),
             "the last one used"
         );
         assert!(core.settle_in_scene(a, four, false));
         assert_eq!(core.focused_window_id(), Some(b));
-        assert_eq!(core.window_named(&names, four), Some(a), "the one there");
-        assert_eq!(core.count_named(&names, four), 1);
-        assert_eq!(core.window_named(&["x".to_owned()], four), None);
+        assert_eq!(
+            core.window_named(&names, four, |_| true),
+            Some(a),
+            "the one there"
+        );
+        assert_eq!(core.windows_named_on(&names, four), [a]);
+        assert_eq!(core.window_named(&names, four, |_| false), None);
 
         assert!(core.set_layout_of("eDP-1", four, LayoutId::MONOCLE));
         assert_eq!(core.primary_output_view().1, LayoutId::TILE);

@@ -97,7 +97,15 @@ pub fn terminal_names() -> Vec<String> {
         let name = std::path::Path::new(&program).file_name()?;
         Some(name.to_str()?.to_lowercase())
     };
-    terminal_programs().into_iter().filter_map(name).collect()
+    let other = [
+        "footclient",
+        "org.kde.konsole",
+        "org.wezfurlong.wezterm",
+        "com.mitchellh.ghostty",
+    ];
+    let mut names: Vec<String> = terminal_programs().into_iter().filter_map(name).collect();
+    names.extend(other.map(str::to_owned));
+    names
 }
 
 impl HeadlessWaylandServer {

@@ -572,8 +572,10 @@ terminals = ["~", "~/Projects"]            # one terminal in each folder
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
 
-You can also ask the AI: "start my 3D printing scene". It needs `"launch"` in `[ai.actions]`, it
-cannot make or change scenes, and it cannot start one after reading from the web.
+You can also ask the AI: "start my 3D printing scene". It needs `"launch"` in `[ai.actions]`;
+without `"move"` it leaves open windows where they are, without `"tags"` it does not switch to
+`show`, and without `"arrange"` it leaves the layouts alone. It cannot make or change scenes, and it
+cannot start one after reading from the web.
 
 - Programs are named by their desktop-file id, the file's name in `/usr/share/applications` without
   `.desktop`. Commands are not accepted.
@@ -582,8 +584,10 @@ cannot make or change scenes, and it cannot start one after reading from the web
 - The master stays the master when other windows open, until you put another one in its place.
   With `terminals` only, the first terminal is the master; `master = "terminal"` says so where there
   are programs too.
-- A window is recognized for two minutes after its program was started. One that you open later in
-  the same program appears where you are.
+- A window is recognized for two minutes after its program was started, ten if it is the first. One
+  that you open from a window of the same program appears where you are.
+- A terminal in a folder is an ordinary shell there, with whatever your shell does in that folder.
+  Do not name a folder on a network drive that may be away: the desktop waits for it.
 
 ## AI
 

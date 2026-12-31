@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use scene_support::{Scene, TestResult, check};
 use trellis_comp::launcher::program_on_path;
-use trellis_comp::scenes::{SceneServer, run_cli};
+use trellis_comp::scenes::{May, SceneServer, run_cli};
 use trellis_proto::{LayoutId, TrellisConfig};
 use trellis_test_support::install_executable;
 
@@ -159,7 +159,7 @@ fn inside() -> TestResult {
     let again = command(&desk, &mut scenes, &dir, &["start", "print"])??;
     check(!again.contains("Starting:"), again)?;
 
-    let web = desk.open("web")?;
+    let _web = desk.open("web")?;
     let slicer = desk.open("slicer")?;
     let now = windows(&desk)?;
     for (app, tag) in [("slicer", 1), ("web", 2), ("cad", 4), ("mine", 1)] {
@@ -176,13 +176,16 @@ fn inside() -> TestResult {
         check(desk.geometry(app)?.x > left, format!("{app} is the master"))?;
     }
 
-    // A window opened by hand in the same program stays where the user is.
-    desk.close(&web)?;
-    let _web = desk.open("web")?;
-    check(
-        windows(&desk)?.contains(&("web".to_owned(), 1)),
-        "a later window was taken to the scene's workspace",
-    )?;
+    // And again with everything open.
+    let again = command(&desk, &mut scenes, &dir, &["start", "print"])??;
+    check(!again.contains("Starting:"), again)?;
+    // A named pipe under the name of a scene is refused, not waited for.
+    let made = Command::new("mkfifo")
+        .arg(dir.join("scenes/pipe.toml"))
+        .status()?;
+    check(made.success(), "mkfifo")?;
+    let refused = scenes.start(&mut *desk.server()?, "pipe", May::ALL);
+    check(refused.is_err(), "a pipe was read")?;
     check(starts().lines().count() == 2, starts())?;
     desk.close(&slicer)?;
     desk.close(&mine)?;

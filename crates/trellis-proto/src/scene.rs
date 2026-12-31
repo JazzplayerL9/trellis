@@ -29,7 +29,6 @@
 //!   workspaces there are.
 
 use std::collections::BTreeSet;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use crate::desktop_apps::is_app_id;
 use crate::error::ProtoError;
 use crate::layout_id::LayoutId;
+use crate::runtime_paths::read_capped;
 
 /// The most programs and terminals one scene starts.
 pub const MAX_SCENE_STARTS: usize = 24;
@@ -222,17 +222,8 @@ pub fn load(dir: &Path, id: &str) -> Result<Scene, ProtoError> {
         return Err(wrong("scene", format!("{id:?} is no name of a scene")));
     }
     let path = dir.join(format!("{id}.toml"));
-    let unreadable = |err: std::io::Error| wrong("scene", format!("{}: {err}", path.display()));
-    let file = std::fs::File::open(&path).map_err(unreadable)?;
-    if !file.metadata().map_err(unreadable)?.is_file() {
-        return Err(wrong("scene", format!("{} is no file", path.display())));
-    }
-    let mut text = String::new();
-    let limit = MAX_FILE_BYTES.saturating_add(1);
-    let read = file.take(limit).read_to_string(&mut text);
-    if read.map_err(unreadable)? as u64 > MAX_FILE_BYTES {
-        return Err(wrong("scene", format!("{} is too large", path.display())));
-    }
+    let text = read_capped(&path, MAX_FILE_BYTES)
+        .map_err(|err| wrong("scene", format!("{}: {err}", path.display())))?;
     Scene::parse(&text)
 }
 

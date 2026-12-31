@@ -12,6 +12,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+rustix.workspace = true
 chrono.workspace = true
 regex.workspace = true
 schemars.workspace = true

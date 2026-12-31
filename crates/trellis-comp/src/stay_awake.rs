@@ -567,21 +567,7 @@ impl StayAwake {
     }
 }
 
-/// Reads at most `limit` bytes of `path`; longer files are an error.
-pub(crate) fn read_capped(path: &Path, limit: u64) -> io::Result<String> {
-    use std::io::Read as _;
-    let file = std::fs::File::open(path)?;
-    let mut text = String::new();
-    file.take(limit.saturating_add(1))
-        .read_to_string(&mut text)?;
-    if u64::try_from(text.len()).map_or(true, |len| len > limit) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{} is longer than {limit} bytes", path.display()),
-        ));
-    }
-    Ok(text)
-}
+pub(crate) use trellis_proto::runtime_paths::read_capped;
 
 /// Writes `cmd` to the trigger file (what `trellis-awake on|sleep|off|toggle` does).
 ///

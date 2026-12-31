@@ -373,7 +373,7 @@ impl DrmRuntime {
         }
         // Publish every tick, not only on redraw: a privacy change that couldn't be queued
         // last time keeps the fast tick and is retried within 16 ms.
-        let wm = self.server.wm_state();
+        let wm = self.server.wm_state_for_bar();
         let privacy = self.server.state().core.privacy_gate().state();
         self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
         self.ai_actions.tick(&mut self.server, &mut self.supervisor);

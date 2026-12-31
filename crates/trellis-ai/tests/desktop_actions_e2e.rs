@@ -719,6 +719,29 @@ fn a_scene_starts_by_its_name_and_a_wrong_name_lists_them() -> TestResult {
 }
 
 #[test]
+fn a_scene_goes_only_as_far_as_the_user_allows() -> TestResult {
+    let mut config = TrellisConfig::default();
+    config.ai.actions.allow = vec![ActionGroup::Launch];
+    let desktop = Desktop::start("scenemay", &config)?;
+    install_app(&desktop.dir, "term")?;
+    let _windows = Windows::open(&desktop, &["browser", "term"])?;
+    let mut mcp = Mcp::start(&desktop, Some("launch"))?;
+    connected(&mut mcp)?;
+    std::fs::create_dir_all(desktop.dir.join("scenes"))?;
+    let scene = "name = \"Work\"\nshow = 3\n[[workspace]]\nnumber = 3\napps = [\"term\"]\n";
+    std::fs::write(desktop.dir.join("scenes/work.toml"), scene)?;
+    std::fs::write(desktop.dir.join("scenes/broken.toml"), "secret line")?;
+    let told = mcp.call("start_scene", &json!({ "scene": "work" }))??;
+    assert!(told.contains("not moved"), "{told}");
+    assert_eq!(desktop.window("term")?.tag_mask, 0b1);
+    assert_eq!(desktop.selected_tags()?, 0b1);
+    let broken = mcp.refusal("start_scene", &json!({ "scene": "broken" }))?;
+    assert!(broken.contains("a mistake in the file"), "{broken}");
+    assert!(!broken.contains("secret"), "{broken}");
+    Ok(())
+}
+
+#[test]
 fn closing_is_a_polite_request_once_the_user_allows_it() -> TestResult {
     let mut config = TrellisConfig::default();
     config.ai.actions.allow = vec![ActionGroup::Close, ActionGroup::Tags];

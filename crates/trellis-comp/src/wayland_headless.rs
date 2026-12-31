@@ -2095,8 +2095,7 @@ impl HeadlessWaylandState {
             let _ = self.core.center_rule_floated_window(window_id);
             self.core.place_new_window(window_id);
             if let Some(place) = in_scene {
-                self.core
-                    .settle_in_scene(window_id, place.tags, place.master);
+                self.settle_scene_window(window_id, place);
             }
             if may_focus {
                 self.core.focus_window(Some(window_id));
@@ -2214,7 +2213,8 @@ impl HeadlessWaylandState {
 
     /// Maps a new window into [`CompositorCore`], first consuming any pending post-reload
     /// restore matched by client `pid` (exact) or `app_id` (fallback), and placing the window
-    /// back into its saved slot/tags. Used by the `XWayland` map path.
+    /// back into its saved slot/tags. Used by the `XWayland` map path. `pid` is what the client
+    /// says, `real_pid` what the X server knows; a scene goes by the second.
     ///
     /// Returns `(window_id, placed)`. When `placed` is `true` the saved focus has already been
     /// applied, or a scene put the window on its workspace; callers must not steal focus.
@@ -2222,13 +2222,14 @@ impl HeadlessWaylandState {
         &mut self,
         spec: NewWindowSpec,
         pid: Option<i32>,
+        real_pid: Option<i32>,
         auto_focus: bool,
     ) -> (u64, bool) {
         let by_pid = pid.and_then(|p| self.pending_restores.remove(&p));
         let restore = by_pid.or_else(|| self.take_pending_app_restore(&spec.app_id));
         let restored = restore.is_some();
         let in_scene = (!restored)
-            .then(|| self.scene_place_on_map(pid, &spec.app_id))
+            .then(|| self.scene_place_on_map(real_pid, &spec.app_id))
             .flatten();
         let window_id = self
             .core
@@ -2237,8 +2238,7 @@ impl HeadlessWaylandState {
             self.restore_placement(window_id, &restore);
         }
         if let Some(place) = in_scene {
-            self.core
-                .settle_in_scene(window_id, place.tags, place.master);
+            self.settle_scene_window(window_id, place);
         }
         (window_id, restored || in_scene.is_some())
     }
@@ -3270,6 +3270,16 @@ impl HeadlessWaylandServer {
                 .filter(|pid| *pid > 0);
         }
         wm.layout_keys = self.layout_keys();
+        wm
+    }
+
+    /// [`Self::wm_state`] for the bar: a tiled window that has not drawn yet is not named as the
+    /// focused one for as long as its neighbours wait for it. The bar would show the title of
+    /// the unseen window of `wl-paste` at every paste.
+    #[must_use]
+    pub fn wm_state_for_bar(&self) -> WmState {
+        let mut wm = self.wm_state();
+        wm.focused_window_id = self.state.focus_to_show(wm.focused_window_id);
         wm
     }
 
