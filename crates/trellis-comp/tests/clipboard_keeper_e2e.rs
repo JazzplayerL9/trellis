@@ -816,9 +816,23 @@ fn locking_ends_a_paste_that_is_under_way() -> TestResult {
 /// window for the keyboard and never draw.
 #[test]
 fn the_real_wl_copy_and_wl_paste_resize_no_window() -> TestResult {
-    let mut desktop = Desktop::start("wl-paste")?;
+    copy_and_paste_with_the_real_tools("wl-paste", false)
+}
+
+#[test]
+fn the_real_wl_copy_and_wl_paste_end_no_fullscreen() -> TestResult {
+    copy_and_paste_with_the_real_tools("wl-full", true)
+}
+
+fn copy_and_paste_with_the_real_tools(name: &str, fullscreen: bool) -> TestResult {
+    let mut desktop = Desktop::start(name)?;
     let mut app = desktop.open()?;
     desktop.copy(&mut app, &[(TEXT, "no flicker")])?;
+    if fullscreen {
+        let _ = desktop
+            .server
+            .simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('f'))?;
+    }
     // Long enough for the window to be in the layout on screen.
     let _ = desktop.work(&mut app, Duration::from_millis(300), |_, _| false)?;
     let told = app.app.told.clone();
@@ -855,6 +869,12 @@ fn the_real_wl_copy_and_wl_paste_resize_no_window() -> TestResult {
         }
         let _ = desktop.work(&mut app, Duration::from_millis(300), |_, _| false)?;
         assert_eq!(app.app.told, told, "{program} resized the window");
+        let state = desktop.server.state().core.export_wm_state();
+        assert_eq!(
+            state.windows.iter().any(|window| window.fullscreen),
+            fullscreen,
+            "after {program}"
+        );
     }
     // `wl-copy` stays to serve pastes; another copy ends it.
     desktop.copy(&mut app, &[(TEXT, "the end")])

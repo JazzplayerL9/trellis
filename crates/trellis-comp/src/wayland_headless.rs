@@ -2052,7 +2052,7 @@ impl HeadlessWaylandState {
 
         let kind = dialogs::kind_of(&surface);
         let focused_before = self.core.focused_window_id();
-        let window_id = self.core.map_window_with_focus(
+        let window_id = self.core.map_window_that(
             NewWindowSpec {
                 app_id: app_id.unwrap_or_default(),
                 title: title.unwrap_or_default(),
@@ -2061,6 +2061,7 @@ impl HeadlessWaylandState {
                 parent_terminal_id: None,
             },
             may_focus && !restored_now,
+            false,
         );
         self.note_window_owner(window_id, owner);
         let wants_fullscreen = self.fullscreen_on_map.remove(&surf_id);

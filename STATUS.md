@@ -212,8 +212,9 @@ checked. The full text of Session 19 and earlier is in the
   the lock got nothing (2 of 40).
 - Accepted (fifth review of the clipboard list): if the session is locked again within microseconds
   of an unlock, a program may be served a paste of an entry that it could read before the lock.
-- Not done: a copy or paste in a fullscreen terminal very likely still ends its fullscreen, because
-  a new tiled window does so when it maps, not when it draws.
+- A copy or paste with `wl-copy` and `wl-paste` ended the fullscreen of the terminal, because a new
+  tiled window did so when it opened. It does so when it draws now. Tested with the real tools,
+  headless; seen failing without it.
 
 ### 2026-12-30 — Stay-awake keeps the screen on too (branch `chat-starter`)
 

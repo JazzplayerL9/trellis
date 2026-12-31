@@ -135,6 +135,7 @@ struct ScratchpadSlot {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent facts, not a state
 struct ManagedWindow {
     id: u64,
     app_id: String,
@@ -154,6 +155,8 @@ struct ManagedWindow {
     windowed: Option<Rect>,
     /// A floating window that got the focus over a fullscreen one, and is shown above it.
     above_fullscreen: bool,
+    /// Whether there is anything to see of it. Some windows only want the keyboard.
+    has_drawn: bool,
     scratchpad: Option<ScratchpadSlot>,
     /// If `Some(child_id)`, this terminal is currently swallowed by `child_id`.
     swallowed_by: Option<u64>,
@@ -359,6 +362,17 @@ impl CompositorCore {
     /// Maps a new window like [`Self::map_window`], optionally skipping automatic focus
     /// acquisition (used during reload restoration so unfocused terminals do not steal focus).
     pub fn map_window_with_focus(&mut self, spec: NewWindowSpec, auto_focus: bool) -> u64 {
+        self.map_window_that(spec, auto_focus, true)
+    }
+
+    /// Maps a window like [`Self::map_window_with_focus`]. With `has_drawn` false it ends no
+    /// fullscreen until [`Self::window_drew`].
+    pub(crate) fn map_window_that(
+        &mut self,
+        spec: NewWindowSpec,
+        auto_focus: bool,
+        has_drawn: bool,
+    ) -> u64 {
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.saturating_add(1);
 
@@ -428,6 +442,7 @@ impl CompositorCore {
             geometry,
             windowed: None,
             above_fullscreen: false,
+            has_drawn,
             scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
                 name,
                 visible: true,

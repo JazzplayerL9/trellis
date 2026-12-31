@@ -13,6 +13,9 @@
 //! [`LONGEST_HOLD`] at most: a program that is slow to start must not leave them too little of
 //! the transaction's time to redraw. If it goes before that, nothing has changed for anybody.
 //!
+//! A fullscreen window stays so until then, too, however long it takes: nothing else is seen
+//! (`workspace::fullscreen`).
+//!
 //! # Research (Rule #5)
 //! - **sway** (`desktop/xdg_shell.c`, MIT) and **Hyprland** (`desktop/view/Window.cpp`, BSD-3)
 //!   take a window into the layout when its first buffer maps it, so one that never draws
@@ -67,10 +70,15 @@ impl HeadlessWaylandState {
     /// be waited for before the newcomer's answer ends the waiting.
     pub(super) fn newcomer_may_have_drawn(&mut self, surface: &WlSurface) {
         let id = surface.id();
-        if self.committed_logical_size(&id).is_some()
-            && let Some(tracked) = self.toplevels.get_mut(&id)
-            && tracked.newcomer.take().is_some()
-        {
+        if self.committed_logical_size(&id).is_none() {
+            return;
+        }
+        let Some(tracked) = self.toplevels.get_mut(&id) else {
+            return;
+        };
+        let was_waited_for = tracked.newcomer.take().is_some();
+        let ended_fullscreen = self.core.window_drew(tracked.window_id);
+        if was_waited_for || ended_fullscreen {
             self.push_all_toplevel_configures();
         }
     }
