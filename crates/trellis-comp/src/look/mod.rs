@@ -8,6 +8,7 @@
 //! - [`paint`]: those shapes, and clipped/scaled/faded surfaces, on a CPU framebuffer.
 //! - `shaders`: the same on the GPU.
 //! - [`motion`]: easing and the timeline of window animations, driven by an injected clock.
+//! - [`tabs`]: the strip above a window group.
 //! - [`backdrop`]: the generated gradient or the `[theme] wallpaper` picture.
 //!
 //! The Wayland side (which window is where, in which order) is the `scene` and `motion_state`
@@ -38,6 +39,7 @@ pub mod paint;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod shaders;
 pub mod shape;
+pub mod tabs;
 
 use trellis_proto::Rect;
 use trellis_proto::config::{RgbaColor, ThemeConfig};
@@ -165,6 +167,20 @@ impl WindowLook {
         })
     }
 
+    /// The outline of the place a dragged tile goes to: the focused border, but thicker, and
+    /// there even where borders are off.
+    #[must_use]
+    pub fn landing(&self, rect: Rect, scale: u32) -> Option<BorderPaint> {
+        let thick = Self {
+            border: self
+                .border
+                .saturating_mul(2)
+                .max(scale.max(1).saturating_mul(4)),
+            ..*self
+        };
+        thick.border(rect, FrameState::Focused, 1.0)
+    }
+
     /// The shape a window's surfaces are clipped to inside physical `rect`.
     ///
     /// Content never shows through the border: it ends at the border's inner edge, corners
@@ -261,6 +277,23 @@ mod tests {
             ..ThemeConfig::default()
         };
         assert_eq!(WindowLook::from_theme(&zero, 1).shadow(RECT, 1.0), None);
+    }
+
+    #[test]
+    fn the_landing_outline_is_there_without_borders() {
+        let theme = ThemeConfig {
+            border_px: 0,
+            ..ThemeConfig::default()
+        };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        };
+        let look = WindowLook::from_theme(&theme, 2);
+        assert_eq!(look.border(rect, FrameState::Focused, 1.0), None);
+        assert_eq!(look.landing(rect, 2).map(|b| b.thickness), Some(8));
     }
 
     #[test]

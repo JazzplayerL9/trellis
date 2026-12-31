@@ -17,7 +17,9 @@ pub struct Tile {
     /// Least width and height the window can take, `0` for none, with the gap around it where
     /// the layout has gaps. A layout gives it that much if it can, as the built-in ones do.
     pub min: (u32, u32),
-    /// Greatest width and height, `0` for none. Reserved: the built-in layouts do not read it.
+    /// Greatest width and height the window can use, `0` for none, with the gap like [`Self::min`]
+    /// and never below it. A layout may give the rest to others; what it gives all the same stays
+    /// free around the window.
     pub max: (u32, u32),
     /// Its share among the windows it shares a column or a row with; `1.0` is an equal share.
     /// What is not a positive number counts as `1.0`.

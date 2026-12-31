@@ -43,6 +43,7 @@ impl HeadlessWaylandState {
     /// frame if something on screen changed because of it. Asks for nothing once all is still.
     pub(crate) fn tick_look(&mut self) {
         self.tick_daylight();
+        self.refresh_tab_strips();
         let theme = &self.core.config().theme;
         let duration = theme
             .animations

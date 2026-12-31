@@ -5,6 +5,8 @@
 #   ./scripts/record-demo.sh ai               # asks the real `claude`, three questions
 #   ./scripts/record-demo.sh ai --rehearse    # the same with a stand-in for the AI
 #
+# In "card" the stand-in always plays the AI, and the clip says so.
+#
 # The clips go to target/readme-demo/NAME.webp; their windows are made up. The AI's film is
 # docs/screenshots/trellis-ai-demo.gif, or target/readme-demo/ai.gif in a rehearsal.
 #
@@ -20,14 +22,14 @@ clips=()
 for word in "$@"; do
     case $word in
         --rehearse) rehearse=(--rehearse) ;;
-        ai | layouts | scenes | tiles | switch | sizes | desktop | keys | clipboard | night | session | widgets | lock) clips+=("$word") ;;
+        ai | layouts | scenes | tiles | switch | sizes | desktop | keys | clipboard | night | session | widgets | lock | card) clips+=("$word") ;;
         *)
-            echo "usage: $0 [ai [--rehearse]] [layouts] [scenes] [tiles] [switch] [sizes] [desktop] [keys] [clipboard] [night] [session] [widgets] [lock]" >&2
+            echo "usage: $0 [ai [--rehearse]] [layouts] [scenes] [tiles] [switch] [sizes] [desktop] [keys] [clipboard] [night] [session] [widgets] [lock] [card]" >&2
             exit 2
             ;;
     esac
 done
-[[ ${#clips[@]} -gt 0 ]] || clips=(layouts scenes tiles switch sizes desktop keys clipboard night session widgets lock)
+[[ ${#clips[@]} -gt 0 ]] || clips=(layouts scenes tiles switch sizes desktop keys clipboard night session widgets lock card)
 
 # Optimized, or the pictures come too late.
 cargo build --release --locked -p trellis-shell -p trellis-comp -p trellis-ai \

@@ -47,6 +47,10 @@ pub enum ChordKey {
     Up,
     /// `Down`.
     Down,
+    /// `PageUp`.
+    PageUp,
+    /// `PageDown`.
+    PageDown,
     /// `[`.
     BracketLeft,
     /// `]`.
@@ -76,7 +80,8 @@ pub enum ChordError {
     /// Not one key after the modifiers, or one Trellis does not know.
     #[error(
         "`{0}`: after Super, Ctrl, Alt and Shift comes one key: a letter, a digit, F1 to F12, \
-         Space, Enter, Escape, Tab, Left, Right, Up, Down, [ or ]"
+         Space, Enter, Escape, Tab, Left, Right, Up, Down, \
+         PageUp, PageDown, [ or ]"
     )]
     Key(String),
     /// A modifier is there twice.
@@ -108,6 +113,8 @@ fn parse_key(text: &str) -> Option<ChordKey> {
         "right" => ChordKey::Right,
         "up" => ChordKey::Up,
         "down" => ChordKey::Down,
+        "pageup" => ChordKey::PageUp,
+        "pagedown" => ChordKey::PageDown,
         other => {
             let number: u8 = other.strip_prefix('f')?.parse().ok()?;
             return (1..=12)

@@ -27,8 +27,7 @@ pub enum WindowAction {
     /// Swap the focused tile with the tile on that side; over the edge of the screen, send the
     /// window to the output there.
     Swap(Direction),
-    /// Wider, narrower, taller or less tall, by the arrow: right and down make it larger, as in
-    /// i3 and sway.
+    /// Move a border of the focused tile the way the arrow points, as in Hyprland.
     Resize(Direction),
     /// Every tile of its row or column the same size; once they are, the master area as the
     /// settings have it.
@@ -51,6 +50,14 @@ pub enum WindowAction {
     ViewLastTags,
     /// Go to a window that asks for attention, wherever it is.
     FocusUrgent,
+    /// Make the focused window a group that new windows join as tabs, or take its group apart.
+    ToggleGroup,
+    /// Take the focused window out of its group on that side, or into the tile there.
+    Group(Direction),
+    /// Show the next tab of the group, around the end.
+    NextTab,
+    /// Show the previous tab of the group, around the start.
+    PrevTab,
 }
 
 impl WindowAction {
@@ -111,8 +118,6 @@ mod tests {
                     assert_eq!(resolve_keybind(mods, key), None, "{mods:?}+{key:?}");
                 }
             }
-            // With all three modifiers nothing is bound either.
-            assert_eq!(resolve_keybind(KeyModifiers::SUPER_CTRL_SHIFT, key), None);
         }
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_CTRL, KeySymbol::Left),
@@ -130,6 +135,8 @@ mod tests {
             (105, KeySymbol::Left),
             (106, KeySymbol::Right),
             (108, KeySymbol::Down),
+            (104, KeySymbol::PageUp),
+            (109, KeySymbol::PageDown),
         ] {
             assert_eq!(crate::actions::evdev_to_key_symbol(code), Some(key));
             // LeftSuper (125) held.
@@ -145,7 +152,7 @@ mod tests {
             assert_eq!(tracker.handle_evdev(code, false), None);
         }
         // The neighbours of the new codes are still unknown keys.
-        for code in [14, 102, 104, 107, 109] {
+        for code in [14, 102, 107, 110] {
             assert_eq!(crate::actions::evdev_to_key_symbol(code), None, "{code}");
         }
     }

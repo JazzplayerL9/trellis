@@ -685,3 +685,23 @@ No code was copied.
 | Project / Reference | License | Role / Influence in Trellis |
 | :--- | :--- | :--- |
 | **Awesome** (`lib/awful/hotkeys_popup/widget.lua`, `awful.key`) | GPL-2.0-or-later *(behaviour only)* | The model followed: a shortcut is declared with its group and description, and the window is made from the shortcuts in effect. `Super+S` opens it, groups are in columns, a long group goes on in the next column, shortcuts with one description share an entry, one without a description is left out, a click closes it, and another shortcut closes it and runs. Different here: it scrolls instead of turning pages, and typing filters. |
+
+## Windows that do not fit their tile, and gaps (`trellis-layout`: `host`, `geometry::shares_within`, 2026-12-31)
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **CSS Flexible Box Layout** (W3C, section 9.7 "Resolving Flexible Lengths") | W3C specification | The rule for sharing a length among pieces with least and greatest lengths: those off by more in all are settled first, then the rest is shared again. Written from the description. |
+| **niri** | GPL-3.0-or-later *(behaviour only; zero code copied)* | A window with a greatest size stays tiled, and the others get the rest. |
+| **sway** (`sway/tree/arrange.c`, `sway/tree/view.c`) | MIT *(behaviour only; zero code copied)* | A window smaller than its tile stands in the middle; gaps give way before a tile is smaller than 100 x 60. |
+| **Hyprland** (`MasterAlgorithm.cpp`, `DwindleAlgorithm.cpp`) | BSD-3-Clause *(read, not followed)* | A window whose greatest size is below its tile is made floating. It would leave the user's order. |
+| **sway** (`sway/input/seatop_move_tiling.c`) | MIT *(behaviour only; zero code copied)* | A dragged tile is lifted after 9 pixels, and a rectangle shows where it goes. Here the tiles change places at once, as before, and the outline marks the place. |
+| **Hyprland** (`MasterAlgorithm.cpp`, `DwindleAlgorithm.cpp`: `resizeTarget`) | BSD-3-Clause *(behaviour only; zero code copied)* | The keys move a border the way their arrow points. Until 2026-12-31 they made a tile larger or smaller, as in i3 and sway. |
+
+## Groups of windows in one tile (`trellis-comp`: `workspace::groups`, 2026-12-31)
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **Hyprland** (`desktop/view/Group.cpp`, `layout/target/WindowGroupTarget.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | A group is one entry of the layout; `Super+G`; new windows join after the current one; fullscreen goes on to the tab that is shown; the tab before a closed one is next. Not followed: groups of one that stay, and a tile with the limits of the current tab alone. |
+| **sway** (`sway/tree/arrange.c`) | MIT *(behaviour only; zero code copied)* | Tabbed containers: all children have the same rectangle. |
+| **Hyprland** (`render/decorations/CHyprGroupBarDecoration.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | The strip above the window: equal tabs, titles cut to fit, a click shows one, the middle button closes it when let go there, the wheel goes through them. Not followed: there the wheel goes round, here it stops at the ends. |
+| Web browsers | – | Page Up and Page Down go through the tabs, as with Ctrl there. |

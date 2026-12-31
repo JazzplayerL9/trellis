@@ -9,8 +9,12 @@
 //!   belongs to the window. Taken over, also that the edge next to the pointer is meant.
 //! - **Awesome** (`client.lua`, `setwfact`): the size belongs to the place, so that swapping two
 //!   windows changes no size. Taken over for swapping.
+//! - **Hyprland** (`resizeTarget` of both layouts, read 2026-12-31): a key moves the border the
+//!   way its arrow points, as the mouse would, whichever side of it the window is on. Taken over,
+//!   also for the last tile of a column, where Hyprland's arrow makes the tile larger instead.
 //! - **i3** and **sway** (`resize`): the right and down arrows make a window larger, the others
-//!   smaller, whichever side its neighbour is on. Taken over for the keys.
+//!   smaller. Followed until 2026-12-31: right of a border that moves it against the arrow, which
+//!   felt backwards. Kept for floating windows, whose right and lower edges move.
 
 use trellis_layout::{Axis, MasterAt};
 use trellis_pointer::{Edges, split_ratio};
@@ -89,6 +93,11 @@ impl CompositorCore {
                     .and_then(|out| self.layout_info(out.layout))
                     .is_some_and(|info| !info.floating && !info.single)
         })
+    }
+
+    /// The place of window `id` if it is a tile among others on screen.
+    pub(crate) fn tile_place(&self, id: u64) -> Option<Rect> {
+        self.is_shown_tile(id).then(|| self.place_of(id)).flatten()
     }
 
     /// Swaps the places of two tiles on the same output. `false`, changing nothing, if either
@@ -197,12 +206,12 @@ impl CompositorCore {
             Axis::Horizontal => ((rect.x, rect.width), (rect.y, rect.height)),
             Axis::Vertical => ((rect.y, rect.height), (rect.x, rect.width)),
         };
-        let ((start, length), common) = line(own.geometry);
+        let ((start, length), common) = line(self.place_of(id)?);
         let beside: Vec<(i32, u32, u64)> = self
             .windows
             .values()
             .filter(|win| win.id != id && win.output == own.output && self.is_shown_tile(win.id))
-            .map(|win| (line(win.geometry), win.id))
+            .filter_map(|win| Some((line(self.place_of(win.id)?), win.id)))
             .filter(|((_, theirs), _)| *theirs == common)
             .map(|(((start, length), _), other)| (start, length, other))
             .collect();
@@ -267,13 +276,14 @@ impl CompositorCore {
         changed
     }
 
-    /// Makes the focused window larger or smaller by a step. `false` if it has nobody to take the
-    /// room from, or is as large or small as it can be.
+    /// Moves a border of the focused tile a step the way `dir` points: the one to its right or
+    /// below it, or the opposite one where there is none. A floating window gets larger (right,
+    /// down) or smaller. `false` if there is no such border or it can go no further.
     pub(super) fn resize_focused(&mut self, dir: Direction) -> bool {
         let Some(id) = self.focused_window_id() else {
             return false;
         };
-        let (axis, larger) = match dir {
+        let (axis, forward) = match dir {
             Direction::Left => (Axis::Horizontal, false),
             Direction::Right => (Axis::Horizontal, true),
             Direction::Up => (Axis::Vertical, false),
@@ -287,7 +297,7 @@ impl CompositorCore {
             Axis::Vertical => area.height,
         };
         let step = f64::from(length) * f64::from(KEY_STEP);
-        let step = if larger { step } else { -step };
+        let step = if forward { step } else { -step };
         if self.floats(id) {
             return self.resize_floating(id, axis, step);
         }
@@ -303,21 +313,15 @@ impl CompositorCore {
         let Some(mut grip) = from.and_then(|from| self.grip_tile(id, edge, from)) else {
             return false;
         };
-        // Only the border that was asked for, and it goes away from the window to make it larger.
+        // Only a border that goes that way, and that of the tile before that of the master area.
         grip.pair = grip.pair.filter(|pair| pair.axis == axis);
         grip.master = grip.master.filter(|master| master.axis == axis);
-        let away = if let Some(pair) = grip.pair {
+        if grip.pair.is_some() {
             grip.master = None;
-            pair.first == id
-        } else if let Some(master) = grip.master {
-            self.is_master(id) != master.reversed
-        } else {
-            return false;
-        };
-        let by = if away { step } else { -step };
+        }
         let to = match axis {
-            Axis::Horizontal => (grip.from.0 + by, grip.from.1),
-            Axis::Vertical => (grip.from.0, grip.from.1 + by),
+            Axis::Horizontal => (grip.from.0 + step, grip.from.1),
+            Axis::Vertical => (grip.from.0, grip.from.1 + step),
         };
         self.pull_grip(&grip, to)
     }
@@ -342,24 +346,6 @@ impl CompositorCore {
             Axis::Vertical => new.height = grown(old.height, least.1),
         }
         new != old && self.set_floating_geometry(id, new) != Some(old)
-    }
-
-    /// Whether tile `id` is in the master area.
-    fn is_master(&self, id: u64) -> bool {
-        let Some(out) = self
-            .windows
-            .get(&id)
-            .and_then(|win| self.outputs.get(&win.output))
-        else {
-            return false;
-        };
-        let tiles = self
-            .window_order
-            .iter()
-            .filter(|&&tile| self.is_shown_tile(tile) && self.is_on(tile, &out.name));
-        tiles
-            .take(usize::from(out.nmaster))
-            .any(|&master| master == id)
     }
 
     /// Gives all tiles on the focused window's screen an equal share. If they have one, the
@@ -558,8 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn the_arrows_make_a_tile_larger_or_smaller_wherever_its_neighbour_is() -> Result<(), ProtoError>
-    {
+    fn the_arrows_move_the_border_the_way_they_point() -> Result<(), ProtoError> {
         use Direction::{Down, Left, Right, Up};
         let (mut core, ids) = core_with(4)?;
         let even = places(&core, &ids);
@@ -589,13 +574,13 @@ mod tests {
         for (id, dir, want) in [
             (master, Right, (50, 0)),
             (master, Left, (-50, 0)),
-            (bottom, Right, (50, 0)),
-            (bottom, Left, (-50, 0)),
+            (bottom, Right, (-50, 0)),
+            (bottom, Left, (50, 0)),
             (top, Down, (0, 35)),
             (top, Up, (0, -35)),
             (middle, Down, (0, 35)),
-            (bottom, Down, (0, 35)),
-            (bottom, Up, (0, -35)),
+            (bottom, Down, (0, -35)),
+            (bottom, Up, (0, 35)),
         ] {
             let got = press(&mut core, id, dir);
             assert!(near(got, want), "{id} {dir:?}: {got:?}");
@@ -618,6 +603,43 @@ mod tests {
         assert!(core.even_out());
         assert_eq!(places(&core, &ids), even);
         assert!(!core.even_out());
+        Ok(())
+    }
+
+    #[test]
+    fn the_arrows_point_the_same_way_with_the_master_on_the_right() -> Result<(), ProtoError> {
+        let (mut core, ids) = core_with(2)?;
+        let (master, other) = pair(&ids)?;
+        let layout = core.layouts.registry.resolve("tile_left");
+        core.set_layout(layout.unwrap_or(LayoutId::TILE));
+        let border = |core: &CompositorCore| at(core, master).map(|rect| rect.x);
+        let start = border(&core);
+        assert!(start > at(&core, other).map(|rect| rect.x), "{layout:?}");
+        for id in [master, other] {
+            core.focus_window(Some(id));
+            assert!(core.resize_focused(Direction::Right));
+            assert!(border(&core) > start, "{id}");
+            assert!(core.resize_focused(Direction::Left));
+            assert_eq!(border(&core), start, "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_that_cannot_fill_its_place_is_still_a_neighbour() -> Result<(), ProtoError> {
+        let (mut core, ids) = core_with(4)?;
+        let [_, top, middle, bottom] = ids[..] else {
+            return pair(&[]).map(|_| ());
+        };
+        assert!(core.set_frame_limits(middle, (0, 0), (200, 100)));
+        let small = at(&core, middle);
+        assert_eq!(small.map(|r| (r.width, r.height)), Some((200, 100)));
+        let grip = core.grip_tile(middle, Edges::BOTTOM, (0.0, 0.0));
+        let held = grip.and_then(|grip| grip.pair).map(|p| (p.first, p.second));
+        assert_eq!(held, Some((middle, bottom)));
+        let grip = core.grip_tile(top, Edges::BOTTOM, (0.0, 0.0));
+        let held = grip.and_then(|grip| grip.pair).map(|p| (p.first, p.second));
+        assert_eq!(held, Some((top, middle)), "not the one behind it");
         Ok(())
     }
 

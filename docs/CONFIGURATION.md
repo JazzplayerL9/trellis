@@ -155,6 +155,7 @@ layout_cycle = []               # what Super+] and Super+[ walk through, e.g. ["
 inner_gap_px = 8                # 0 to 128
 outer_gap_px = 10
 enable_window_swallowing = true # an app started in a terminal takes the terminal's place
+group_new_windows = true         # a new window opened from a group becomes a tab of it
 new_window = "end"              # where a new tiled window goes: "end", "master" or "after_focused"
 
 [tiling.tag_layouts]            # other layouts for single tags, 1 to 9
@@ -176,13 +177,27 @@ reached when no tile is on that side, by where their middles lie. With one windo
 left and up go to the previous window and right and down to the next. At the edge of a screen
 the arrow goes on to the screen beside it. The gaps may be as wide as `inner_gap_px` allows.
 
-`Super+Ctrl` + arrow changes the size by 5 % of the screen: right and down make the window larger,
-left and up smaller, whichever side its neighbour is on. A tile keeps at least a tenth of what it
-shares with that neighbour. `Super+Ctrl+E` gives all tiles the same size again, and pressed once
+`Super+Ctrl` + arrow moves a border of the tile by 5 % of the screen, the way the arrow points: the
+border to its right or below it, or the one on the other side if the tile is the last there. A
+floating window gets larger with right and down, smaller with left and up. A tile keeps at least a
+tenth of what it shares with its neighbour. `Super+Ctrl+E` gives all tiles the same size again, and pressed once
 more the master area the size of `mfact`. The sizes are kept over a reload and saved in a scene.
+
+Several windows can share one tile, like the tabs of a browser. `Super+G` makes the focused window a
+group; windows opened from it become tabs, unless `group_new_windows` is `false`. `Super+Page Down` and
+`Super+Page Up` show the next and the previous tab. `Super+Ctrl+Shift` + arrow takes the window out of
+its group on that side, or puts a single window into the tile there. `Super+G` once more takes the
+group apart. A group moves, floats and is fullscreen as one window, its tile is as large as the most
+demanding tab needs, and it comes back after a reload. Closing a tab shows the one before it; the last
+window left is no group any more. The tabs are in a strip
+above the window: a click shows one, the middle button closes its window, the wheel goes through them.
 
 A window that says it needs more room than its tile gets it, if the screen has enough. The others make
 room together: each keeps about 300 × 160 pixels while that is possible, or its size if it was smaller.
+
+A window that says it cannot get larger than some size gets no more than that, and the others get what is
+left. If no other can use it, the window stands in the middle of its place. Where the gaps are what makes a
+window too small, they are halved or left out on that workspace until there is room again.
 
 A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`, or `Super+]` and `Super+[` for the
 next and previous one) or in the bar stays on that workspace until you
@@ -304,7 +319,8 @@ Hold `Super` and drag anywhere in a window.
 | Floating window | Moves it. It sticks to the edges of the screen and the bar. | Resizes it at the nearest corner; near the middle of a side, only that side. |
 | Tiled window | Swaps it with the tile you drag it onto. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
 
-A tiled window stays tiled. In the one-window layout, and for a fullscreen window, dragging does
+A tiled window stays tiled. While you drag it, an outline shows the place it gets when you let
+go. In the one-window layout, and for a fullscreen window, dragging does
 nothing. Programs that draw their own title bar can be moved by it while they float.
 
 `Super+Shift+Space` floats the focused window, or puts it back into the tiling. In the floating
@@ -1163,7 +1179,8 @@ share that waits for its second Ctrl+Enter, and spoken words block Ctrl+Enter li
 
 The project is found by the window's process: its program, its folder and the files it has open. If
 that tells nothing, the note window asks which project you mean, the one of the scene you started
-first, and remembers the answer for that program. "None of these" keeps the note unsorted; `trellis-workshop status` lists those, and
+first, and remembers the answer for that program. In a terminal the folder of its shell and of what runs in it counts, also
+in one that survives a reload; there the answer is not remembered, since the next terminal may be about something else. "None of these" keeps the note unsorted; `trellis-workshop status` lists those, and
 `trellis-workshop assign PROJECT ID` files one.
 
 `TRELLIS-NOTES.md` is an ordinary text file, readable by you alone. In a git repository it is left out

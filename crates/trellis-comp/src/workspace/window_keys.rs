@@ -111,12 +111,12 @@ impl CompositorCore {
 
     /// The widest space the layout leaves between two neighbouring tiles, with room for
     /// rounding.
-    fn tile_gap(&self) -> u32 {
+    pub(super) fn tile_gap(&self) -> u32 {
         u32::from(self.config.tiling.inner_gap_px).saturating_add(2)
     }
 
     /// The output the focused window is shown on, with the window as a candidate.
-    fn focused_candidate(&self) -> Option<(String, Vec<Candidate>, Candidate)> {
+    pub(super) fn focused_candidate(&self) -> Option<(String, Vec<Candidate>, Candidate)> {
         let id = self.focused_window?;
         let output = self.windows.get(&id)?.output.clone();
         let windows = self.candidates_on(&output);
@@ -507,6 +507,10 @@ impl CompositorCore {
             WindowAction::Switch { backward } => self.switch_window(backward),
             WindowAction::ViewLastTags => self.view_last_tags(),
             WindowAction::FocusUrgent => self.focus_urgent(),
+            WindowAction::ToggleGroup => self.toggle_group(),
+            WindowAction::Group(dir) => self.group_in_direction(dir),
+            WindowAction::NextTab => self.step_tab(true),
+            WindowAction::PrevTab => self.step_tab(false),
         };
         if changed {
             ActionOutcome::RelayoutRequired

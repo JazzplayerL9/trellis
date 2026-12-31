@@ -177,6 +177,10 @@ pub enum KeySymbol {
     Up,
     /// Down arrow key.
     Down,
+    /// Page Up key.
+    PageUp,
+    /// Page Down key.
+    PageDown,
     /// `[`.
     BracketLeft,
     /// `]`.
@@ -466,6 +470,8 @@ pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
         105 => Some(KeySymbol::Left),
         106 => Some(KeySymbol::Right),
         108 => Some(KeySymbol::Down),
+        104 => Some(KeySymbol::PageUp),
+        109 => Some(KeySymbol::PageDown),
         2 => Some(KeySymbol::Digit(1)),
         3 => Some(KeySymbol::Digit(2)),
         4 => Some(KeySymbol::Digit(3)),

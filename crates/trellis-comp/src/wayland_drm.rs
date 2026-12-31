@@ -1461,6 +1461,7 @@ fn initialize_wayland_for_drm(
     );
     server.enable_locked_hint(crate::logind::LogindBus::system());
     server.enable_screen_power();
+    server.state().load_title_font();
     let _ = consume_reload_trigger(runtime_dir);
     // In safe mode neither the user's layouts nor a checkpoint saved right before the crash: they
     // may be the cause.

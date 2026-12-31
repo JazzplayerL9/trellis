@@ -18,7 +18,7 @@
 use trellis_proto::{LayoutId, Rect};
 
 use crate::geometry::{
-    Axis, centered, first_at_least, least_for, least_for_all, mirrored_x, mirrored_y, share_px,
+    Axis, Span, centered, first_within, least_for_all, mirrored_x, mirrored_y, share_px, span_for,
     split_both, stack_fitting,
 };
 use crate::registry::Layout;
@@ -66,11 +66,16 @@ fn north_west(input: &Input<'_>) -> Vec<Rect> {
     } else {
         (least_for_all(across, under.iter().copied()), 0)
     };
-    let master_width = first_at_least(
+    // With a strip below, a narrower master would make that narrower too.
+    let limits = |span: Span, least: u32| Span {
+        least: span.least.max(least),
+        most: if count == 2 { span.most } else { 0 },
+    };
+    let master_width = first_within(
         area.width,
         share_px(area.width, input.params.master_share),
-        least_for(across, master).max(wide),
-        least_for(across, beside.iter().copied()),
+        limits(span_for(across, master), wide),
+        limits(span_for(across, beside.iter().copied()), 0),
     );
     match count {
         0 => return Vec::new(),
@@ -84,11 +89,11 @@ fn north_west(input: &Input<'_>) -> Vec<Rect> {
         }
         _ => {}
     }
-    let master_height = first_at_least(
+    let master_height = first_within(
         area.height,
         share_px(area.height, input.params.master_share),
-        least_for(down, master).max(tall),
-        least_for(down, under.iter().copied()),
+        limits(span_for(down, master), tall),
+        limits(span_for(down, under.iter().copied()), 0),
     );
     let (left, right) = split_both(area, Axis::Horizontal, master_width);
     let (master, column, row) = if long_row {

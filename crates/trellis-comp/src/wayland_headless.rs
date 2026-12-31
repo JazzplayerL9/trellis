@@ -120,7 +120,7 @@ use crate::screensaver_bus::ScreenSaverBus;
 use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
-use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
+use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets, SavedTab};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
 mod activation;
@@ -150,7 +150,6 @@ mod keyboard_focus;
 mod layer_shell;
 mod layout_folder;
 mod layout_txn;
-mod least_size;
 mod motion_state;
 mod newcomer;
 mod night_light_state;
@@ -167,7 +166,9 @@ mod selection_policy;
 mod selections;
 mod shm_store;
 mod show_desktop;
+mod size_limits;
 mod stacking;
+mod tab_strip;
 mod terminal_apps;
 mod wake_fds;
 mod window_keys;
@@ -187,6 +188,7 @@ pub use pointer_constraint::PointerMotion;
 pub(crate) use pointer_drag::DragRequest;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
 pub use shm_store::{BufRect, BufferDamage};
+pub use tab_strip::PixelSource;
 
 /// Default virtual output name matching Hyprland's headless convention.
 pub const DEFAULT_HEADLESS_OUTPUT: &str = "HEADLESS-0";
@@ -355,6 +357,8 @@ struct PendingRestore {
     place: Option<Rect>,
     /// Its share of its row or column.
     share: f32,
+    /// Which tab of a group it was.
+    tab: Option<SavedTab>,
     focused: bool,
     has_focused_peer: bool,
 }
@@ -417,6 +421,8 @@ pub struct HeadlessWaylandState {
     pub(crate) surface_dirty: bool,
     /// Redraws that do NOT need the CPU base frame rebuilt (GPU buffer commits, cursor moves).
     redraw_hints: RedrawHints,
+    /// The tabs above window groups.
+    tab_strips: tab_strip::TabStrips,
     /// Frame callbacks owed although nothing will be drawn.
     frame_callbacks: frame_pacing::FrameCallbacks,
     /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
@@ -546,7 +552,6 @@ impl HeadlessWaylandState {
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
         let keyboard = Self::add_keyboard(&mut seat, core.config())?;
         let pointer = seat.add_pointer();
-        let xdg_shell_state = XdgShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
         let output = create_headless_output(dh, phys_width, phys_height, scale);
@@ -570,7 +575,7 @@ impl HeadlessWaylandState {
             keyboard,
             pointer,
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(dh),
-            xdg_shell_state,
+            xdg_shell_state: XdgShellState::new::<Self>(dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(dh),
             layer_shell_state: WlrLayerShellState::new::<Self>(dh),
             session_lock_state,
@@ -589,6 +594,7 @@ impl HeadlessWaylandState {
             start_time: Instant::now(),
             surface_dirty: true,
             redraw_hints: RedrawHints::default(),
+            tab_strips: tab_strip::TabStrips::default(),
             frame_callbacks: frame_pacing::FrameCallbacks::default(),
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
@@ -1239,6 +1245,7 @@ impl HeadlessWaylandState {
         }
         if self.button_wakes_or_is_swallowed(button_code, state)
             || self.drag_takes_button(button_code, state)
+            || (state == ButtonState::Released && self.release_on_tab(button_code))
         {
             return;
         }
@@ -1270,6 +1277,10 @@ impl HeadlessWaylandState {
                 self.sync_pointer_focus();
                 self.push_all_toplevel_configures();
                 self.surface_dirty = true;
+                return;
+            }
+
+            if !self.super_held() && self.press_on_tab(button_code) {
                 return;
             }
 
@@ -1338,12 +1349,28 @@ impl HeadlessWaylandState {
         if wakes {
             return;
         }
+        if self.scroll_on_tabs(scroll) {
+            return;
+        }
         let Some(frame) = scroll.frame(self.elapsed_ms()) else {
             return;
         };
         let pointer = self.pointer.clone();
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+
+    /// Politely asks window `id` to close (`xdg_toplevel::close`, or `WM_DELETE_WINDOW` for
+    /// X11 windows that support it). Returns `false` if it has no such window.
+    pub(crate) fn ask_to_close(&self, id: u64) -> bool {
+        if let Some(tracked) = self.toplevels.values().find(|t| t.window_id == id) {
+            tracked.surface.send_close();
+            return true;
+        }
+        self.x11_windows
+            .values()
+            .find(|x| x.window_id == Some(id))
+            .is_some_and(|x11| x11.surface.close().is_ok())
     }
 
     /// What the pointer is on: the topmost lock surface, menu, panel or window.
@@ -1421,7 +1448,7 @@ impl HeadlessWaylandState {
             for summary in stacked.iter().rev() {
                 if self.stack_level(summary, cover) == Some(level)
                     && (summary.tag_mask & active_tags) != 0
-                    && contains(summary.geometry, px, py)
+                    && (contains(summary.geometry, px, py) || self.is_on_strip_of(summary))
                     && let Some(hit) = self.hit_on_window(summary)
                 {
                     return Some(hit);
@@ -1494,6 +1521,16 @@ impl HeadlessWaylandState {
         let mut waits: HashMap<u64, ReadyWhen> = HashMap::new();
         for tracked in self.toplevels.values() {
             if self.holds_neighbour(tracked.window_id) {
+                continue;
+            }
+            if self.core.is_behind_tab(tracked.window_id) {
+                // It keeps its size until it is shown, but knows that it is not in use.
+                tracked.surface.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Activated);
+                });
+                if tracked.surface.is_initial_configure_sent() {
+                    let _ = tracked.surface.send_pending_configure();
+                }
                 continue;
             }
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
@@ -1758,11 +1795,16 @@ impl HeadlessWaylandState {
         self.shm_for(&surface_id)
     }
 
-    /// Returns `true` if `surface_id` currently owns a captured `wl_shm` buffer (used to prune
-    /// stale entries from the GPU SHM texture cache).
+    /// Returns `true` if `source` still has pixels in memory (used to prune stale entries from
+    /// the GPU SHM texture cache).
     #[must_use]
-    pub fn has_shm_buffer(&self, surface_id: &ObjectId) -> bool {
-        self.shm_buffers.contains_key(surface_id) || self.transaction_keeps_surface(surface_id)
+    pub fn has_shm_buffer(&self, source: &PixelSource) -> bool {
+        match source {
+            PixelSource::Client(id) => {
+                self.shm_buffers.contains_key(id) || self.transaction_keeps_surface(id)
+            }
+            PixelSource::TabStrip(first) => self.has_tab_strip(*first),
+        }
     }
 
     /// Computes physical `(cursor_x, cursor_y, cursor_scale)` for the software pointer image:
@@ -2106,7 +2148,7 @@ impl HeadlessWaylandState {
                     .then(|| newcomer::Newcomer::now(focused_before)),
             },
         );
-        self.note_least_size(window_id);
+        self.note_size_limits(window_id);
 
         if let Some(restore) = pending_restore {
             self.restore_placement(window_id, &restore);
@@ -2115,6 +2157,8 @@ impl HeadlessWaylandState {
             self.core.place_new_window(window_id);
             if let Some(place) = in_scene {
                 self.settle_scene_window(window_id, place);
+            } else if may_focus {
+                let _ = self.core.join_opener(window_id, focused_before);
             }
             if may_focus {
                 self.core.focus_window(Some(window_id));
@@ -2250,10 +2294,14 @@ impl HeadlessWaylandState {
         let in_scene = (!restored)
             .then(|| self.scene_place_on_map(real_pid, &spec.app_id))
             .flatten();
+        let opener = self.core.focused_window_id();
         let window_id = self.core.map_window_with_focus(
             spec,
             auto_focus && !restored && in_scene.is_none_or(|came| came.is_users),
         );
+        if auto_focus && !restored && in_scene.is_none() {
+            let _ = self.core.join_opener(window_id, opener);
+        }
         if let Some(restore) = restore {
             self.restore_placement(window_id, &restore);
         }
@@ -2282,6 +2330,9 @@ impl HeadlessWaylandState {
         );
         if restore.place.is_none() {
             self.core.place_new_window(window_id);
+        }
+        if let Some(tab) = restore.tab {
+            self.core.rejoin_group(window_id, tab);
         }
     }
 
@@ -2401,7 +2452,7 @@ impl CompositorHandler for HeadlessWaylandState {
         self.note_window_commit(surface);
         self.note_resize_commit(surface);
         self.note_dialog_commit(surface);
-        self.note_least_size_commit(surface);
+        self.note_size_limits_commit(surface);
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self
@@ -3431,20 +3482,11 @@ impl HeadlessWaylandServer {
         Ok(Some(outcome))
     }
 
-    /// Politely asks window `id` to close (`xdg_toplevel::close`, or `WM_DELETE_WINDOW` for
-    /// X11 windows that support it). Returns `false` if it has no such window.
+    /// Politely asks window `id` to close; `xdg_toplevel::close`, or
+    /// `WM_DELETE_WINDOW` for an X11 window. Returns `false` if it has no such window.
     #[must_use]
     pub fn request_close(&self, id: u64) -> bool {
-        let state = &self.state;
-        if let Some(tracked) = state.toplevels.values().find(|t| t.window_id == id) {
-            tracked.surface.send_close();
-            return true;
-        }
-        state
-            .x11_windows
-            .values()
-            .find(|x| x.window_id == Some(id))
-            .is_some_and(|x11| x11.surface.close().is_ok())
+        self.state.ask_to_close(id)
     }
 
     /// Sends a polite `close` event to saved non-reconnecting GUI apps (such as Firefox and
@@ -3534,7 +3576,6 @@ impl HeadlessWaylandServer {
     /// state, and open terminal working directories prior to an in-session binary reload.
     #[must_use]
     pub fn build_reload_checkpoint(&self) -> ReloadCheckpoint {
-        let wm = self.state.core.export_wm_state();
         let (selected_tags, layout, mfact, nmaster) = self.state.core.primary_output_view();
         let privacy = self.state.core.privacy_gate().state();
         let user_blackout =
@@ -3548,7 +3589,13 @@ impl HeadlessWaylandServer {
             std::collections::HashSet::new();
         // Iterate `wm.windows` in deterministic tiling order (never `HashMap` `toplevels.values()`!)
         // so reloaded terminals and GUI apps keep their exact master/stack positions, tags, and focus.
-        for (slot_index, summary) in wm.windows.iter().enumerate() {
+        // Windows behind a tab are not in `wm`, but must come back too.
+        let in_order = self.state.core.windows_with_tabs();
+        for (slot_index, summary) in in_order
+            .into_iter()
+            .filter_map(|id| self.state.core.window_summary(id))
+            .enumerate()
+        {
             let app_lower = summary.app_id.to_ascii_lowercase();
             if terminal_apps::is_own_window(&app_lower) {
                 continue;
@@ -3564,6 +3611,7 @@ impl HeadlessWaylandServer {
             let floating = own.is_some_and(|placed| placed.floating);
             let place = core.floating_place(summary.id);
             let share = core.tile_share(summary.id);
+            let tab = core.saved_tab(summary.id);
             // A Trellis shpool session identifies a terminal regardless of its app_id.
             let owns_session =
                 u32::try_from(pid).is_ok_and(|p| self.terminal_sessions.contains_key(&p));
@@ -3590,6 +3638,7 @@ impl HeadlessWaylandServer {
                         floating,
                         place,
                         share,
+                        tab,
                     });
                 }
             } else if let Some(mut argv) = resolve_client_cmdline(pid) {
@@ -3605,6 +3654,7 @@ impl HeadlessWaylandServer {
                     floating,
                     place,
                     share,
+                    tab,
                     focused,
                     pid: Some(pid),
                 });
@@ -3639,10 +3689,9 @@ impl HeadlessWaylandServer {
         let mapped: std::collections::HashSet<i32> = self
             .state
             .core
-            .export_wm_state()
-            .windows
-            .iter()
-            .filter_map(|w| self.client_pid_for_window(w.id))
+            .windows_with_tabs()
+            .into_iter()
+            .filter_map(|id| self.client_pid_for_window(id))
             .chain(self.live_toplevel_client_pids())
             .collect();
         let is_unmapped = |pid: u32| i32::try_from(pid).is_ok_and(|p| !mapped.contains(&p));
@@ -3665,6 +3714,7 @@ impl HeadlessWaylandServer {
                 floating: restore.is_some_and(|r| r.floating),
                 place: restore.and_then(|r| r.place),
                 share: restore.map_or(1.0, |r| r.share),
+                tab: restore.and_then(|r| r.tab),
             });
             next_slot = next_slot.saturating_add(1);
         }
@@ -3771,6 +3821,7 @@ impl HeadlessWaylandServer {
                         floating: saved.floating,
                         place: saved.place,
                         share: saved.share,
+                        tab: saved.tab,
                         focused: saved.focused,
                         has_focused_peer,
                     },
@@ -3790,6 +3841,7 @@ impl HeadlessWaylandServer {
                 floating: saved.floating,
                 place: saved.place,
                 share: saved.share,
+                tab: saved.tab,
                 focused: saved.focused,
                 has_focused_peer,
             };

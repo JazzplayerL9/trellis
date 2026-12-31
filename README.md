@@ -47,6 +47,11 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 
 ![Super+R opens the launcher, "scene" is typed, and Enter starts the scene "3D printing": a slicer with a terminal on workspace 1, a browser on 2 and a CAD program on 3, looked at one after the other.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/scenes.webp)
 
+**The AI asks before it runs a command.** You see the exact command and its folder, and nothing
+runs until you say yes. Proposing commands is off until you [allow it](./docs/CONFIGURATION.md):
+
+![Super+Space opens the chat and "what is due today" is asked. A card shows the command "grep due today.txt" and its folder. Ctrl+Enter runs it in a new terminal, which shows the line about the lamp drawing.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/card.webp)
+
 **Layouts**, one after the other by keyboard, or chosen in the bar:
 
 ![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
@@ -60,7 +65,7 @@ Tiles change places by keyboard and by mouse:
 
 Tiles get larger and smaller by keyboard, and equal again:
 
-![Super+Ctrl and an arrow key makes the window wider and then taller. Super+Ctrl+E gives all windows of its column the same height, and pressed again puts the master area back to its usual width.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/sizes.webp)
+![Super+Ctrl and an arrow key moves the border beside the window to the left, which makes it wider, and then the one above it down, which gives the window above more room. Super+Ctrl+E gives all windows of its column the same height, and pressed again puts the master area back to its usual width.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/sizes.webp)
 
 From window to window:
 
@@ -96,7 +101,7 @@ The lock screen:
 
 </details>
 
-*Recorded from Trellis itself by [a script](./scripts/record-demo.sh), in a desktop of its own. The slicer, the browser, the CAD program and the password are made up.*
+*Recorded from Trellis itself by [a script](./scripts/record-demo.sh), in a desktop of its own. The slicer, the browser, the CAD program and the password are made up, and in the clip of the command a stand-in plays the AI.*
 
 ![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
 
@@ -202,7 +207,10 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+U` | The window that asks for attention |
 | `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
-| `Super+Ctrl+←/→/↑/↓` | Make the window wider (→), narrower (←), taller (↓) or less tall (↑); its neighbour takes or gives the room |
+| `Super+G` | Make the window a group: new windows open as tabs in its tile. Again: take the group apart |
+| `Super+Page Down` / `Super+Page Up` | Next / previous tab of the group; or click a tab, or turn the wheel over the tabs. The middle button closes one |
+| `Super+Ctrl+Shift+←/→/↑/↓` | Take the window out of its group on that side; or put it into the tile there |
+| `Super+Ctrl+←/→/↑/↓` | Move the border beside the window the way the arrow points; the window on its other side takes or gives the room |
 | `Super+Ctrl+E` | Make all tiles the same size again; once more for the size of the master area from the settings |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
 | `Super+]` / `Super+[` | The next / previous layout of this workspace (19 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |

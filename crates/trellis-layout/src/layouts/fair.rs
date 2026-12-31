@@ -14,7 +14,7 @@
 
 use trellis_proto::{LayoutId, Rect};
 
-use crate::geometry::{Axis, least_for, stack_at_least, stack_fitting, transposed};
+use crate::geometry::{Axis, Span, span_for, stack_fitting, stack_within, transposed};
 use crate::registry::Layout;
 use crate::types::{Info, Input, LayoutError, Placement, Tile};
 
@@ -45,12 +45,12 @@ fn by_columns(area: Rect, tiles: &[Tile]) -> Vec<Rect> {
         count => ceil_sqrt(count).max(1),
     };
     let columns: Vec<&[Tile]> = tiles.chunks(rows).collect();
-    let least: Vec<u32> = columns
+    let spans: Vec<Span> = columns
         .iter()
-        .map(|column| least_for(Axis::Horizontal, *column))
+        .map(|column| span_for(Axis::Horizontal, *column))
         .collect();
     let equal = vec![1.0; columns.len()];
-    stack_at_least(area, Axis::Horizontal, &equal, &least)
+    stack_within(area, Axis::Horizontal, &equal, &spans)
         .into_iter()
         .zip(columns)
         .flat_map(|(place, tiles)| stack_fitting(place, Axis::Vertical, tiles))

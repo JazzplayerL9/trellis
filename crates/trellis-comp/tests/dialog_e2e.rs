@@ -355,6 +355,32 @@ fn an_ordinary_second_window_is_tiled_even_if_it_has_a_least_size() -> TestResul
 }
 
 #[test]
+fn a_tiled_window_gets_no_more_than_it_can_use_and_its_neighbour_the_rest() -> TestResult {
+    let mut desk = Desk::start("greatest", TrellisConfig::default())?;
+    let (_main, _) = desk.main_window()?;
+    let second = desk.open("second", None)?;
+    let tile = desk.last_told(2).ok_or("not configured")?;
+    desk.draw(&second, tile)?;
+    let before = desk.window("main")?.geometry;
+    second.toplevel.set_max_size(300, 200);
+    desk.draw(&second, tile)?;
+    assert_eq!(desk.last_told(2), Some((300, 200)));
+    let (main, small) = (desk.window("main")?, desk.window("second")?);
+    assert!(!small.floating);
+    assert_eq!(
+        (small.geometry.width, small.geometry.height),
+        (300 + BORDERS, 200 + BORDERS)
+    );
+    assert!(main.geometry.width > before.width, "{:?}", main.geometry);
+    // Any size again: as it was.
+    second.toplevel.set_max_size(0, 0);
+    desk.draw(&second, (300, 200))?;
+    assert_eq!(desk.last_told(2), Some(tile));
+    assert_eq!(desk.window("main")?.geometry, before);
+    Ok(())
+}
+
+#[test]
 fn a_rule_can_tile_a_dialog() -> TestResult {
     let mut config = TrellisConfig::default();
     config.rules.push(WindowRuleConfig {

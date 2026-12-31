@@ -50,6 +50,13 @@ impl CompositorCore {
             .filter(|w| w.swallowed_by.is_none() && !w.is_scratchpad_hidden())
     }
 
+    /// The windows [`Self::export_wm_state`] lists, and those behind a tab, in tiling order.
+    #[must_use]
+    pub fn windows_with_tabs(&self) -> Vec<u64> {
+        let all = self.window_order.iter().copied();
+        all.filter(|&id| self.addressable(id).is_some()).collect()
+    }
+
     /// The focused window, if any.
     #[must_use]
     pub const fn focused_window_id(&self) -> Option<u64> {
@@ -86,7 +93,10 @@ impl CompositorCore {
             .copied()
             .filter(|&other| {
                 self.addressable(other).is_some_and(|w| {
-                    w.output == win.output && !w.floating && w.tags.intersects(win.tags)
+                    w.output == win.output
+                        && w.is_present()
+                        && !w.floating
+                        && w.tags.intersects(win.tags)
                 })
             })
             .collect()
@@ -154,6 +164,10 @@ impl CompositorCore {
         let Some(output) = self.addressable(id).map(|w| w.output.clone()) else {
             return false;
         };
+        if self.is_behind_tab(id) {
+            // It is moved, not the group it waits in.
+            let _ = self.take_out(id, true);
+        }
         if let Some(floating) = to.floating {
             self.set_own_floating(id, floating);
         }

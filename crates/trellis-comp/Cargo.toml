@@ -54,6 +54,7 @@ tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+trellis-draw = { workspace = true, features = ["text"] }
 trellis-layout.workspace = true
 trellis-layout-script.workspace = true
 trellis-pointer.workspace = true

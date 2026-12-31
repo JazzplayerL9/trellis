@@ -731,6 +731,8 @@ pub struct TilingConfig {
     pub warp_pointer: bool,
     /// Whether GUI applications launched from a terminal temporarily swallow that terminal tile.
     pub enable_window_swallowing: bool,
+    /// Whether a new window opened from a group becomes a tab of it.
+    pub group_new_windows: bool,
     /// Where a new tiled window goes: `end` (the default), `master` or `after_focused`.
     pub new_window: NewWindowPlacement,
 }
@@ -750,6 +752,7 @@ impl Default for TilingConfig {
             focus_policy: FocusPolicy::FocusFollowsMouse,
             warp_pointer: false,
             enable_window_swallowing: true,
+            group_new_windows: true,
             new_window: NewWindowPlacement::End,
         }
     }

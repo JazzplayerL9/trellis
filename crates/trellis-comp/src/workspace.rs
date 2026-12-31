@@ -4,6 +4,7 @@
 //! origin recall, named scratchpads, terminal window swallowing, urgency indicators, and
 //! [`trellis_proto::WmState`] export.
 
+pub use groups::SavedTab;
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use trellis_proto::{
 
 use crate::actions::{ActionOutcome, CompositorAction, NOTE_POPUP_APP_ID, NoteTarget};
 use crate::layout::center_rect;
+use crate::look::tabs::under_strip;
 use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
@@ -23,6 +25,7 @@ mod drag_ops;
 pub use drag_ops::TileGrip;
 mod floating;
 mod fullscreen;
+mod groups;
 mod layouts;
 mod scene_place;
 mod show_desktop;
@@ -163,6 +166,8 @@ struct ManagedWindow {
     weight: f32,
     /// How small its frame may be when it is tiled; `0` for any size.
     least: (u32, u32),
+    /// The greatest size of the frame, `0` for none.
+    most: (u32, u32),
     /// The scene it came with gave it the master area; see [`scene_place`].
     scene_master: bool,
     scratchpad: Option<ScratchpadSlot>,
@@ -170,11 +175,21 @@ struct ManagedWindow {
     swallowed_by: Option<u64>,
     /// If `Some(term_id)`, this GUI window is currently swallowing `term_id`.
     swallows_terminal: Option<u64>,
+    /// It waits behind the tab of its group that is shown; see [`groups`].
+    behind_tab: bool,
     /// Optional deterministic slot index assigned during an in-session reload restore.
     restore_slot: Option<usize>,
+    /// Which tab of its group it was before a reload.
+    restore_tab: Option<u32>,
 }
 
 impl ManagedWindow {
+    /// Whether it is one of the windows of its tags: not swallowed, not a hidden scratchpad, not
+    /// behind another tab.
+    const fn is_present(&self) -> bool {
+        self.swallowed_by.is_none() && !self.is_scratchpad_hidden() && !self.behind_tab
+    }
+
     const fn is_scratchpad_hidden(&self) -> bool {
         matches!(self.scratchpad, Some(ScratchpadSlot { visible: false, .. }))
     }
@@ -218,6 +233,8 @@ pub struct CompositorCore {
     next_window_id: u64,
     /// The layouts on offer and what they asked to keep (`workspace/layouts.rs`).
     layouts: layouts::LayoutHost,
+    /// The tiles that hold several windows.
+    groups: Vec<groups::Group>,
 }
 
 impl CompositorCore {
@@ -245,6 +262,7 @@ impl CompositorCore {
             keys: window_keys::KeyMemory::default(),
             next_window_id: 1,
             layouts: layouts::LayoutHost::default(),
+            groups: Vec::new(),
         })
     }
 
@@ -431,12 +449,14 @@ impl CompositorCore {
             && parent.swallowed_by.is_none()
         {
             parent.swallowed_by = Some(id);
+            self.replace_tab(parent_id, id);
             Some(parent_id)
         } else {
             None
         };
 
         let output_name_for_focus = output_name.clone();
+        let behind_tab = swallows_terminal.is_some_and(|terminal| self.is_behind_tab(terminal));
         let win = ManagedWindow {
             id,
             app_id: spec.app_id,
@@ -453,6 +473,7 @@ impl CompositorCore {
             has_drawn,
             weight: 1.0,
             least: (0, 0),
+            most: (0, 0),
             scene_master: false,
             scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
                 name,
@@ -460,7 +481,9 @@ impl CompositorCore {
             }),
             swallowed_by: None,
             swallows_terminal,
+            behind_tab,
             restore_slot: None,
+            restore_tab: None,
         };
 
         self.windows.insert(id, win);
@@ -512,6 +535,14 @@ impl CompositorCore {
     /// Unmaps (closes) a window, automatically unswallowing any parent terminal it swallowed
     /// and restoring sensible focus.
     pub fn unmap_window(&mut self, id: u64) {
+        match self.windows.get(&id).map(|win| win.swallows_terminal) {
+            Some(Some(terminal)) => self.replace_tab(id, terminal),
+            // Another tab takes its place, and the focus if it had it.
+            Some(None) => {
+                let _ = self.leave_group(id);
+            }
+            None => {}
+        }
         let Some(removed) = self.windows.remove(&id) else {
             return;
         };
@@ -590,6 +621,8 @@ impl CompositorCore {
                     .outputs
                     .get(&output_name)
                     .map(|o| self.work_area_for(o.geometry, o.insets));
+                // It joined a group before anyone knew.
+                self.take_out_dialog(id);
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.floating = true;
                     if let Some(area) = work {
@@ -611,6 +644,8 @@ impl CompositorCore {
     ///
     /// A window on an output that shows its desktop brings the windows of that output back.
     pub fn focus_window(&mut self, window_id: Option<u64>) {
+        // The keyboard goes to nothing that is not seen.
+        let showed = window_id.is_some_and(|id| self.show_tab(id));
         if let Some(win) = window_id.and_then(|id| self.windows.get(&id))
             && let Some(out) = self.outputs.get_mut(&win.output)
             && win.tags.intersects(out.selected_tags)
@@ -638,9 +673,18 @@ impl CompositorCore {
         } else if window_id.is_none() {
             self.focused_window = None;
         }
-        if self.settle_fullscreen() || self.focus_moves_tiles() {
+        if self.settle_fullscreen() || showed || self.focus_moves_tiles() {
             self.relayout_all();
         }
+    }
+
+    fn sort_by_restore_slot(&mut self) {
+        self.window_order.sort_by_key(|wid| {
+            self.windows
+                .get(wid)
+                .and_then(|w| w.restore_slot)
+                .map_or((1_u8, 0_usize), |slot| (0_u8, slot))
+        });
     }
 
     /// Places a reload-restored window onto its saved `tags`, `floating` mode, and deterministic
@@ -668,12 +712,7 @@ impl CompositorCore {
 
         // Keep restored windows ordered strictly by their pre-reload slot index while preserving
         // insertion order for any non-restored windows.
-        self.window_order.sort_by_key(|wid| {
-            self.windows
-                .get(wid)
-                .and_then(|w| w.restore_slot)
-                .map_or((1_u8, 0_usize), |slot| (0_u8, slot))
-        });
+        self.sort_by_restore_slot();
 
         let target_tags = self.windows.get(&id).map_or(TagMask::TAG_ONE, |w| w.tags);
         let visible_now = self
@@ -879,10 +918,7 @@ impl CompositorCore {
             .copied()
             .filter(|id| {
                 self.windows.get(id).is_some_and(|w| {
-                    w.output == *out_name
-                        && w.swallowed_by.is_none()
-                        && !w.is_scratchpad_hidden()
-                        && w.tags.intersects(selected)
+                    w.output == *out_name && w.is_present() && w.tags.intersects(selected)
                 })
             })
             .collect();
@@ -1175,21 +1211,8 @@ impl CompositorCore {
         let windows = self
             .window_order
             .iter()
-            .filter_map(|id| self.windows.get(id))
-            .filter(|w| w.swallowed_by.is_none() && !w.is_scratchpad_hidden())
-            .map(|w| WindowSummary {
-                id: w.id,
-                app_id: w.app_id.clone(),
-                title: w.title.clone(),
-                output: w.output.clone(),
-                tag_mask: w.tags.bits(),
-                floating: self.is_floating(w),
-                fullscreen: w.is_fullscreen(),
-                urgent: w.urgent,
-                geometry: w.geometry,
-                // The layout core has no Wayland clients; the server layer fills this in.
-                pid: None,
-            })
+            .filter(|id| self.windows.get(id).is_some_and(ManagedWindow::is_present))
+            .filter_map(|&id| self.window_summary(id))
             .collect();
 
         WmState {
@@ -1200,6 +1223,25 @@ impl CompositorCore {
             // The core knows no shortcuts; the server layer fills this in.
             layout_keys: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// What [`Self::export_wm_state`] says of window `id`, also while it is not shown.
+    #[must_use]
+    pub fn window_summary(&self, id: u64) -> Option<WindowSummary> {
+        let w = self.windows.get(&id)?;
+        Some(WindowSummary {
+            id: w.id,
+            app_id: w.app_id.clone(),
+            title: w.title.clone(),
+            output: w.output.clone(),
+            tag_mask: w.tags.bits(),
+            floating: self.is_floating(w),
+            fullscreen: w.is_fullscreen(),
+            urgent: w.urgent,
+            geometry: w.geometry,
+            // The layout core has no Wayland clients; the server layer fills this in.
+            pid: None,
+        })
     }
 
     fn work_area_for(&self, output_geo: Rect, insets: Option<OutputInsets>) -> Rect {
@@ -1272,10 +1314,7 @@ impl CompositorCore {
             return false;
         };
         self.windows.get(&id).is_some_and(|w| {
-            w.output == output_name
-                && w.swallowed_by.is_none()
-                && !w.is_scratchpad_hidden()
-                && w.tags.intersects(selected)
+            w.output == output_name && w.is_present() && w.tags.intersects(selected)
         })
     }
 
@@ -1348,15 +1387,13 @@ impl CompositorCore {
         let selected = self.outputs.get(output_name)?.selected_tags;
         self.window_order.iter().copied().find(|id| {
             self.windows.get(id).is_some_and(|w| {
-                w.output == output_name
-                    && w.swallowed_by.is_none()
-                    && !w.is_scratchpad_hidden()
-                    && w.tags.intersects(selected)
+                w.output == output_name && w.is_present() && w.tags.intersects(selected)
             })
         })
     }
 
     fn relayout_all(&mut self) {
+        self.settle_groups();
         let _ = self.settle_fullscreen();
         let output_snapshots: Vec<ManagedOutput> = self.outputs.values().cloned().collect();
         for out in output_snapshots {
@@ -1369,8 +1406,7 @@ impl CompositorCore {
                     self.windows.get(id).is_some_and(|w| {
                         w.output == out.name
                             && !w.floating
-                            && w.swallowed_by.is_none()
-                            && !w.is_scratchpad_hidden()
+                            && w.is_present()
                             && w.tags.intersects(out.selected_tags)
                     })
                 })
@@ -1379,6 +1415,11 @@ impl CompositorCore {
             let rects = self.arrange_tiles(&out, work_area, &tiled_ids);
 
             for (id, rect) in tiled_ids.into_iter().zip(rects) {
+                let rect = if self.tabs_of(id).is_some() {
+                    under_strip(rect)
+                } else {
+                    rect
+                };
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.set_windowed_geometry(rect);
                 }

@@ -377,7 +377,16 @@ pub async fn capture(
         title: w.title.clone(),
         pid: w.pid,
     });
-    let project = match choose_project(explicit, window, &store.learned(), |pid| {
+    // An answer for one terminal says nothing about the next; it is still offered.
+    let learned = if window
+        .and_then(|w| w.pid)
+        .is_some_and(discover::is_terminal)
+    {
+        std::collections::BTreeMap::new()
+    } else {
+        store.learned()
+    };
+    let project = match choose_project(explicit, window, &learned, |pid| {
         discover::project_of_process(pid, home)
     }) {
         Ok(project) => project,

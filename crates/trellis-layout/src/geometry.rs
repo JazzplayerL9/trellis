@@ -109,16 +109,86 @@ pub fn shares(length: u32, weights: &[f32]) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// [`shares`], but no piece is shorter than its entry in `least`.
+/// How long a piece may be along one axis.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Span {
+    /// At least this.
+    pub least: u32,
+    /// At most this, `0` for no limit.
+    pub most: u32,
+}
+
+impl Span {
+    /// No shorter than `least`, as long as it gets.
+    #[must_use]
+    pub const fn at_least(least: u32) -> Self {
+        Self { least, most: 0 }
+    }
+
+    /// What a piece needs that holds this one and `other` one after the other.
+    #[must_use]
+    pub const fn then(self, other: Self) -> Self {
+        Self {
+            least: self.least.saturating_add(other.least),
+            most: if self.most == 0 || other.most == 0 {
+                0
+            } else {
+                self.most.saturating_add(other.most)
+            },
+        }
+    }
+
+    /// What a piece needs that holds this one and `other` side by side across the axis. It can
+    /// use as much as the longer of them.
+    #[must_use]
+    pub fn beside(self, other: Self) -> Self {
+        Self {
+            least: self.least.max(other.least),
+            most: if self.most == 0 || other.most == 0 {
+                0
+            } else {
+                self.most.max(other.most)
+            },
+        }
+    }
+
+    /// `length` brought inside the limits; the least counts more.
+    #[must_use]
+    pub fn clamp(self, length: u32) -> u32 {
+        let most = if self.most == 0 { length } else { self.most };
+        length.min(most).max(self.least)
+    }
+}
+
+/// [`shares`], but every piece keeps to its entry in `spans`.
 ///
-/// A piece whose share is less gets just that, and the others share what is left, again and again until all fit (as niri
-/// does it). If the pieces do not all fit into `length`, it is shared as if `least` was empty.
+/// Pieces outside their limits get just the limit, and the others share what is left, again and
+/// again until all fit. Where some are too short and others too long, those that are off by more
+/// in all are settled first: the rule for flexible lengths of CSS Flexbox (section 9.7), which
+/// for least lengths alone is niri's.
+///
+/// If the least lengths do not all fit into `length`, it is shared as if there were no limits.
+/// If the greatest do not fill it, they do not count: there is no hole, and the host puts a
+/// window that cannot fill its place in the middle of it.
 #[must_use]
-pub fn shares_at_least(length: u32, weights: &[f32], least: &[u32]) -> Vec<(u32, u32)> {
-    let needed: u64 = least.iter().copied().map(u64::from).sum();
-    if needed == 0 || needed > u64::from(length) || least.len() != weights.len() {
+pub fn shares_within(length: u32, weights: &[f32], spans: &[Span]) -> Vec<(u32, u32)> {
+    let needed: u64 = spans.iter().map(|span| u64::from(span.least)).sum();
+    let roomy = u32::try_from(spans.len()).is_ok_and(|count| count <= length);
+    if needed > u64::from(length) || spans.len() != weights.len() || !roomy {
         return shares(length, weights);
     }
+    let usable: u64 = spans.iter().map(|s| u64::from(s.clamp(s.most))).sum();
+    let capped = usable >= u64::from(length) || spans.iter().any(|span| span.most == 0);
+    let spans: Vec<Span> = spans
+        .iter()
+        .map(|span| {
+            if capped {
+                *span
+            } else {
+                Span::at_least(span.least)
+            }
+        })
+        .collect();
     let mut fixed: Vec<Option<u32>> = vec![None; weights.len()];
     loop {
         let taken = fixed.iter().flatten().copied().fold(0, u32::saturating_add);
@@ -129,17 +199,21 @@ pub fn shares_at_least(length: u32, weights: &[f32], least: &[u32]) -> Vec<(u32,
             .map(|(weight, _)| *weight)
             .collect();
         let mut pieces = shares(length.saturating_sub(taken), &open).into_iter();
-        let mut lengths = Vec::with_capacity(weights.len());
-        let mut all_fit = true;
-        for (piece, least) in fixed.iter_mut().zip(least) {
-            let length = piece.unwrap_or_else(|| pieces.next().map_or(0, |(_, length)| length));
-            if length < *least {
-                *piece = Some(*least);
-                all_fit = false;
+        let lengths: Vec<u32> = fixed
+            .iter()
+            .map(|piece| piece.unwrap_or_else(|| pieces.next().map_or(0, |(_, length)| length)))
+            .collect();
+        let off = |length: u32, span: &Span| i64::from(span.clamp(length)) - i64::from(length);
+        let in_all: i64 = lengths.iter().zip(&spans).map(|(l, s)| off(*l, s)).sum();
+        let mut settled = false;
+        for ((piece, length), span) in fixed.iter_mut().zip(&lengths).zip(&spans) {
+            let off = off(*length, span);
+            if piece.is_none() && off != 0 && (in_all == 0 || off.signum() == in_all.signum()) {
+                *piece = Some(span.clamp(*length));
+                settled = true;
             }
-            lengths.push(length);
         }
-        if all_fit {
+        if !settled {
             let mut start = 0_u32;
             return lengths
                 .into_iter()
@@ -230,53 +304,99 @@ pub fn split(area: Rect, axis: Axis, first: u32) -> (Rect, Rect) {
 /// Cuts `area` along `axis` into one piece per weight ([`shares`]).
 #[must_use]
 pub fn stack(area: Rect, axis: Axis, weights: &[f32]) -> Vec<Rect> {
-    stack_at_least(area, axis, weights, &[])
+    shares(length_along(area, axis), weights)
+        .into_iter()
+        .map(|piece| piece_of(area, axis, piece))
+        .collect()
 }
 
-/// Cuts `area` along `axis` into one piece per tile, by weight and least size.
+const fn length_along(area: Rect, axis: Axis) -> u32 {
+    match axis {
+        Axis::Horizontal => area.width,
+        Axis::Vertical => area.height,
+    }
+}
+
+/// The part of `area` that begins `start` pixels along `axis` and is `length` long.
+fn piece_of(area: Rect, axis: Axis, (start, length): (u32, u32)) -> Rect {
+    match axis {
+        Axis::Horizontal => Rect {
+            x: offset(area.x, start),
+            width: length,
+            ..area
+        },
+        Axis::Vertical => Rect {
+            y: offset(area.y, start),
+            height: length,
+            ..area
+        },
+    }
+}
+
+/// Cuts `area` along `axis` into one piece per tile, by weight and by the sizes it can have.
 #[must_use]
 pub fn stack_tiles<'a>(
     area: Rect,
     axis: Axis,
     tiles: impl IntoIterator<Item = &'a Tile>,
 ) -> Vec<Rect> {
-    let (weights, least): (Vec<f32>, Vec<u32>) = tiles
+    let (weights, spans): (Vec<f32>, Vec<Span>) = tiles
         .into_iter()
-        .map(|tile| (tile.weight, least_along(tile, axis)))
+        .map(|tile| (tile.weight, span_along(tile, axis)))
         .unzip();
-    stack_at_least(area, axis, &weights, &least)
+    stack_within(area, axis, &weights, &spans)
 }
 
-const fn least_along(tile: &Tile, axis: Axis) -> u32 {
-    match axis {
-        Axis::Horizontal => tile.min.0,
-        Axis::Vertical => tile.min.1,
-    }
+const fn span_along(tile: &Tile, axis: Axis) -> Span {
+    let (least, most) = match axis {
+        Axis::Horizontal => (tile.min.0, tile.max.0),
+        Axis::Vertical => (tile.min.1, tile.max.1),
+    };
+    Span { least, most }
 }
 
-/// Cuts `area` along `axis` into equal pieces, one per tile, by least size.
+/// Cuts `area` along `axis` into equal pieces, one per tile, by the sizes it can have.
 #[must_use]
 pub fn stack_fitting<'a>(
     area: Rect,
     axis: Axis,
     tiles: impl IntoIterator<Item = &'a Tile>,
 ) -> Vec<Rect> {
-    let least: Vec<u32> = tiles
+    let spans: Vec<Span> = tiles
         .into_iter()
-        .map(|tile| least_along(tile, axis))
+        .map(|tile| span_along(tile, axis))
         .collect();
-    stack_at_least(area, axis, &vec![1.0; least.len()], &least)
+    stack_within(area, axis, &vec![1.0; spans.len()], &spans)
 }
 
-/// `first`, the length of the first of two pieces of `length`, moved as little as it takes for
-/// both to have their least length, one pixel at the very least. As it is if there is no room for
-/// both.
+/// `first`, the length of the first of two pieces of `length`, moved until both fit.
+///
+/// It is moved as little as it takes for both to keep to their limits, with one pixel at the very
+/// least. As it is if there is no room for the least of both; the greatest do not count if both
+/// together could not fill `length`.
 #[must_use]
-pub fn first_at_least(length: u32, first: u32, least: u32, least_of_other: u32) -> u32 {
-    let least = least.max(1);
-    match length.checked_sub(least_of_other.max(1)) {
-        Some(highest) if least <= highest => first.clamp(least, highest),
-        _ => first,
+pub fn first_within(length: u32, first: u32, own: Span, other: Span) -> u32 {
+    let least = own.least.max(1);
+    let Some(highest) = length
+        .checked_sub(other.least.max(1))
+        .filter(|highest| least <= *highest)
+    else {
+        return first;
+    };
+    let low = if other.most == 0 {
+        least
+    } else {
+        least.max(length.saturating_sub(other.most)).min(highest)
+    };
+    let high = if own.most == 0 {
+        highest
+    } else {
+        highest.min(own.most).max(least)
+    };
+    if low <= high {
+        first.clamp(low, high)
+    } else {
+        first.clamp(least, highest)
     }
 }
 
@@ -285,41 +405,26 @@ pub fn first_at_least(length: u32, first: u32, least: u32, least_of_other: u32) 
 pub fn least_for_all<'a>(axis: Axis, tiles: impl IntoIterator<Item = &'a Tile>) -> u32 {
     tiles
         .into_iter()
-        .map(|tile| least_along(tile, axis))
+        .map(|tile| span_along(tile, axis).least)
         .fold(0, u32::saturating_add)
 }
 
-/// The least length along `axis` that is enough for each of `tiles`.
+/// The length along `axis` that is enough for each of `tiles`, and the most that any can use.
 #[must_use]
-pub fn least_for<'a>(axis: Axis, tiles: impl IntoIterator<Item = &'a Tile>) -> u32 {
+pub fn span_for<'a>(axis: Axis, tiles: impl IntoIterator<Item = &'a Tile>) -> Span {
     tiles
         .into_iter()
-        .map(|tile| least_along(tile, axis))
-        .max()
-        .unwrap_or(0)
+        .map(|tile| span_along(tile, axis))
+        .reduce(Span::beside)
+        .unwrap_or_default()
 }
 
-/// Cuts `area` along `axis` into one piece per weight ([`shares_at_least`]).
+/// Cuts `area` along `axis` into one piece per weight ([`shares_within`]).
 #[must_use]
-pub fn stack_at_least(area: Rect, axis: Axis, weights: &[f32], least: &[u32]) -> Vec<Rect> {
-    let length = match axis {
-        Axis::Horizontal => area.width,
-        Axis::Vertical => area.height,
-    };
-    shares_at_least(length, weights, least)
+pub fn stack_within(area: Rect, axis: Axis, weights: &[f32], spans: &[Span]) -> Vec<Rect> {
+    shares_within(length_along(area, axis), weights, spans)
         .into_iter()
-        .map(|(start, length)| match axis {
-            Axis::Horizontal => Rect {
-                x: offset(area.x, start),
-                width: length,
-                ..area
-            },
-            Axis::Vertical => Rect {
-                y: offset(area.y, start),
-                height: length,
-                ..area
-            },
-        })
+        .map(|piece| piece_of(area, axis, piece))
         .collect()
 }
 
@@ -441,7 +546,15 @@ mod tests {
     #[test]
     fn a_piece_gets_its_least_length_and_the_others_share_the_rest() {
         let lengths = |weights: &[f32], least: &[u32]| {
-            let pieces = shares_at_least(1000, weights, least);
+            let pieces = shares_within(
+                1000,
+                weights,
+                &least
+                    .iter()
+                    .copied()
+                    .map(Span::at_least)
+                    .collect::<Vec<_>>(),
+            );
             let mut at = 0;
             for (start, length) in &pieces {
                 assert_eq!(*start, at, "{least:?}: a hole or an overlap");
@@ -458,6 +571,55 @@ mod tests {
         assert_eq!(lengths(&[1.0; 2], &[600, 400]), [600, 400]);
         // Not enough for all: nobody is favoured.
         assert_eq!(lengths(&[1.0; 2], &[600, 500]), [500, 500]);
+    }
+
+    #[test]
+    fn a_piece_that_is_full_leaves_the_rest_to_the_others() {
+        let lengths = |weights: &[f32], limits: &[(u32, u32)]| {
+            let spans: Vec<Span> = limits
+                .iter()
+                .map(|&(least, most)| Span { least, most })
+                .collect();
+            let pieces = shares_within(1000, weights, &spans);
+            assert_eq!(pieces.iter().map(|(_, length)| length).sum::<u32>(), 1000);
+            pieces.iter().map(|(_, length)| *length).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lengths(&[1.0; 3], &[(0, 200), (0, 0), (0, 0)]),
+            [200, 400, 400]
+        );
+        // What the first leaves is too much for the second as well.
+        assert_eq!(
+            lengths(&[1.0; 3], &[(0, 200), (0, 350), (0, 0)]),
+            [200, 350, 450]
+        );
+        // Too short and too long at once, more of it too long; then more of it too short.
+        assert_eq!(
+            lengths(&[1.0; 4], &[(300, 0), (0, 100), (0, 0), (0, 0)]),
+            [300, 100, 300, 300]
+        );
+        assert_eq!(
+            lengths(&[1.0; 4], &[(600, 0), (0, 200), (0, 0), (0, 0)]),
+            [600, 134, 133, 133]
+        );
+        // Nobody can use it all: shared as without limits, but for the least.
+        assert_eq!(lengths(&[1.0; 2], &[(0, 200), (0, 300)]), [500, 500]);
+        assert_eq!(lengths(&[1.0; 2], &[(600, 600), (0, 300)]), [600, 400]);
+        assert_eq!(lengths(&[1.0; 2], &[(0, 500), (0, 500)]), [500, 500]);
+    }
+
+    #[test]
+    fn the_first_of_two_keeps_to_the_limits_of_both() {
+        let first = |own: (u32, u32), other: (u32, u32)| {
+            let span = |(least, most)| Span { least, most };
+            first_within(1000, 550, span(own), span(other))
+        };
+        assert_eq!(first((0, 0), (0, 0)), 550);
+        assert_eq!(first((0, 400), (0, 0)), 400);
+        assert_eq!(first((0, 0), (0, 300)), 700);
+        assert_eq!(first((0, 400), (0, 300)), 550, "a hole either way");
+        assert_eq!(first((0, 400), (700, 0)), 300);
+        assert_eq!(first((600, 0), (500, 0)), 550, "no room for both");
     }
 
     #[test]

@@ -29,6 +29,7 @@ use trellis_shell::text::TextRenderer;
 use trellis_shell::theme::ResolvedTheme;
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
+use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::{RoleVerifier, exe_matches_role};
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 use trellis_supervisor::watcher::load_or_create_default_config;
@@ -84,9 +85,12 @@ impl Desk {
         let config = load_or_create_default_config(&dir.join("config/trellis/trellis.toml"))?;
         let run = dir.join("run");
         let socket = run.join("trellis/supervisor.sock");
-        let broker = SupervisorBroker::new(config.clone()).with_actions(ActionDesk::with_log(
-            ActionLog::new(dir.join("state/trellis/audit")),
-        ));
+        let home = dir.join("home").display().to_string();
+        let consent = Consent::new(dir.join("state/trellis/consent"));
+        let broker = SupervisorBroker::new(config.clone()).with_actions(
+            ActionDesk::with_log(ActionLog::new(dir.join("state/trellis/audit")))
+                .with_confirm(|desk| desk.with_dir(Some(home)).with_consent(consent)),
+        );
         // The compositor is this program; every other one passes the usual check.
         let me = std::env::current_exe()?;
         let verifier = RoleVerifier::with_exe_policy(move |role, exe| {
@@ -351,6 +355,14 @@ impl Desk {
         self.key(DOWN, false)
     }
 
+    /// Presses Ctrl+Enter, which says yes to a card.
+    pub fn approve(&self) -> Result<(), AnyError> {
+        self.lock()?.inject_evdev_key(CTRL, true)?;
+        self.key(ENTER, false)?;
+        self.lock()?.inject_evdev_key(CTRL, false)?;
+        Ok(())
+    }
+
     /// Pastes in the terminal.
     pub fn paste(&self) -> Result<(), AnyError> {
         self.lock()?.inject_evdev_key(CTRL, true)?;
@@ -492,6 +504,17 @@ impl Desk {
         Ok(())
     }
 
+    /// Closes the panel from another window: `Super+Space` goes to it first.
+    pub fn leave_chat(&self) -> Result<(), AnyError> {
+        self.lock()?
+            .simulate_key(KeyModifiers::SUPER, KeySymbol::Space)?;
+        self.rest(400);
+        self.escape()?;
+        self.until("the chat panel to go", START_LIMIT, |desk| {
+            Ok(desk.lock()?.chat_panel_buffer().is_none())
+        })
+    }
+
     fn widgets(&self) -> Result<BTreeMap<i64, String>, AnyError> {
         let store = WidgetStore::open(
             &self.dir.join("data/trellis/tools.db"),
@@ -543,6 +566,14 @@ impl Desk {
             ANSWER_SHOWN,
         );
         Ok(())
+    }
+
+    /// Waits until the AI has said all it has to say.
+    pub fn see_the_ai_answer(&self) -> Result<(), AnyError> {
+        self.until("the question to be asked", START_LIMIT, Self::ai_asked)?;
+        self.until("the end of the answer", AI_LIMIT, |desk| {
+            Ok(!desk.ai_is_busy())
+        })
     }
 
     fn ai_asked(&self) -> Result<bool, AnyError> {

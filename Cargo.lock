@@ -4084,6 +4084,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trellis-clip",
+ "trellis-draw",
  "trellis-layout",
  "trellis-layout-script",
  "trellis-pointer",

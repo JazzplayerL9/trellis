@@ -45,6 +45,8 @@ const LEFT: u32 = 105;
 const RIGHT: u32 = 106;
 const UP: u32 = 103;
 const DOWN: u32 = 108;
+const PAGE_UP: u32 = 104;
+const PAGE_DOWN: u32 = 109;
 const J: u32 = 36;
 /// The tag of the menu's `xdg_surface` in the client's records.
 const MENU: u32 = 9000;
@@ -322,6 +324,9 @@ fn keys_trellis_does_not_use_reach_the_client_and_releases_match_presses() -> Te
         (None, TAB),
         (None, LEFT),
         (None, DOWN),
+        (None, PAGE_UP),
+        (None, PAGE_DOWN),
+        (Some(CTRL), PAGE_DOWN),
         (Some(ALT), TAB),
         (Some(CTRL), TAB),
         (Some(SHIFT), RIGHT),
@@ -348,14 +353,11 @@ fn keys_trellis_does_not_use_reach_the_client_and_releases_match_presses() -> Te
             format!("{modifier:?}+{key}: the client got {keys:?}"),
         )?;
     }
-    // Super+Ctrl+Shift+Left is no shortcut either.
+    // Super+Ctrl+Shift+Tab is no shortcut either.
     desk.down(SUPER)?;
     desk.down(CTRL)?;
     desk.down(SHIFT)?;
-    check(
-        desk.tap(LEFT)?.is_none(),
-        "Super+Ctrl+Shift+Left was used up",
-    )?;
+    check(desk.tap(TAB)?.is_none(), "Super+Ctrl+Shift+Tab was used up")?;
     desk.up(SHIFT)?;
     desk.up(CTRL)?;
     let keys = desk.heard_keys()?;
@@ -364,12 +366,12 @@ fn keys_trellis_does_not_use_reach_the_client_and_releases_match_presses() -> Te
             (SUPER, true),
             (CTRL, true),
             (SHIFT, true),
-            (LEFT, true),
-            (LEFT, false),
+            (TAB, true),
+            (TAB, false),
             (SHIFT, false),
             (CTRL, false),
         ],
-        format!("Super+Ctrl+Shift+Left: the client got {keys:?}"),
+        format!("Super+Ctrl+Shift+Tab: the client got {keys:?}"),
     )?;
     // A shortcut: neither its press nor its release, whichever goes up first.
     check(desk.down(TAB)?.is_some(), "Super+Tab is a shortcut")?;

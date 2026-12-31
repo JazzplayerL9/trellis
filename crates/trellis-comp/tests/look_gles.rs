@@ -18,6 +18,7 @@ use trellis_comp::gles_composite::{
     ShmTextureCache, render_output_capture_gles, upload_base_texture,
 };
 use trellis_comp::headless_render::Framebuffer;
+use trellis_comp::{KeyModifiers, KeySymbol};
 use trellis_proto::{AiStatusState, PrivacyState, TrellisConfig};
 
 /// Largest difference allowed per channel: rounding in 8-bit blending, and sampling
@@ -168,6 +169,36 @@ fn gles_matches_the_cpu_for_a_fullscreen_window() -> TestResult {
         let corner = cpu.get_pixel(0, 0);
         let black = Some(scene_support::argb_to_rgba(0xff00_0000));
         check(ms < 9000 || corner == black, format!("corner {corner:?}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn gles_matches_the_cpu_for_a_group() -> TestResult {
+    let Some(mut renderer) = software_renderer()? else {
+        eprintln_skip();
+        return Ok(());
+    };
+    let mut cache = ShmTextureCache::new();
+    let mut config = TrellisConfig::default();
+    config.theme.animations = false;
+    let mut scene = Scene::start("gles-group", config)?;
+    let (_left, right) = scene.two_tiled_plain()?;
+    let group = |scene: &mut Scene| -> TestResult {
+        let _ = scene
+            .server()?
+            .simulate_key(KeyModifiers::SUPER, KeySymbol::Letter('g'))?;
+        scene.roundtrip()
+    };
+    let (plain, _) = both(&scene, &mut renderer, &mut cache)?;
+    group(&mut scene)?;
+    scene.answer(&right, BLUE)?;
+    for title in ["One", "Another title"] {
+        right.toplevel.set_title(title.to_owned());
+        scene.roundtrip()?;
+        let (cpu, gles) = both(&scene, &mut renderer, &mut cache)?;
+        check(cpu.as_rgba() != plain.as_rgba(), "no strip")?;
+        compare(&cpu, &gles, title)?;
     }
     Ok(())
 }

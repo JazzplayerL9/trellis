@@ -11,7 +11,7 @@
 use trellis_proto::{LayoutId, Rect};
 
 use super::master_stack::masters_left;
-use crate::geometry::{Axis, least_for, share_px, split, stack_at_least, stack_tiles};
+use crate::geometry::{Axis, share_px, span_for, split, stack_tiles, stack_within};
 use crate::registry::Layout;
 use crate::types::{Info, Input, LayoutError, MasterAt, Placement, Tile};
 
@@ -52,23 +52,23 @@ impl Layout for Center {
         let (master_tiles, other_tiles) = input.tiles.split_at(masters);
         let lefts: Vec<&Tile> = other_tiles.iter().step_by(2).collect();
         let rights: Vec<&Tile> = other_tiles.iter().skip(1).step_by(2).collect();
-        let least = [
-            least_for(Axis::Horizontal, lefts.iter().copied()),
-            least_for(Axis::Horizontal, master_tiles),
-            least_for(Axis::Horizontal, rights.iter().copied()),
+        let spans = [
+            span_for(Axis::Horizontal, lefts.iter().copied()),
+            span_for(Axis::Horizontal, master_tiles),
+            span_for(Axis::Horizontal, rights.iter().copied()),
         ];
         let mut columns = [left, block, right];
         if columns
             .iter()
-            .zip(least)
-            .any(|(rect, least)| rect.width < least)
+            .zip(spans)
+            .any(|(rect, span)| span.clamp(rect.width) != rect.width)
         {
             // Only now, so that both sides are equally wide wherever they can be.
             let share = input.params.master_share;
             let weights = [(1.0 - share) / 2.0, share, (1.0 - share) / 2.0];
-            let wider = stack_at_least(area, Axis::Horizontal, &weights, &least);
-            for (column, wider) in columns.iter_mut().zip(wider) {
-                *column = wider;
+            let fitting = stack_within(area, Axis::Horizontal, &weights, &spans);
+            for (column, fitting) in columns.iter_mut().zip(fitting) {
+                *column = fitting;
             }
         }
         let [left, block, right] = columns;
