@@ -348,6 +348,8 @@ struct PendingRestore {
     floating: bool,
     /// Where it floated.
     place: Option<Rect>,
+    /// Its share of its row or column.
+    share: f32,
     focused: bool,
     has_focused_peer: bool,
 }
@@ -2252,6 +2254,7 @@ impl HeadlessWaylandState {
         if let Some(place) = restore.place {
             self.core.restore_floating_place(window_id, place);
         }
+        self.core.set_tile_share(window_id, restore.share);
         self.core.apply_restored_window_placement(
             window_id,
             TagMask::from_raw(restore.tag_mask),
@@ -3525,6 +3528,7 @@ impl HeadlessWaylandServer {
             let own = core.window_placement(summary.id);
             let floating = own.is_some_and(|placed| placed.floating);
             let place = core.floating_place(summary.id);
+            let share = core.tile_share(summary.id);
             // A Trellis shpool session identifies a terminal regardless of its app_id.
             let owns_session =
                 u32::try_from(pid).is_ok_and(|p| self.terminal_sessions.contains_key(&p));
@@ -3550,6 +3554,7 @@ impl HeadlessWaylandServer {
                         session,
                         floating,
                         place,
+                        share,
                     });
                 }
             } else if let Some(mut argv) = resolve_client_cmdline(pid) {
@@ -3564,6 +3569,7 @@ impl HeadlessWaylandServer {
                     tag_mask: summary.tag_mask,
                     floating,
                     place,
+                    share,
                     focused,
                     pid: Some(pid),
                 });
@@ -3623,6 +3629,7 @@ impl HeadlessWaylandServer {
                 session: Some(session.clone()),
                 floating: restore.is_some_and(|r| r.floating),
                 place: restore.and_then(|r| r.place),
+                share: restore.map_or(1.0, |r| r.share),
             });
             next_slot = next_slot.saturating_add(1);
         }
@@ -3723,6 +3730,7 @@ impl HeadlessWaylandServer {
                         tag_mask: saved.tag_mask,
                         floating: saved.floating,
                         place: saved.place,
+                        share: saved.share,
                         focused: saved.focused,
                         has_focused_peer,
                     },
@@ -3741,6 +3749,7 @@ impl HeadlessWaylandServer {
                 tag_mask: saved.tag_mask,
                 floating: saved.floating,
                 place: saved.place,
+                share: saved.share,
                 focused: saved.focused,
                 has_focused_peer,
             };

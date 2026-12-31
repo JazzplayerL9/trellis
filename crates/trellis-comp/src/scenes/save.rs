@@ -11,6 +11,7 @@
 //! - **i3** `i3-save-tree` writes a layout that has to be edited by hand before it can be used.
 //!   A saved scene works as it is.
 
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -29,12 +30,14 @@ const HEADER: &str = "\
 ";
 
 /// An open window, in tiling order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Open {
     pub tag_mask: u16,
     pub what: What,
     /// Whether it floats by itself, and so cannot have the master area.
     pub floating: bool,
+    /// Its share of the row or column it is tiled in.
+    pub share: f32,
 }
 
 /// What an open window is.
@@ -69,13 +72,15 @@ pub(super) fn scene_of(
             apps: Vec::new(),
             terminals: Vec::new(),
             master: None,
+            sizes: BTreeMap::new(),
         };
         // A window on several workspaces belongs to the first.
         for window in open.iter().filter(|w| first_tag(w.tag_mask) == Some(tags)) {
-            let id = match &window.what {
+            let (id, sized) = match &window.what {
                 What::Terminal(folder) => {
-                    place.terminals.push(folder_text(folder, home));
-                    TERMINAL.to_owned()
+                    let folder = folder_text(folder, home);
+                    place.terminals.push(folder.clone());
+                    (TERMINAL.to_owned(), folder)
                 }
                 What::App { app_id, program } => {
                     let Some(app) = app_of(apps, app_id, program) else {
@@ -93,9 +98,14 @@ pub(super) fn scene_of(
                     if !known(&place) {
                         place.apps.push(app.id.clone());
                     }
-                    app.id.clone()
+                    (app.id.clone(), app.id.clone())
                 }
             };
+            let size = share_percent(window.share);
+            if !window.floating && size != 100 {
+                // Of two terminals in one folder, the first decides.
+                place.sizes.entry(sized).or_insert(size);
+            }
             if !window.floating && place.master.is_none() {
                 place.master = Some(id);
             }
@@ -117,6 +127,17 @@ pub(super) fn scene_of(
         workspaces,
     };
     (scene, problems)
+}
+
+/// The share of a tile as a scene has it.
+fn share_percent(share: f32) -> u16 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped; not a number becomes 0, and that 1"
+    )]
+    let percent = (share * 100.0).round().clamp(1.0, 1000.0) as u16;
+    percent.max(1)
 }
 
 /// A master share as a scene has it.
@@ -251,6 +272,7 @@ mod tests {
             tag_mask,
             what,
             floating: false,
+            share: 1.0,
         }
     }
 
@@ -259,6 +281,7 @@ mod tests {
             tag_mask,
             what: What::Terminal(folder.into()),
             floating: false,
+            share: 1.456,
         }
     }
 
@@ -297,11 +320,11 @@ mod tests {
         let expected = Scene::parse(
             "name = \"Work\"\nshow = 2\n\
              [[workspace]]\nnumber = 1\napps = [\"org.slicer\"]\nterminals = [\"~/work\"]\n\
-             master = \"terminal\"\n\
+             master = \"terminal\"\nsizes = { \"~/work\" = 146 }\n\
              [[workspace]]\nnumber = 2\napps = [\"web\"]\nmaster = \"web\"\n\
              layout = \"monocle\"\nmaster_size = 65\nmasters = 2\n\
              [[workspace]]\nnumber = 4\napps = [\"cad\"]\nterminals = [\"~\", \"/srv\"]\n\
-             master = \"cad\"\n",
+             master = \"cad\"\nsizes = { \"~\" = 146, \"/srv\" = 146 }\n",
         )?;
         assert_eq!(scene, expected);
         assert_eq!(

@@ -67,6 +67,16 @@ pub struct ScenePlace {
     pub tags: TagMask,
     /// Whether it has the master area there.
     pub master: bool,
+    /// Its share of the row or column it is tiled in, in percent of an equal one.
+    pub size: u16,
+}
+
+impl ScenePlace {
+    /// [`Self::size`] as the core has it.
+    #[must_use]
+    pub fn share(self) -> f32 {
+        f32::from(self.size) / 100.0
+    }
 }
 
 /// A new window of a program that a scene started.
@@ -302,7 +312,8 @@ impl HeadlessWaylandState {
         if let Some(one) = self.scene_windows.programs.get_mut(came.program) {
             one.windows.push(id);
             one.first_window.get_or_insert_with(Instant::now);
-            let ScenePlace { tags, master } = one.place;
+            let ScenePlace { tags, master, .. } = one.place;
+            self.core.set_tile_share(id, one.place.share());
             if came.is_users {
                 // It may be the main window after a splash screen: the master, if it comes first.
                 self.core.keep_as_master(id, master);
@@ -344,6 +355,7 @@ mod tests {
             place: ScenePlace {
                 tags: TagMask::TAG_ONE,
                 master: true,
+                size: 100,
             },
             known_as: None,
             windows: Vec::new(),

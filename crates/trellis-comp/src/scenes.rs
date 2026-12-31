@@ -354,6 +354,7 @@ impl SceneServer {
         let here = ScenePlace {
             tags,
             master: place.master() == Some(id),
+            size: place.size_of(id),
         };
         let what = Wanted {
             id: id.to_owned(),
@@ -363,6 +364,9 @@ impl SceneServer {
         let name = short(&app.name);
         let state = server.state_mut();
         if let Some(window) = state.window_for_scene(&what, tags) {
+            if told.may.arrange {
+                state.core.set_tile_share(window, here.share());
+            }
             if told.may.move_windows {
                 state
                     .core
@@ -430,6 +434,16 @@ impl SceneServer {
         if there > 0 && !place.terminals.is_empty() {
             told.there.push(format!("a terminal on {}", place.number));
         }
+        if told.may.arrange {
+            let core = &mut server.state_mut().core;
+            for (window, folder) in core
+                .windows_named_on(&names, tags)
+                .into_iter()
+                .zip(&place.terminals)
+            {
+                core.set_tile_share(window, f32::from(place.size_of(folder)) / 100.0);
+            }
+        }
         let master = place.master() == Some(TERMINAL);
         for (index, text) in place.terminals.iter().enumerate().skip(there) {
             let folder = scene::folder_path(text, &self.home);
@@ -446,6 +460,7 @@ impl SceneServer {
             let here = ScenePlace {
                 tags,
                 master: master && index == 0,
+                size: place.size_of(text),
             };
             let what = Wanted {
                 id: TERMINAL.to_owned(),
@@ -470,22 +485,23 @@ fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
             .and_then(crate::power_losses::session_folder)
             .unwrap_or(one.cwd);
         let what = save::What::Terminal(folder);
-        (one.slot_index, one.tag_mask, one.floating, what)
+        (one.slot_index, one.tag_mask, one.floating, one.share, what)
     });
     let apps = all.apps.into_iter().map(|one| {
         let what = save::What::App {
             app_id: one.app_id,
             program: one.argv.into_iter().next().unwrap_or_default(),
         };
-        (one.slot_index, one.tag_mask, one.floating, what)
+        (one.slot_index, one.tag_mask, one.floating, one.share, what)
     });
     let mut open: Vec<_> = terminals.chain(apps).collect();
     open.sort_by_key(|(slot, ..)| *slot);
     open.into_iter()
-        .map(|(_, tag_mask, floating, what)| save::Open {
+        .map(|(_, tag_mask, floating, share, what)| save::Open {
             tag_mask,
             what,
             floating,
+            share,
         })
         .collect()
 }
@@ -619,7 +635,7 @@ workspace. A scene is a file, ~/.config/trellis/scenes/NAME.toml.
   start NAME   Start one. What runs already is moved to its workspace, not
                opened again, and nothing is closed.
   save NAME    Make one of what is open now: programs, folders of terminals,
-               layouts, masters and their size. With --replace over the one of that name,
+               layouts, masters and sizes. With --replace over the one of that name,
                which is kept as NAME.toml.old.
 ";
 

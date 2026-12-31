@@ -54,8 +54,13 @@ pub const MAX_CHECKPOINT_AGE_SECS: u64 = 30;
 /// Current reload checkpoint schema version.
 const CHECKPOINT_VERSION: u32 = 1;
 
+/// The share of a tile that nobody resized.
+const fn equal_share() -> f32 {
+    1.0
+}
+
 /// Saved terminal working directory restored automatically after an in-session reload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedTerminal {
     /// Working directory of the shell inside the terminal at reload time.
     pub cwd: PathBuf,
@@ -77,10 +82,13 @@ pub struct SavedTerminal {
     /// Where it floated last.
     #[serde(default)]
     pub place: Option<Rect>,
+    /// Its share of the row or column it is tiled in.
+    #[serde(default = "equal_share")]
+    pub share: f32,
 }
 
 /// Saved GUI application window restored automatically after an in-session reload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedGuiApp {
     /// Wayland `app_id` used to match the relaunched window back to its saved slot/tag.
     pub app_id: String,
@@ -100,6 +108,9 @@ pub struct SavedGuiApp {
     /// Where it floated last.
     #[serde(default)]
     pub place: Option<Rect>,
+    /// Its share of the row or column it is tiled in.
+    #[serde(default = "equal_share")]
+    pub share: f32,
     /// Whether this window held active focus before reload.
     #[serde(default)]
     pub focused: bool,
@@ -567,6 +578,7 @@ mod tests {
                     width: 640,
                     height: 480,
                 }),
+                share: 1.5,
             }],
             vec![SavedGuiApp {
                 app_id: "firefox".to_owned(),
@@ -576,6 +588,7 @@ mod tests {
                 tag_mask: 0b0000_0001,
                 floating: false,
                 place: None,
+                share: 1.0,
                 focused: false,
                 pid: Some(4242),
             }],
@@ -692,6 +705,7 @@ mod tests {
                 session: None,
                 floating: false,
                 place: None,
+                share: 1.0,
             }],
             apps,
             BTreeMap::new(),
@@ -710,6 +724,7 @@ mod tests {
                 tag_mask: 0b1,
                 floating: false,
                 place: None,
+                share: 1.0,
                 focused: false,
                 pid: None,
             })

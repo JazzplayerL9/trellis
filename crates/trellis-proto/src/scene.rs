@@ -29,6 +29,7 @@
 //! - **KDE Activities**: separate worlds that have to be set up by hand. A scene uses the
 //!   workspaces there are.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -88,12 +89,22 @@ pub struct SceneWorkspace {
     /// terminal. The first application if absent, or else the first terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master: Option<String>,
+    /// How much of its row or column a tile takes, in percent of an equal share, by what is in
+    /// [`Self::apps`] or [`Self::terminals`]. What is not here has an equal share.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sizes: BTreeMap<String, u16>,
 }
 
 /// What [`SceneWorkspace::master`] calls a terminal.
 pub const TERMINAL: &str = "terminal";
 
 impl SceneWorkspace {
+    /// The size of `what`, as in [`Self::sizes`].
+    #[must_use]
+    pub fn size_of(&self, what: &str) -> u16 {
+        self.sizes.get(what).copied().unwrap_or(100)
+    }
+
     /// What has the master area: an application id or [`TERMINAL`]. `None` if nothing opens here.
     #[must_use]
     pub fn master(&self) -> Option<&str> {
@@ -159,6 +170,15 @@ impl Scene {
                 .is_some_and(|count| !(1..=16).contains(&count))
             {
                 return Err(wrong(field("masters"), "1 to 16 windows"));
+            }
+            for (what, size) in &place.sizes {
+                if !(1..=1000).contains(size) {
+                    return Err(wrong(field("sizes"), "a percentage from 1 to 1000"));
+                }
+                if !place.apps.contains(what) && !place.terminals.contains(what) {
+                    let reason = format!("{what:?} is not among what opens on this workspace");
+                    return Err(wrong(field("sizes"), reason));
+                }
             }
             if let Some(app) = place.apps.iter().find(|app| !is_app_id(app)) {
                 let reason = format!(
@@ -321,6 +341,14 @@ terminals = ["~", "/srv/prints"]
             (
                 with("number = 1\nterminals = [\"~\"]\nmaster_size = 95"),
                 "workspace[0].master_size",
+            ),
+            (
+                with("number = 1\nterminals = [\"~\"]\nsizes = { \"~\" = 0 }"),
+                "workspace[0].sizes",
+            ),
+            (
+                with("number = 1\nterminals = [\"~\"]\nsizes = { web = 50 }"),
+                "workspace[0].sizes",
             ),
             (
                 with("number = 1\nterminals = [\"~\"]\nmasters = 0"),

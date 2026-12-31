@@ -100,8 +100,7 @@ impl CompositorCore {
         };
         self.window_order.swap(a, b);
         // The sizes stay where they are.
-        let weight = |id: u64| self.windows.get(&id).map_or(1.0, |win| win.weight);
-        let (ours, theirs) = (weight(one), weight(other));
+        let (ours, theirs) = (self.tile_share(one), self.tile_share(other));
         self.set_weight(one, theirs);
         self.set_weight(other, ours);
         self.relayout_all();
@@ -258,6 +257,19 @@ impl CompositorCore {
             changed |= self.set_master_share(grip.window, share);
         }
         changed
+    }
+
+    /// The share window `id` has of the row or column it is tiled in; `1.0` is an equal one.
+    #[must_use]
+    pub fn tile_share(&self, id: u64) -> f32 {
+        self.windows.get(&id).map_or(1.0, |win| win.weight)
+    }
+
+    /// Sets [`Self::tile_share`], within a hundredth and ten times an equal one.
+    pub fn set_tile_share(&mut self, id: u64, share: f32) {
+        if self.set_weight(id, share.clamp(0.01, 10.0)) {
+            self.relayout_all();
+        }
     }
 
     /// Without arranging again. `true` if that changed it.

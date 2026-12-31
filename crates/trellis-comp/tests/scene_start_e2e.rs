@@ -75,6 +75,14 @@ fn windows(desk: &Scene) -> Result<Vec<(String, u16)>, String> {
         .collect())
 }
 
+/// The id of the window called `name`.
+fn window_id(desk: &Scene, name: &str) -> Result<u64, String> {
+    let wm = desk.server()?.wm_state();
+    let mut all = wm.windows.iter();
+    let found = all.find(|win| win.app_id == name).map(|win| win.id);
+    found.ok_or_else(|| format!("no window {name}"))
+}
+
 fn wait_until(
     what: &str,
     mut done: impl FnMut() -> Result<bool, Box<dyn std::error::Error>>,
@@ -119,6 +127,8 @@ fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Pat
             .arrange_tags(&output, third, Some(to), None))
     };
     check(resize(70)?, "not resized")?;
+    let cad = window_id(desk, "cad")?;
+    desk.server()?.state_mut().core.set_tile_share(cad, 1.5);
     // Saved, it is the same scene, with what was opened since.
     let saved = command(desk, scenes, dir, &["save", "My", "Print"])??;
     check(saved.starts_with("Saved as my-print\n  1: slicer"), &saved)?;
@@ -147,6 +157,7 @@ fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Pat
     check(!again.contains("Starting:"), again)?;
     // By its shortcut: the workspace it shows and the size are back.
     check(resize(40)?, "not resized")?;
+    desk.server()?.state_mut().core.set_tile_share(cad, 0.5);
     let shown = || -> Result<_, String> { Ok(desk.server()?.state().core.output_view(None)) };
     desk.server()?
         .state_mut()
@@ -163,6 +174,11 @@ fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Pat
     check(
         now.is_some_and(|now| (now.mfact - 0.7).abs() < 0.001),
         "the size of the master area",
+    )?;
+    let share = desk.server()?.state().core.tile_share(cad);
+    check(
+        (share - 1.5).abs() < 0.001,
+        format!("the size of cad: {share}"),
     )?;
     Ok(())
 }
