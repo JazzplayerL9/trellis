@@ -148,6 +148,7 @@ mod key_sheet;
 mod keyboard_focus;
 mod layer_shell;
 mod layout_txn;
+mod least_size;
 mod motion_state;
 mod newcomer;
 mod night_light_state;
@@ -2090,6 +2091,7 @@ impl HeadlessWaylandState {
                     .then(|| newcomer::Newcomer::now(focused_before)),
             },
         );
+        self.note_least_size(window_id);
 
         if let Some(restore) = pending_restore {
             self.restore_placement(window_id, &restore);
@@ -2384,6 +2386,7 @@ impl CompositorHandler for HeadlessWaylandState {
         self.note_window_commit(surface);
         self.note_resize_commit(surface);
         self.note_dialog_commit(surface);
+        self.note_least_size_commit(surface);
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self

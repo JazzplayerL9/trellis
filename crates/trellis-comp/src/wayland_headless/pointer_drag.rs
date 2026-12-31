@@ -47,9 +47,7 @@ use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::compositor::with_states;
-use smithay::wayland::shell::xdg::{
-    SurfaceCachedState, ToplevelState, ToplevelSurface, XdgToplevelSurfaceData,
-};
+use smithay::wayland::shell::xdg::{ToplevelState, ToplevelSurface, XdgToplevelSurfaceData};
 use trellis_pointer::{Edges, Move, Resize, SizeLimits, snap_to_area};
 use trellis_proto::{Rect, WindowSummary};
 
@@ -57,7 +55,6 @@ use super::HeadlessWaylandState;
 use crate::cursor::CursorShape;
 use crate::transaction::{ReadyWhen, serial_reached};
 use crate::workspace::TileGrip;
-use crate::xwayland_bridge::x11_size_limits;
 
 /// `BTN_LEFT`.
 const LEFT_BUTTON: u32 = 0x110;
@@ -358,29 +355,7 @@ impl HeadlessWaylandState {
 
     /// The sizes window `id`'s frame may have.
     fn size_limits(&self, id: u64) -> SizeLimits {
-        let side = |v: i32| u32::try_from(v).unwrap_or(0);
-        let wayland = self
-            .toplevels
-            .values()
-            .find(|t| t.window_id == id)
-            .map(|t| {
-                let (min, max) = with_states(t.surface.wl_surface(), |states| {
-                    let mut cached = states.cached_state.get::<SurfaceCachedState>();
-                    let now = *cached.current();
-                    drop(cached);
-                    (now.min_size, now.max_size)
-                });
-                ((side(min.w), side(min.h)), (side(max.w), side(max.h)))
-            });
-        let (min, max) = wayland
-            .or_else(|| {
-                let window = self
-                    .x11_windows
-                    .values()
-                    .find(|x| x.window_id == Some(id))?;
-                Some(x11_size_limits(&window.surface))
-            })
-            .unwrap_or_default();
+        let (min, max) = self.declared_limits(id).unwrap_or_default();
         // Ours only where the client has no least size, and never above its greatest.
         let least = |own: u32, ours: u32, most: u32| match (own, most) {
             (0, 0) => ours,

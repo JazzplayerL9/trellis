@@ -14,10 +14,11 @@ use crate::geometry::Axis;
 pub struct Tile {
     /// The window manager's id of the window. A layout only hands it back in a [`Change`].
     pub id: u64,
-    /// Least width and height the window can take, `0` for none. Reserved: the built-in layouts
-    /// do not read it yet.
+    /// Least width and height the window can take, `0` for none, with the gap around it where
+    /// the layout has gaps. A layout gives it that much if it can: the built-in ones that share
+    /// by [`Info::shares`] do.
     pub min: (u32, u32),
-    /// Greatest width and height, `0` for none. Reserved like `min`.
+    /// Greatest width and height, `0` for none. Reserved: the built-in layouts do not read it.
     pub max: (u32, u32),
     /// Its share among the windows it shares a column or a row with; `1.0` is an equal share.
     /// What is not a positive number counts as `1.0`.

@@ -5,7 +5,7 @@
 
 use trellis_proto::LayoutId;
 
-use crate::geometry::{Axis, stack};
+use crate::geometry::{Axis, stack_tiles};
 use crate::registry::Layout;
 use crate::types::{Info, Input, LayoutError, Placement};
 
@@ -31,14 +31,13 @@ impl Layout for Lines {
     }
 
     fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {
-        let weights: Vec<f32> = input.tiles.iter().map(|tile| tile.weight).collect();
         let axis = if self.rows {
             Axis::Vertical
         } else {
             Axis::Horizontal
         };
         Ok(Placement {
-            rects: stack(input.area, axis, &weights),
+            rects: stack_tiles(input.area, axis, input.tiles),
             ..Placement::default()
         })
     }

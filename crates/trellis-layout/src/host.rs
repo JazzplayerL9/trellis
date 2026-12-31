@@ -215,10 +215,26 @@ impl Registry {
                 never_empty(request.work_area)
             }
         };
+        let inner = u32::from(request.gaps.inner);
+        let with_gap = |side: u32| {
+            if side == 0 {
+                0
+            } else {
+                side.saturating_add(inner)
+            }
+        };
+        let wider: Vec<Tile> = request
+            .tiles
+            .iter()
+            .map(|tile| Tile {
+                min: (with_gap(tile.min.0), with_gap(tile.min.1)),
+                ..*tile
+            })
+            .collect();
         let input_for = |info: &Info| Input {
             area: area_for(info),
             output,
-            tiles: request.tiles,
+            tiles: if info.gaps { &wider } else { request.tiles },
             focused: request.focused.filter(|at| *at < request.tiles.len()),
             params: &params,
             memory: request.memory,
@@ -272,6 +288,8 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    use trellis_proto::layout_id::LayoutIdError;
 
     use super::*;
 
@@ -331,6 +349,54 @@ mod tests {
         let id = layout.info().id;
         registry.register(Arc::new(layout))?;
         Ok((registry, id))
+    }
+
+    #[test]
+    fn a_window_gets_its_least_size_where_there_is_room() -> Result<(), LayoutIdError> {
+        let (params, memory) = (Params::default(), Memory::default());
+        let gaps = Gaps {
+            inner: 8,
+            outer: 10,
+        };
+        let registry = Registry::builtin();
+        let mut tested = 0;
+        for id in [
+            "tile",
+            "tile_left",
+            "tile_bottom",
+            "tile_top",
+            "center",
+            "columns",
+            "rows",
+        ] {
+            for count in 2..=5_u64 {
+                for big in 0..count {
+                    let mut tiles = tiles(count);
+                    let index = usize::try_from(big).unwrap_or_default();
+                    if let Some(tile) = tiles.get_mut(index) {
+                        tile.min = (1000, 600);
+                    }
+                    let request = request(&tiles, &params, &memory, gaps);
+                    let arranged = registry.arrange(LayoutId::parse(id)?, &request);
+                    let got = arranged.rects.get(index).copied().unwrap_or_default();
+                    assert!(
+                        got.width >= 1000 && got.height >= 600,
+                        "{id}, {big} of {count}: {got:?}"
+                    );
+                    let area =
+                        |rect: &Rect| (u64::from(rect.width) + 8) * (u64::from(rect.height) + 8);
+                    let all = gaps.area(WORK);
+                    assert_eq!(
+                        arranged.rects.iter().map(area).sum::<u64>(),
+                        u64::from(all.width) * u64::from(all.height),
+                        "{id}, {big} of {count}: holes or overlaps"
+                    );
+                    tested += 1;
+                }
+            }
+        }
+        assert_eq!(tested, 7 * 14);
+        Ok(())
     }
 
     #[test]

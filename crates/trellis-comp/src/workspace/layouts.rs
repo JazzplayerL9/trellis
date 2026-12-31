@@ -128,7 +128,8 @@ impl CompositorCore {
         let tiles: Vec<Tile> = ids
             .iter()
             .map(|&id| Tile {
-                weight: self.windows.get(&id).map_or(1.0, |win| win.weight),
+                weight: self.tile_share(id),
+                min: self.windows.get(&id).map_or((0, 0), |win| win.least),
                 ..Tile::new(id)
             })
             .collect();
@@ -180,6 +181,19 @@ impl CompositorCore {
             }
         }
         arranged.rects
+    }
+
+    /// Says how small the frame of window `id` may be when it is tiled, `0` for any size.
+    /// `true` if that moved a tile.
+    pub fn set_least_size(&mut self, id: u64, least: (u32, u32)) -> bool {
+        let Some(win) = self.windows.get_mut(&id).filter(|win| win.least != least) else {
+            return false;
+        };
+        win.least = least;
+        let output = win.output.clone();
+        let before = self.tiles_in_view(&output);
+        self.relayout_all();
+        self.tiles_in_view(&output) != before
     }
 
     /// Whether a layout on screen arranges by which window has the keyboard (`monocle` puts it

@@ -11,7 +11,7 @@
 use trellis_proto::{LayoutId, Rect};
 
 use super::master_stack::masters_left;
-use crate::geometry::{Axis, share_px, split, stack};
+use crate::geometry::{Axis, least_for, share_px, split, stack_at_least, stack_tiles};
 use crate::registry::Layout;
 use crate::types::{Info, Input, LayoutError, MasterAt, Placement, Tile};
 
@@ -42,7 +42,6 @@ impl Layout for Center {
                 ..Placement::default()
             });
         }
-        let weights = |tiles: &[&Tile]| tiles.iter().map(|t| t.weight).collect::<Vec<f32>>();
         let area = input.area;
         let block_width =
             share_px(area.width, input.params.master_share).min(area.width.saturating_sub(2));
@@ -53,13 +52,29 @@ impl Layout for Center {
         let (master_tiles, other_tiles) = input.tiles.split_at(masters);
         let lefts: Vec<&Tile> = other_tiles.iter().step_by(2).collect();
         let rights: Vec<&Tile> = other_tiles.iter().skip(1).step_by(2).collect();
-        let mut rects = stack(
-            block,
-            Axis::Vertical,
-            &master_tiles.iter().map(|t| t.weight).collect::<Vec<f32>>(),
-        );
-        let mut left_rects = stack(left, Axis::Vertical, &weights(&lefts)).into_iter();
-        let mut right_rects = stack(right, Axis::Vertical, &weights(&rights)).into_iter();
+        let least = [
+            least_for(Axis::Horizontal, lefts.iter().copied()),
+            least_for(Axis::Horizontal, master_tiles),
+            least_for(Axis::Horizontal, rights.iter().copied()),
+        ];
+        let mut columns = [left, block, right];
+        if columns
+            .iter()
+            .zip(least)
+            .any(|(rect, least)| rect.width < least)
+        {
+            // Only now, so that both sides are equally wide wherever they can be.
+            let share = input.params.master_share;
+            let weights = [(1.0 - share) / 2.0, share, (1.0 - share) / 2.0];
+            let wider = stack_at_least(area, Axis::Horizontal, &weights, &least);
+            for (column, wider) in columns.iter_mut().zip(wider) {
+                *column = wider;
+            }
+        }
+        let [left, block, right] = columns;
+        let mut rects = stack_tiles(block, Axis::Vertical, master_tiles);
+        let mut left_rects = stack_tiles(left, Axis::Vertical, lefts).into_iter();
+        let mut right_rects = stack_tiles(right, Axis::Vertical, rights).into_iter();
         for index in 0..others {
             let next: Option<Rect> = if index % 2 == 0 {
                 left_rects.next()

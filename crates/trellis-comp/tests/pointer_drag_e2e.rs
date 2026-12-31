@@ -475,6 +475,38 @@ fn super_and_right_at_a_corner_moves_both_borders_of_a_tile() -> TestResult {
 }
 
 #[test]
+fn a_tile_is_never_smaller_than_its_window_can_be() -> TestResult {
+    let mut scene = Scene::start("least-size", config(false))?;
+    let (left, right) = scene.two_tiled()?;
+    let equal = scene.geometry("left")?.width;
+    // Declared later, as a program does that opens a side bar.
+    let least = i32::try_from(equal)? + 60;
+    right.toplevel.set_min_size(least, 0);
+    right.surface.commit();
+    scene.roundtrip()?;
+    let wide = scene.geometry("right")?;
+    check(
+        wide.width.cast_signed() >= least,
+        format!("{wide:?} for {least}"),
+    )?;
+    scene.answer(&left, RED)?;
+    scene.answer(&right, BLUE)?;
+    // The border between them stops there.
+    super_press(&mut scene, at(wide, 10, 10), RIGHT)?;
+    point(&mut scene, at(wide, 200, 10))?;
+    release(&mut scene, RIGHT)?;
+    expect_at(&scene, "right", wide, "dragged")?;
+    // It can be small again.
+    right.toplevel.set_min_size(0, 0);
+    right.surface.commit();
+    scene.roundtrip()?;
+    check(
+        scene.geometry("right")?.width < wide.width,
+        "the size was kept",
+    )
+}
+
+#[test]
 fn a_fullscreen_window_stays_where_it_is() -> TestResult {
     let (mut scene, win, _) = floating("drag-full")?;
     win.toplevel.set_fullscreen(None);

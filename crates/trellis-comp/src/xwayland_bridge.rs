@@ -475,6 +475,7 @@ impl XwmHandler for HeadlessWaylandState {
                     override_redirect: false,
                 },
             );
+            self.note_least_size(id);
             id
         };
 
@@ -620,6 +621,15 @@ impl XwmHandler for HeadlessWaylandState {
     }
 
     fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+        if matches!(property, WmWindowProperty::NormalHints) {
+            let managed = self.x11_windows.get(&window.window_id());
+            if let Some(id) = managed.and_then(|tracked| tracked.window_id)
+                && self.note_least_size(id)
+            {
+                self.after_core_change();
+            }
+            return;
+        }
         if !matches!(property, WmWindowProperty::Title | WmWindowProperty::Class) {
             return;
         }

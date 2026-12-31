@@ -13,6 +13,7 @@
 //!   Windows go to the columns in order; of the `q` columns still to fill, the next takes
 //!   `left / q` windows rounded down, so the last columns get the extra ones.
 //! - Inside the block and inside a column the height is shared by weight.
+//! - The block and every column are as wide as the widest least size in them, if there is room.
 //!
 //! That is `tile`, whose **others** are on the right. The name says where the others are, as
 //! in Awesome: `tile_left` is its mirror image, and `tile_bottom` and `tile_top` exchange x and
@@ -21,8 +22,8 @@
 use trellis_proto::{LayoutId, Rect};
 
 use crate::geometry::{
-    Axis, centered, mirrored_x, mirrored_y, share_px, split, split_both, stack, stack_equal,
-    transposed,
+    Axis, centered, least_for, mirrored_x, mirrored_y, share_px, split, split_both, stack_at_least,
+    stack_tiles, transposed,
 };
 use crate::registry::Layout;
 use crate::types::{Fill, Info, Input, LayoutError, MasterAt, Placement, Tile};
@@ -59,33 +60,72 @@ pub fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
     let count = tiles.len();
     let masters = usize::from(input.params.master_count).min(count);
     let others = count.saturating_sub(masters);
-    let weights = |tiles: &[Tile]| tiles.iter().map(|tile| tile.weight).collect::<Vec<f32>>();
     let (master_tiles, other_tiles) = tiles.split_at(masters);
+    let columns = usize::from(input.params.column_count).clamp(1, others.max(1));
+    let mut left = other_tiles;
+    let columns: Vec<&[Tile]> = (0..columns)
+        .map(|index| {
+            let still_to_fill = columns.saturating_sub(index).max(1);
+            let (here, later) = left.split_at(left.len() / still_to_fill);
+            left = later;
+            here
+        })
+        .collect();
+    let least: Vec<u32> = columns
+        .iter()
+        .map(|column| least_for(Axis::Horizontal, *column))
+        .collect();
 
     let block_width = share_px(area.width, input.params.master_share);
     let (block, rest) = if masters == 0 {
         split(area, Axis::Horizontal, 0)
     } else if others > 0 {
+        let highest = least.iter().copied().fold(area.width, u32::saturating_sub);
+        let lowest = least_for(Axis::Horizontal, master_tiles);
+        let fits = lowest <= highest && highest > 0;
+        let block_width = if fits {
+            block_width.clamp(lowest, highest)
+        } else {
+            block_width
+        };
         split_both(area, Axis::Horizontal, block_width)
     } else if input.params.fill == Fill::Keep {
-        (centered(area, block_width, area.height), area)
+        let least = least_for(Axis::Horizontal, master_tiles);
+        (centered(area, block_width.max(least), area.height), area)
     } else {
         (area, area)
     };
 
-    let mut rects = stack(block, Axis::Vertical, &weights(master_tiles));
-    let columns = usize::from(input.params.column_count).clamp(1, others.max(1));
-    let mut left = other_tiles;
-    for (index, column) in stack_equal(rest, Axis::Horizontal, columns)
-        .into_iter()
-        .enumerate()
-    {
-        let still_to_fill = columns.saturating_sub(index).max(1);
-        let (here, later) = left.split_at(left.len() / still_to_fill);
-        rects.extend(stack(column, Axis::Vertical, &weights(here)));
-        left = later;
+    let mut rects = stack_tiles(block, Axis::Vertical, master_tiles);
+    let equal = vec![1.0; columns.len()];
+    let places = stack_at_least(rest, Axis::Horizontal, &equal, &least);
+    for (place, tiles) in places.into_iter().zip(columns) {
+        rects.extend(stack_tiles(place, Axis::Vertical, tiles));
     }
     rects
+}
+
+/// [`masters_left`] with x and y exchanged: the masters at the top.
+fn masters_top(input: &Input<'_>) -> Vec<Rect> {
+    let turned: Vec<Tile> = input
+        .tiles
+        .iter()
+        .map(|tile| Tile {
+            min: (tile.min.1, tile.min.0),
+            max: (tile.max.1, tile.max.0),
+            ..*tile
+        })
+        .collect();
+    let area = transposed(input.area);
+    let turned = Input {
+        area,
+        tiles: &turned,
+        ..*input
+    };
+    masters_left(area, &turned)
+        .into_iter()
+        .map(transposed)
+        .collect()
 }
 
 impl Layout for MasterStack {
@@ -133,13 +173,10 @@ impl Layout for MasterStack {
                 .into_iter()
                 .map(|rect| mirrored_x(rect, area))
                 .collect(),
-            Side::Bottom => masters_left(transposed(area), input)
+            Side::Bottom => masters_top(input),
+            Side::Top => masters_top(input)
                 .into_iter()
-                .map(transposed)
-                .collect(),
-            Side::Top => masters_left(transposed(area), input)
-                .into_iter()
-                .map(|rect| mirrored_y(transposed(rect), area))
+                .map(|rect| mirrored_y(rect, area))
                 .collect(),
         };
         Ok(Placement {

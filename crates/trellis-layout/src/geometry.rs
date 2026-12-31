@@ -12,6 +12,8 @@
 
 use trellis_proto::Rect;
 
+use crate::types::Tile;
+
 /// The direction pieces follow one another in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Axis {
@@ -107,6 +109,50 @@ pub fn shares(length: u32, weights: &[f32]) -> Vec<(u32, u32)> {
         .collect()
 }
 
+/// [`shares`], but no piece is shorter than its entry in `least`.
+///
+/// A piece whose share is less gets just that, and the others share what is left, again and again until all fit (as niri
+/// does it). If the pieces do not all fit into `length`, it is shared as if `least` was empty.
+#[must_use]
+pub fn shares_at_least(length: u32, weights: &[f32], least: &[u32]) -> Vec<(u32, u32)> {
+    let needed: u64 = least.iter().copied().map(u64::from).sum();
+    if needed == 0 || needed > u64::from(length) || least.len() != weights.len() {
+        return shares(length, weights);
+    }
+    let mut fixed: Vec<Option<u32>> = vec![None; weights.len()];
+    loop {
+        let taken = fixed.iter().flatten().copied().fold(0, u32::saturating_add);
+        let open: Vec<f32> = weights
+            .iter()
+            .zip(&fixed)
+            .filter(|(_, fixed)| fixed.is_none())
+            .map(|(weight, _)| *weight)
+            .collect();
+        let mut pieces = shares(length.saturating_sub(taken), &open).into_iter();
+        let mut lengths = Vec::with_capacity(weights.len());
+        let mut all_fit = true;
+        for (piece, least) in fixed.iter_mut().zip(least) {
+            let length = piece.unwrap_or_else(|| pieces.next().map_or(0, |(_, length)| length));
+            if length < *least {
+                *piece = Some(*least);
+                all_fit = false;
+            }
+            lengths.push(length);
+        }
+        if all_fit {
+            let mut start = 0_u32;
+            return lengths
+                .into_iter()
+                .map(|length| {
+                    let at = start;
+                    start = start.saturating_add(length);
+                    (at, length)
+                })
+                .collect();
+        }
+    }
+}
+
 /// [`shares`] with `count` equal weights.
 #[must_use]
 pub fn equal_shares(length: u32, count: usize) -> Vec<(u32, u32)> {
@@ -184,11 +230,48 @@ pub fn split(area: Rect, axis: Axis, first: u32) -> (Rect, Rect) {
 /// Cuts `area` along `axis` into one piece per weight ([`shares`]).
 #[must_use]
 pub fn stack(area: Rect, axis: Axis, weights: &[f32]) -> Vec<Rect> {
+    stack_at_least(area, axis, weights, &[])
+}
+
+/// Cuts `area` along `axis` into one piece per tile, by weight and least size.
+#[must_use]
+pub fn stack_tiles<'a>(
+    area: Rect,
+    axis: Axis,
+    tiles: impl IntoIterator<Item = &'a Tile>,
+) -> Vec<Rect> {
+    let (weights, least): (Vec<f32>, Vec<u32>) = tiles
+        .into_iter()
+        .map(|tile| (tile.weight, least_along(tile, axis)))
+        .unzip();
+    stack_at_least(area, axis, &weights, &least)
+}
+
+const fn least_along(tile: &Tile, axis: Axis) -> u32 {
+    match axis {
+        Axis::Horizontal => tile.min.0,
+        Axis::Vertical => tile.min.1,
+    }
+}
+
+/// The least length along `axis` that is enough for each of `tiles`.
+#[must_use]
+pub fn least_for<'a>(axis: Axis, tiles: impl IntoIterator<Item = &'a Tile>) -> u32 {
+    tiles
+        .into_iter()
+        .map(|tile| least_along(tile, axis))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Cuts `area` along `axis` into one piece per weight ([`shares_at_least`]).
+#[must_use]
+pub fn stack_at_least(area: Rect, axis: Axis, weights: &[f32], least: &[u32]) -> Vec<Rect> {
     let length = match axis {
         Axis::Horizontal => area.width,
         Axis::Vertical => area.height,
     };
-    shares(length, weights)
+    shares_at_least(length, weights, least)
         .into_iter()
         .map(|(start, length)| match axis {
             Axis::Horizontal => Rect {
@@ -319,6 +402,28 @@ mod tests {
         width: 1000,
         height: 601,
     };
+
+    #[test]
+    fn a_piece_gets_its_least_length_and_the_others_share_the_rest() {
+        let lengths = |weights: &[f32], least: &[u32]| {
+            let pieces = shares_at_least(1000, weights, least);
+            let mut at = 0;
+            for (start, length) in &pieces {
+                assert_eq!(*start, at, "{least:?}: a hole or an overlap");
+                at += length;
+            }
+            assert_eq!(at, 1000, "{least:?}");
+            pieces.iter().map(|(_, length)| *length).collect::<Vec<_>>()
+        };
+        assert_eq!(lengths(&[1.0; 4], &[0, 400, 0, 0]), [200, 400, 200, 200]);
+        // Room for the first makes the second too small in its turn.
+        assert_eq!(lengths(&[1.0; 4], &[400, 240, 0, 0]), [400, 240, 180, 180]);
+        assert_eq!(lengths(&[1.0, 3.0], &[100, 100]), [250, 750]);
+        assert_eq!(lengths(&[1.0, 9.0], &[300, 0]), [300, 700]);
+        assert_eq!(lengths(&[1.0; 2], &[600, 400]), [600, 400]);
+        // Not enough for all: nobody is favoured.
+        assert_eq!(lengths(&[1.0; 2], &[600, 500]), [500, 500]);
+    }
 
     #[test]
     fn equal_shares_differ_by_one_pixel_at_most_and_leave_no_hole() {
