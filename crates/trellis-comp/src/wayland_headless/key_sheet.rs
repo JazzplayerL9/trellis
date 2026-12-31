@@ -54,7 +54,7 @@ impl Shortcuts {
         let (table, problems) =
             KeyTable::with_settings(&core.config().keys, core.layout_registry());
         for problem in problems {
-            warn!("[keys.layouts] {problem}");
+            warn!("[keys] {problem}");
         }
         self.table = table;
         self.settings_applied = true;

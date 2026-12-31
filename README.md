@@ -32,8 +32,9 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
   keeps only what you tell it, in one file you can read and edit, and you decide what a cloud
   provider gets to see.
 - **Say what bothers you and keep going.** `Super+N` takes a short note about the window you are
-  in. The Workshop finds the project behind that window, and a coding agent (`trellis-workshop run`)
-  works on the note in a separate git branch. You decide what to merge.
+  in, and Trellis finds the project behind that window. `Enter` keeps the note in the project's
+  folder. With `Ctrl+Enter` a coding agent (`trellis-workshop run`) works on it in a separate git
+  branch, and you decide what to merge.
 - **Upgrade without logging out.** `trellis-reload` swaps in a new version. Programs in
   terminals keep running (with `shpool`), Qt 6 apps reconnect, and other apps are opened again.
 - **Go private.** `Super+Shift+P` starts Privacy Blackout: the AI is cut off and screen capture
@@ -41,6 +42,33 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 - **The everyday parts:** launcher, notifications, volume and brightness display, system tray,
   lock screen with fingerprint, idle lock, stay-awake, startup programs, X11 apps, and a
   wallpaper that changes at sunset.
+
+**A scene opens all programs of a job, each on its workspace.** Here from the launcher:
+
+![Super+R opens the launcher, "scene" is typed, and Enter starts the scene "3D printing": a slicer with a terminal on workspace 1, a browser on 2 and a CAD program on 3, looked at one after the other.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/scenes.webp)
+
+**Layouts**, one after the other by keyboard, or chosen in the bar:
+
+![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
+
+<details>
+<summary><b>More clips:</b> moving tiles, showing the desktop, the list of shortcuts</summary>
+
+Tiles change places by keyboard and by mouse:
+
+![Super and an arrow key moves the focus, with Shift the window changes places, Super+L makes the master area wider, and dragging with Super held puts a window in the place of another.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/tiles.webp)
+
+Show the desktop, and get everything back:
+
+![Super+Ctrl+D hides all windows, and pressed again brings them back where they were.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/desktop.webp)
+
+All shortcuts, with a search:
+
+![Super+S opens the list of shortcuts; typing "layout" leaves the four that are about layouts.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/keys.webp)
+
+</details>
+
+*Recorded from Trellis itself by [a script](./scripts/record-demo.sh), in a desktop of its own. The slicer, the browser and the CAD program are made up.*
 
 ![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
 
@@ -151,7 +179,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super+Shift+Space` | Float this window, or put it back into the tiling |
 | `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto |
-| `Super` + right drag | Resize a floating window at the nearest corner or side; between tiles, move the divider |
+| `Super` + right drag | Resize a floating window at the nearest corner or side; between tiles, move the borders there |
 | `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
 | `Super+Ctrl+D` | Show the desktop: the windows step out of view, and come back at the next press. Held, each further tap of `D` goes one step on: widgets only, wallpaper only, windows again |
 | **Tags** | |
@@ -164,7 +192,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+R` | Launcher |
 | `Super+Space` | AI chat panel, open or close |
 | `Super+Ctrl+Space`, held | Talk to the AI without a window; let go to send, tap to stop it |
-| `Super+N` | Note about this window, for the Workshop |
+| `Super+N` | Note about this window: `Enter` keeps it in the project, `Ctrl+Enter` gives it to the Workshop |
 | `Super+Shift+D` | The drawer with your widgets, open or close |
 | `Super+Shift+W` | Hide all widgets, or bring them back |
 | `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |
@@ -235,7 +263,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Startup programs, polkit agent | Tested; not confirmed on hardware |
 | Day and night wallpaper | Night picture and colours seen on hardware; the change at sunrise and sunset only tested |
 | Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`) | Warm and neutral by command seen on hardware; the change at sunset and sunrise only tested; off by default; new |
-| Scenes: programs for one kind of work, each on its workspace (`trellis-scene`, or ask the AI) | Tested, not yet used on hardware; new |
+| Scenes: programs for one kind of work, each on its workspace (`trellis-scene`, a shortcut, or ask the AI); what is open can be saved as one | Works in daily use; scenes for a project (its files, folders and web pages, saved and opened) are tested only; new |
 | Rounded corners, shadows, animations | Run on hardware; windows drawn by the GPU not checked separately |
 | Partial redraws (only changed parts are copied to the GPU) | Runs on hardware, just merged |
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
@@ -317,7 +345,8 @@ only look at the text, and no warning does not mean it is safe: reading the comm
 protection. The AI can look at the terminal it opens like at any other window.
 
 **Workshop chats.** `/workshop ~/Projects/my-part` in the chat panel starts a separate conversation
-about that folder; `/chat` goes back. The AI (Claude only) can read files there and make new ones.
+about that folder (`/workshop` alone: the project of the [scene](./docs/CONFIGURATION.md#scenes) you
+started); `/chat` goes back. The AI (Claude only) can read files there and make new ones.
 Overwriting or deleting one shows a card first, with the first changed lines, and the old version is
 kept for up to 30 days where the card says. Creating a file that build tools run by themselves
 (`build.rs`, `package.json`) and every file that goes into or comes out of its SolidCraft ask too.

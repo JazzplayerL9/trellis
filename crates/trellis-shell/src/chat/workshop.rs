@@ -3,7 +3,8 @@
 //! `/workshop ~/Projects/lamp` binds the panel to one project folder: from then on every
 //! question runs `trellis-ai ask --workshop FOLDER`, a separate conversation in which the AI
 //! has that folder's files and nothing else. `/chat` goes back to the normal one. Both are
-//! handled here and never sent to a model, and nothing a model says can switch.
+//! handled here and never sent to a model, and nothing a model says can switch. `/workshop` alone
+//! is for the project of the scene the user started ([`trellis_proto::current_project`]).
 //!
 //! This only turns what was typed into a path, and creates `~/TrellisWorkspace` the first time a
 //! folder in it is named; `trellis-ai` decides whether the folder can be a project, refuses with
@@ -25,16 +26,23 @@ pub enum Switch {
 }
 
 /// What `text` asks of the panel, or `None` if it is a question for the AI. `home` replaces a
-/// leading `~`.
+/// leading `~`, and `current` finds the project of the scene.
 #[must_use]
-pub fn parse(text: &str, home: Option<&Path>) -> Option<Switch> {
+pub fn parse(
+    text: &str,
+    home: Option<&Path>,
+    current: impl FnOnce() -> Option<PathBuf>,
+) -> Option<Switch> {
     let text = text.trim();
     let (word, rest) = text
         .split_once(char::is_whitespace)
         .map_or((text, ""), |(word, rest)| (word, rest.trim()));
     match (word, rest) {
         ("/chat", "") => Some(Switch::Chat),
-        ("/workshop", "") => Some(Switch::Refused("Type /workshop and a project folder.")),
+        ("/workshop", "") => Some(current().map_or(
+            Switch::Refused("Type /workshop and a project folder, or start a scene that has one."),
+            Switch::Workshop,
+        )),
         ("/workshop", folder) => Some(at(folder, home)),
         _ => None,
     }
@@ -67,9 +75,9 @@ mod tests {
         let home = std::env::temp_dir().join(format!("trellis-ws-parse-{}", std::process::id()));
         std::fs::create_dir_all(&home)?;
         let made = home.join("TrellisWorkspace");
-        assert!(parse("/workshop ~/Projects/a", Some(&home)).is_some());
+        assert!(parse("/workshop ~/Projects/a", Some(&home), || None).is_some());
         assert!(!made.exists());
-        let missing = parse("/workshop ~/TrellisWorkspace/a", Some(&home));
+        let missing = parse("/workshop ~/TrellisWorkspace/a", Some(&home), || None);
         assert!(matches!(missing, Some(Switch::Refused(_))));
         assert!(made.is_dir());
         std::fs::remove_dir_all(home)
@@ -78,7 +86,10 @@ mod tests {
     #[test]
     fn only_the_two_commands_are_taken() {
         let home = std::env::temp_dir();
-        let parsed = |text: &str| parse(text, Some(&home));
+        let parsed = |text: &str| parse(text, Some(&home), || None);
+        let lamp = || Some(PathBuf::from("/lamp"));
+        let of_scene = parse("/workshop ", Some(&home), lamp);
+        assert_eq!(of_scene, Some(Switch::Workshop("/lamp".into())));
         assert_eq!(parsed(" /chat "), Some(Switch::Chat));
         assert_eq!(parsed("/workshop ~"), Some(Switch::Workshop(home.join(""))));
         let root = Some(Switch::Workshop("/".into()));

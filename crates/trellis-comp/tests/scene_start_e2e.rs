@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use scene_support::{Scene, TestResult, check};
 use trellis_comp::launcher::program_on_path;
 use trellis_comp::scenes::{May, SceneServer, run_cli};
+use trellis_comp::{KeyModifiers, KeySymbol, TagMask};
+use trellis_proto::scene::SceneItem;
 use trellis_proto::{LayoutId, TrellisConfig};
 use trellis_test_support::install_executable;
 
@@ -74,6 +76,14 @@ fn windows(desk: &Scene) -> Result<Vec<(String, u16)>, String> {
         .collect())
 }
 
+/// The id of the window called `name`.
+fn window_id(desk: &Scene, name: &str) -> Result<u64, String> {
+    let wm = desk.server()?.wm_state();
+    let mut all = wm.windows.iter();
+    let found = all.find(|win| win.app_id == name).map(|win| win.id);
+    found.ok_or_else(|| format!("no window {name}"))
+}
+
 fn wait_until(
     what: &str,
     mut done: impl FnMut() -> Result<bool, Box<dyn std::error::Error>>,
@@ -105,6 +115,213 @@ fn check_focus_and_layout(desk: &Scene) -> TestResult {
     )
 }
 
+fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    // With another size of the master area on a workspace out of sight.
+    let output = desk.server()?.state().core.output_view(None);
+    let (output, _) = output.ok_or("no screen")?;
+    let third = TagMask::from_tag(3).ok_or("no 3")?;
+    let resize = |to| -> Result<bool, String> {
+        let mut server = desk.server()?;
+        Ok(server
+            .state_mut()
+            .core
+            .arrange_tags(&output, third, Some(to), None))
+    };
+    check(resize(70)?, "not resized")?;
+    let cad = window_id(desk, "cad")?;
+    desk.server()?.state_mut().core.set_tile_share(cad, 1.5);
+    // Saved, it is the same scene, with what was opened since.
+    let saved = command(desk, scenes, dir, &["save", "My", "Print"])??;
+    check(saved.starts_with("Saved as my-print\n  1: slicer"), &saved)?;
+    check(
+        saved.contains("mine is not in the list of programs"),
+        &saved,
+    )?;
+    let scene = trellis_proto::scene::load(&dir.join("scenes"), "my-print")?;
+    let places: Vec<_> = scene.workspaces.iter().map(|place| place.number).collect();
+    check(
+        places == [1, 2, 3, 4] && scene.show == Some(1),
+        format!("{scene:?}"),
+    )?;
+    let masters: Vec<_> = scene.workspaces.iter().filter_map(|p| p.master()).collect();
+    check(
+        masters == ["slicer", "web", "cad", "terminal"],
+        format!("{masters:?}"),
+    )?;
+    let monocle = scene.workspaces.get(1).and_then(|place| place.layout);
+    check(monocle == Some(LayoutId::MONOCLE), "the layout of 2")?;
+    let home = scene.workspaces.get(3).map(|place| place.terminals.clone());
+    check(home == Some(vec!["~".to_owned()]), format!("{home:?}"))?;
+    let twice = command(desk, scenes, dir, &["save", "My Print"])?;
+    check(twice.is_err(), "saved over the first one")?;
+    let again = command(desk, scenes, dir, &["start", "my-print"])??;
+    check(!again.contains("Starting:"), again)?;
+    // By its shortcut: the workspace it shows and the size are back.
+    check(resize(40)?, "not resized")?;
+    desk.server()?.state_mut().core.set_tile_share(cad, 0.5);
+    let shown = || -> Result<_, String> { Ok(desk.server()?.state().core.output_view(None)) };
+    desk.server()?
+        .state_mut()
+        .core
+        .view_tags(TagMask::from_tag(2).ok_or("no 2")?);
+    desk.server()?
+        .simulate_key(KeyModifiers::SUPER.with_alt(), KeySymbol::Letter('p'))?;
+    scenes.tick(&mut *desk.server()?);
+    check(
+        shown()?.is_some_and(|(_, tags)| tags == TagMask::TAG_ONE),
+        "the shortcut did nothing",
+    )?;
+    let now = desk.server()?.state().core.tag_arrangement(&output, third);
+    check(
+        now.is_some_and(|now| (now.mfact - 0.7).abs() < 0.001),
+        "the size of the master area",
+    )?;
+    let share = desk.server()?.state().core.tile_share(cad);
+    check(
+        (share - 1.5).abs() < 0.001,
+        format!("the size of cad: {share}"),
+    )?;
+    Ok(())
+}
+
+fn check_saved_for_project(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    // Saved for the project, it has them again; without one too, for a scene opened them.
+    let folder = dir
+        .join("home/Projects/lamp")
+        .to_string_lossy()
+        .into_owned();
+    let saved = command(
+        desk,
+        scenes,
+        dir,
+        &["save", "--project", &folder, "Lamp", "two"],
+    )??;
+    check(
+        saved.contains("Saved as lamp-two") && saved.contains("todo.md"),
+        &saved,
+    )?;
+    let scene = trellis_proto::scene::load(&dir.join("scenes"), "lamp-two")?;
+    check(
+        scene.project.as_deref() == Some("~/Projects/lamp"),
+        format!("{scene:?}"),
+    )?;
+    let place = scene.workspaces.iter().find(|place| place.number == 6);
+    let mut items: Vec<_> = place
+        .ok_or("no 6")?
+        .open
+        .iter()
+        .map(SceneItem::text)
+        .collect();
+    items.sort_unstable();
+    let expected = [
+        ".",
+        "base plate.3mf",
+        "https://example.org/a?b=1",
+        "lamp.3mf",
+        "lamp.3mf",
+        "todo.md",
+    ];
+    check(items == expected, format!("{items:?}"))?;
+    let home = dir.join("home").to_string_lossy().into_owned();
+    let whole = command(desk, scenes, dir, &["save", "--project", &home, "Home"])?;
+    check(whole.is_err(), "the home folder is no project")?;
+    Ok(())
+}
+
+/// A scene with a project opens its files, folder and page once each, where they belong.
+fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let project = dir.join("home/Projects/lamp");
+    std::fs::create_dir_all(&project)?;
+    for name in ["lamp.3mf", "base plate.3mf", "todo.md", "odd.xyz"] {
+        std::fs::write(project.join(name), "Buy a bulb.\n")?;
+    }
+    let log = dir.join("opened");
+    let opened = || std::fs::read_to_string(&log).unwrap_or_default();
+    for (app, code) in [
+        ("parts", "%f"),
+        ("pages", "%u"),
+        ("files", "%F"),
+        ("texts", "%U"),
+    ] {
+        let program = dir.join(app);
+        let script = format!("#!/bin/sh\necho \"{app} $# $1\" >> {}\n", log.display());
+        install_executable(&program, script.as_bytes())?;
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName={app}\nExec={} {code}\n",
+            program.display()
+        );
+        std::fs::write(dir.join(format!("applications/{app}.desktop")), entry)?;
+    }
+    std::fs::write(
+        dir.join("applications/mimeapps.list"),
+        "[Default Applications]\ninode/directory=files.desktop\n\
+         text/markdown=texts.desktop\nx-scheme-handler/https=pages.desktop\n",
+    )?;
+    std::fs::write(
+        dir.join("scenes/lamp.toml"),
+        "name = \"Lamp\"\nproject = \"~/Projects/lamp\"\n[[workspace]]\nnumber = 6\nopen = [\n\
+         { path = \"lamp.3mf\", with = \"parts\" },\n\
+         { path = \"base plate.3mf\", with = \"parts\" },\n\
+         { path = \"todo.md\" },\n{ path = \".\" },\n\
+         { page = \"https://example.org/a?b=1\" },\n\
+         { path = \"gone.3mf\", with = \"parts\" },\n{ path = \"odd.xyz\" },\n\
+         { path = \"lamp.3mf\", with = \"pages\" },\n{ page = \"https://a.b/\", with = \"parts\" },\n]\n",
+    )?;
+    // Not for the AI yet.
+    let by_ai = scenes.start_or_list(&mut *desk.server()?, "lamp")?;
+    check(!by_ai.contains("Starting") && opened().is_empty(), by_ai)?;
+    let runtime = desk.server()?.socket_path().parent().map(PathBuf::from);
+    let runtime = runtime.ok_or("no runtime folder")?;
+    let current = || trellis_proto::current_project::get(&runtime);
+    check(current().is_none(), "the AI chose the project")?;
+
+    let told = command(desk, scenes, dir, &["start", "lamp"])??;
+    check(
+        told.contains(
+            "Starting: lamp.3mf on 6, base plate.3mf on 6, todo.md on 6, \
+             the project's folder on 6, https://example.org/a?b=1 on 6, lamp.3mf on 6\n",
+        ) && told.contains("gone.3mf is missing")
+            && told.contains("odd.xyz needs the program it opens with")
+            && told.contains("https://a.b/ cannot be opened with parts"),
+        &told,
+    )?;
+    check(current().as_ref() == Some(&project), "not the project")?;
+    wait_until("the files", || Ok(opened().lines().count() == 6))?;
+    let at = project.display();
+    for line in [
+        format!("parts 1 {at}/lamp.3mf"),
+        format!("parts 1 {at}/base plate.3mf"),
+        format!("texts 1 file://{at}/todo.md"),
+        format!("files 1 {at}"),
+        "pages 1 https://example.org/a?b=1".to_owned(),
+    ] {
+        check(
+            opened().lines().any(|one| one == line),
+            format!("{line}: {}", opened()),
+        )?;
+    }
+    let mut open = Vec::new();
+    for app in ["parts", "parts", "texts", "files", "pages", "pages"] {
+        open.push(desk.open(app)?);
+    }
+    let there = windows(desk)?;
+    for app in ["parts", "texts", "files", "pages"] {
+        check(
+            there.contains(&(app.to_owned(), 1 << 5)),
+            format!("{app} is not on 6: {there:?}"),
+        )?;
+    }
+    let again = command(desk, scenes, dir, &["start", "lamp"])??;
+    check(!again.contains("Starting"), again)?;
+    check(opened().lines().count() == 6, opened())?;
+
+    check_saved_for_project(desk, scenes, dir)?;
+    for window in &open {
+        desk.close(window)?;
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "started by the test above, in an environment of its own"]
 fn inside() -> TestResult {
@@ -130,7 +347,8 @@ fn inside() -> TestResult {
          [[workspace]]\nnumber = 4\nterminals = [\"~\"]\n",
     )?;
 
-    let mut desk = Scene::start("scenes", TrellisConfig::default())?;
+    let keys = "[keys.scenes]\nmy-print = \"Super+Alt+P\"\n";
+    let mut desk = Scene::start("scenes", TrellisConfig::parse_and_validate(keys)?)?;
     let mut scenes = SceneServer::isolated(
         dir.join("scenes"),
         vec![dir.join("applications")],
@@ -160,7 +378,10 @@ fn inside() -> TestResult {
     check(!again.contains("Starting:"), again)?;
 
     let _web = desk.open("web")?;
+    // A splash screen first, as OrcaSlicer does; the master is the window after it.
+    let splash = desk.open("slicer")?;
     let slicer = desk.open("slicer")?;
+    desk.close(&splash)?;
     let now = windows(&desk)?;
     for (app, tag) in [("slicer", 1), ("web", 2), ("cad", 4), ("mine", 1)] {
         check(
@@ -179,6 +400,8 @@ fn inside() -> TestResult {
     // And again with everything open.
     let again = command(&desk, &mut scenes, &dir, &["start", "print"])??;
     check(!again.contains("Starting:"), again)?;
+    check_saved_and_by_shortcut(&desk, &mut scenes, &dir)?;
+    check(starts().lines().count() == 2, starts())?;
     // A named pipe under the name of a scene is refused, not waited for.
     let made = Command::new("mkfifo")
         .arg(dir.join("scenes/pipe.toml"))
@@ -187,6 +410,7 @@ fn inside() -> TestResult {
     let refused = scenes.start(&mut *desk.server()?, "pipe", May::ALL);
     check(refused.is_err(), "a pipe was read")?;
     check(starts().lines().count() == 2, starts())?;
+    check_project(&mut desk, &mut scenes, &dir)?;
     desk.close(&slicer)?;
     desk.close(&mine)?;
     Ok(())

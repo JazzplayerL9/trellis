@@ -72,7 +72,7 @@ pub fn notifications(badge: Badge) -> String {
         n => format!("{n} notifications"),
     };
     if badge.dnd {
-        format!("{count} \u{b7} Do not disturb")
+        format!("{count} \u{b7} Do not disturb is on (right-click: off)")
     } else {
         count
     }

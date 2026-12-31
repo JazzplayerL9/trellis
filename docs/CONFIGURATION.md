@@ -14,7 +14,8 @@ that every part of the desktop reads the same file.
   so the defaults are used. `trellis-safe-shell --check` tests the file.
 - **A list replaces the default list.** If you write your own `[bar] modules` or `[[rules]]`,
   the default entries are gone unless you repeat them.
-- **Key bindings are not configurable.** They are listed in the [README](../README.md#key-bindings).
+- **Most key bindings are not configurable.** They are listed in the [README](../README.md#key-bindings).
+  You can add shortcuts for [layouts](#shortcuts-for-layouts) and [scenes](#scenes).
 
 The definitions, with every limit, are in
 [`crates/trellis-proto/src/config.rs`](../crates/trellis-proto/src/config.rs).
@@ -258,7 +259,7 @@ Hold `Super` and drag anywhere in a window.
 | | Left button | Right button |
 | :-- | :-- | :-- |
 | Floating window | Moves it. It sticks to the edges of the screen and the bar. | Resizes it at the nearest corner; near the middle of a side, only that side. |
-| Tiled window | Swaps it with the tile you drag it onto. | Moves the divider between the master area and the stack, like `Super+H` and `Super+L`. |
+| Tiled window | Swaps it with the tile you drag it onto. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
 
 A tiled window stays tiled. In the one-window layout, and for a fullscreen window, dragging does
 nothing. Programs that draw their own title bar can be moved by it while they float.
@@ -384,9 +385,10 @@ max_visible = 5                 # 1 to 10
 ```
 
 Click a card for its default action, and dismiss it with the X or a right click. The timers
-stop while the pointer rests on the cards. Critical notifications stay until dismissed. On the
+stop while the pointer rests on the cards, and a card that comes while you touch nothing keeps its
+whole time until the next key or movement, so you do not miss it when you are away. Critical notifications stay until dismissed. On the
 bell: left click shows the last 50 (kept in memory only), middle click dismisses all, right
-click turns do-not-disturb on or off. While the session is locked nothing is shown; what arrives
+click turns do-not-disturb on or off (the bell is struck through while it is on). While the session is locked nothing is shown; what arrives
 appears after you unlock. Text is shown plain, links are not opened, and icons must be PNG or
 raw pixels.
 
@@ -561,16 +563,74 @@ number = 1
 apps = ["com.orcaslicer.OrcaSlicer", "org.gnome.Calculator"]
 master = "com.orcaslicer.OrcaSlicer"       # has the master area; default: the first program
 layout = "tile"                            # may be left out
+master_size = 60                           # percent of the screen, 10 to 90; may be left out
+masters = 1                                # windows that share the master area; may be left out
+sizes = { "org.gnome.Calculator" = 50 }    # its part of its row or column, 100 is an equal one; may be left out
 
 [[workspace]]
 number = 4
 terminals = ["~", "~/Projects"]            # one terminal in each folder
 ```
 
+A scene can also belong to a project and open its files, folders and web pages. `lamp.toml`:
+
+```toml
+name = "Lamp"
+project = "~/Projects/lamp"                # paths below that begin with neither / nor ~ are in it
+
+[[workspace]]
+number = 1
+open = [
+    { path = "lamp.3mf", with = "com.orcaslicer.OrcaSlicer" },   # a file, and what opens it
+    { path = "todo.md" },                                        # a plain document: your default program
+]
+
+[[workspace]]
+number = 2
+terminals = ["."]                          # in the project's folder
+open = [
+    { path = "." },                        # the folder, in your file manager
+    { page = "https://example.org/lamps" },
+]
+```
+
+- `with` is a desktop-file id, like those in `apps`. Without it, text, PDF, pictures and office files
+  open in your default program, folders in your file manager and pages in your browser. Any other
+  file needs `with`, because opening it may run something.
+- `master` and `sizes` name a file or page by its `path` or `page`, as written there.
+- A file that is missing is named, and the rest starts. A file that is open already is not opened
+  again if the scene opened it, or if its program was started with it. If you opened it from the
+  program's own menu, Trellis cannot know; it is handed to the program once more.
+- What you had not saved, and where you were in a file, is up to each program.
+- After you started it, `/workshop` alone in the chat panel (`Super+Space`) begins the
+  [workshop chat](../README.md#security-and-privacy) about its project, and `Super+N` offers that project first
+  when the window does not tell one. A scene that the AI started does not change this.
+- The scene stays with your settings and is never read from the project's folder, so a project from
+  somebody else cannot start anything.
+- When the AI starts a scene, the files, folders and pages are left out for now.
+
 | Command | What it does |
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
+| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters and the sizes of the tiles. Not what runs in a terminal. |
+| `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`. |
+| `trellis-scene save --project ~/Projects/lamp Lamp` | A scene for that project: also the files and folders in it that programs were started with, for instance from your file manager. What a scene opened is saved in every case. |
+
+A file that you opened from a program's own menu cannot be seen from outside. Add it to the scene's
+file under `open`; `trellis-scene save` says which file that is. Files outside the project are left
+out, and no command line is ever saved.
+
+The launcher (`Super+R`) lists them too, as "Scene: 3D printing". A scene can have a shortcut, by the
+name of its file, in `trellis.toml`:
+
+```toml
+[keys.scenes]
+3d-printing = "Super+Alt+P"
+```
+
+The rules are those of the [shortcuts for layouts](#shortcuts-for-layouts), and `Super+S` lists it.
+Something is shown only if a part did not work.
 
 You can also ask the AI: "start my 3D printing scene". It needs `"launch"` in `[ai.actions]`;
 without `"move"` it leaves open windows where they are, without `"tags"` it does not switch to
@@ -1039,7 +1099,23 @@ share that waits for its second Ctrl+Enter, and spoken words block Ctrl+Enter li
 
 ## Workshop
 
-`Super+N` hands a remark to the program named here:
+`Super+N` opens a line for a note about the window you are in.
+
+| Key | What happens to it |
+| :-- | :-- |
+| `Enter` | It is kept in `TRELLIS-NOTES.md` in the project's folder, with the date. Nothing acts on it. |
+| `Ctrl+Enter` | The background worker gets it as something to do. |
+| `Esc` | Nothing is kept. |
+
+The project is found by the window's process: its program, its folder and the files it has open. If
+that tells nothing, the note window asks which project you mean, the one of the scene you started
+first, and remembers the answer for that program. "None of these" keeps the note unsorted; `trellis-workshop status` lists those, and
+`trellis-workshop assign PROJECT ID` files one.
+
+`TRELLIS-NOTES.md` is an ordinary text file, readable by you alone. In a git repository it is left out
+of commits (a line in `.git/info/exclude`); take that line out if you want to share your notes.
+
+The window hands the text to the program named here:
 
 ```toml
 [workshop]

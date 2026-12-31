@@ -9,12 +9,14 @@
 //!   its whole height.
 //! - `fair_horizontal` is the same with x and y exchanged: row after row, and the windows of
 //!   the last row share its whole width.
+//! - A window that needs more room gets it from the others of its column, and a column that
+//!   needs more from the other columns.
 
 use trellis_proto::{LayoutId, Rect};
 
-use crate::geometry::{Axis, stack_equal, transposed};
+use crate::geometry::{Axis, least_for, stack_at_least, stack_fitting, transposed};
 use crate::registry::Layout;
-use crate::types::{Info, Input, LayoutError, Placement};
+use crate::types::{Info, Input, LayoutError, Placement, Tile};
 
 /// The `fair` and `fair_horizontal` layouts; see the [module docs](self).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,20 +39,21 @@ const fn ceil_sqrt(n: usize) -> usize {
     root
 }
 
-fn by_columns(area: Rect, count: usize) -> Vec<Rect> {
-    if count == 2 {
-        return stack_equal(area, Axis::Horizontal, 2);
-    }
-    let rows = ceil_sqrt(count).max(1);
-    let columns = count.div_ceil(rows).max(1);
-    let mut left = count;
-    stack_equal(area, Axis::Horizontal, columns)
+fn by_columns(area: Rect, tiles: &[Tile]) -> Vec<Rect> {
+    let rows = match tiles.len() {
+        2 => 1,
+        count => ceil_sqrt(count).max(1),
+    };
+    let columns: Vec<&[Tile]> = tiles.chunks(rows).collect();
+    let least: Vec<u32> = columns
+        .iter()
+        .map(|column| least_for(Axis::Horizontal, *column))
+        .collect();
+    let equal = vec![1.0; columns.len()];
+    stack_at_least(area, Axis::Horizontal, &equal, &least)
         .into_iter()
-        .flat_map(|column| {
-            let here = left.min(rows);
-            left = left.saturating_sub(here);
-            stack_equal(column, Axis::Vertical, here)
-        })
+        .zip(columns)
+        .flat_map(|(place, tiles)| stack_fitting(place, Axis::Vertical, tiles))
         .collect()
 }
 
@@ -68,14 +71,14 @@ impl Layout for Fair {
     }
 
     fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {
-        let count = input.tiles.len();
         let rects = if self.horizontal {
-            by_columns(transposed(input.area), count)
+            let turned: Vec<Tile> = input.tiles.iter().map(|tile| tile.transposed()).collect();
+            by_columns(transposed(input.area), &turned)
                 .into_iter()
                 .map(transposed)
                 .collect()
         } else {
-            by_columns(input.area, count)
+            by_columns(input.area, input.tiles)
         };
         Ok(Placement {
             rects,

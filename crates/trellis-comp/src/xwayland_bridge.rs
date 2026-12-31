@@ -42,6 +42,17 @@ pub struct TrackedX11Window {
     pub surface: X11Surface,
     /// `true` for unmanaged X11 override-redirect windows (context menus, dropdowns, tooltips).
     pub override_redirect: bool,
+    /// The process behind it ([`client_pid`]), asked for once, when it maps.
+    pub pid: Option<i32>,
+}
+
+impl TrackedX11Window {
+    /// The process behind it: as the X server knows it, or else as the window says.
+    #[must_use]
+    pub fn process(&self) -> Option<i32> {
+        let said = || i32::try_from(self.surface.pid()?).ok();
+        self.pid.or_else(said)
+    }
 }
 
 /// A second connection to `Xwayland` that reads `_NET_WM_STATE` of windows about to map.
@@ -375,6 +386,7 @@ impl XwmHandler for HeadlessWaylandState {
         self.x11_reader = None;
         let mut any_unmapped = false;
         let dead: Vec<TrackedX11Window> = self.x11_windows.drain().map(|(_, t)| t).collect();
+        self.x11_menus.clear();
         for tracked in dead {
             if let Some(wl) = tracked.surface.wl_surface() {
                 self.purge_surface_tree_buffers(&wl);
@@ -401,6 +413,7 @@ impl XwmHandler for HeadlessWaylandState {
                 window_id: None,
                 surface: window,
                 override_redirect: false,
+                pid: None,
             },
         );
     }
@@ -413,8 +426,10 @@ impl XwmHandler for HeadlessWaylandState {
                 window_id: None,
                 surface: window,
                 override_redirect: true,
+                pid: None,
             },
         );
+        self.x11_menus.in_front(xid);
     }
 
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
@@ -435,8 +450,8 @@ impl XwmHandler for HeadlessWaylandState {
             class
         };
         let pid = window.pid().and_then(|p| i32::try_from(p).ok());
-        let (may_focus, owner) = self.focus_on_map(client_pid(&window).or(pid), &app_id);
         let real_pid = client_pid(&window);
+        let (may_focus, owner) = self.focus_on_map(real_pid.or(pid), &app_id);
         let user_opened = owner.is_none();
         let win_id = if let Some(id) = existing_win_id {
             id
@@ -473,8 +488,10 @@ impl XwmHandler for HeadlessWaylandState {
                     window_id: Some(id),
                     surface: window.clone(),
                     override_redirect: false,
+                    pid: real_pid,
                 },
             );
+            self.note_least_size(id);
             id
         };
 
@@ -504,8 +521,10 @@ impl XwmHandler for HeadlessWaylandState {
                 window_id: None,
                 surface: window,
                 override_redirect: true,
+                pid: None,
             },
         );
+        self.x11_menus.in_front(xid);
         self.sync_pointer_focus();
         self.surface_dirty = true;
     }
@@ -531,6 +550,7 @@ impl XwmHandler for HeadlessWaylandState {
 
     fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
         let xid = window.window_id();
+        self.x11_menus.gone(xid);
         if let Some(wl) = window.wl_surface() {
             if let Some(win_id) = self.x11_windows.get(&xid).and_then(|t| t.window_id) {
                 self.ghost_closing_window(win_id, &wl);
@@ -612,14 +632,24 @@ impl XwmHandler for HeadlessWaylandState {
     fn configure_notify(
         &mut self,
         _xwm: XwmId,
-        _window: X11Surface,
+        window: X11Surface,
         _geometry: Rectangle<i32, Logical>,
-        _above: Option<u32>,
+        above: Option<u32>,
     ) {
+        self.x11_menus.restacked(window.window_id(), above);
         self.surface_dirty = true;
     }
 
     fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+        if matches!(property, WmWindowProperty::NormalHints) {
+            let managed = self.x11_windows.get(&window.window_id());
+            if let Some(id) = managed.and_then(|tracked| tracked.window_id)
+                && self.note_least_size(id)
+            {
+                self.after_core_change();
+            }
+            return;
+        }
         if !matches!(property, WmWindowProperty::Title | WmWindowProperty::Class) {
             return;
         }

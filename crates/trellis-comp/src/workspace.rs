@@ -20,6 +20,7 @@ use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
 
 mod drag_ops;
+pub use drag_ops::TileGrip;
 mod floating;
 mod fullscreen;
 mod layouts;
@@ -158,6 +159,10 @@ struct ManagedWindow {
     above_fullscreen: bool,
     /// Whether there is anything to see of it. Some windows only want the keyboard.
     has_drawn: bool,
+    /// Its share of the row or column it is tiled in; `1.0` is an equal one.
+    weight: f32,
+    /// How small its frame may be when it is tiled; `0` for any size.
+    least: (u32, u32),
     /// The scene it came with gave it the master area; see [`scene_place`].
     scene_master: bool,
     scratchpad: Option<ScratchpadSlot>,
@@ -446,6 +451,8 @@ impl CompositorCore {
             windowed: None,
             above_fullscreen: false,
             has_drawn,
+            weight: 1.0,
+            least: (0, 0),
             scene_master: false,
             scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
                 name,
@@ -983,6 +990,7 @@ impl CompositorCore {
             }
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
             CompositorAction::ToggleKeySheet => ActionOutcome::KeySheetRequested,
+            CompositorAction::StartScene(id) => ActionOutcome::SceneRequested(id),
             CompositorAction::ClipboardList { older } => {
                 ActionOutcome::ClipboardListRequested { older }
             }

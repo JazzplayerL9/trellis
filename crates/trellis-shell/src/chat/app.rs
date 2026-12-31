@@ -655,7 +655,12 @@ impl App {
 
     pub(super) fn send(&mut self) {
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        if let Some(switch) = super::workshop::parse(self.model.editor.text(), home.as_deref()) {
+        let current = || {
+            let runtime = trellis_proto::runtime_paths::runtime_base_dir().ok()?;
+            trellis_proto::current_project::get(&runtime)
+        };
+        let text = self.model.editor.text();
+        if let Some(switch) = super::workshop::parse(text, home.as_deref(), current) {
             if self.model.switch(switch) {
                 self.end_question();
             }

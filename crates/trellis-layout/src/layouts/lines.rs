@@ -5,7 +5,7 @@
 
 use trellis_proto::LayoutId;
 
-use crate::geometry::{Axis, stack};
+use crate::geometry::{Axis, stack_tiles};
 use crate::registry::Layout;
 use crate::types::{Info, Input, LayoutError, Placement};
 
@@ -24,21 +24,20 @@ pub const ROWS: LayoutId = super::id("rows");
 impl Layout for Lines {
     fn info(&self) -> Info {
         if self.rows {
-            Info::new(ROWS, "Rows: one above the other", "=-=")
+            Info::new(ROWS, "Rows: one above the other", "=-=").with_shares(Axis::Vertical)
         } else {
-            Info::new(COLUMNS, "Columns: side by side", "|||")
+            Info::new(COLUMNS, "Columns: side by side", "|||").with_shares(Axis::Horizontal)
         }
     }
 
     fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {
-        let weights: Vec<f32> = input.tiles.iter().map(|tile| tile.weight).collect();
         let axis = if self.rows {
             Axis::Vertical
         } else {
             Axis::Horizontal
         };
         Ok(Placement {
-            rects: stack(input.area, axis, &weights),
+            rects: stack_tiles(input.area, axis, input.tiles),
             ..Placement::default()
         })
     }

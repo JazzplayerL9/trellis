@@ -9,6 +9,10 @@
 //!   moves to the history (unless `transient`), unread unless the user dismissed it.
 //! - **Timers** run while popups may be seen. They stand still while the session is locked and
 //!   while the pointer rests on a card. Critical notifications have no timer.
+//! - **Away**: the timer of a card starts once somebody is there to see it. One that comes while
+//!   the user touches nothing ([`AWAY_AFTER`]) waits for the next key or movement and has its
+//!   whole time then. The rule is GNOME Shell's (`js/ui/messageTray.js`; the behaviour, not the
+//!   code).
 //! - **Locked**: nothing is shown. Everything is held and appears after the unlock with at
 //!   least [`MIN_AFTER_UNLOCK`] to read it; transient ones keep expiring meanwhile.
 //! - **Do not disturb**: only critical notifications pop up. The rest go to the history almost
@@ -43,6 +47,9 @@ pub const MAX_HISTORY: usize = 50;
 
 /// Least time a held popup stays up once the session is unlocked.
 pub const MIN_AFTER_UNLOCK: Duration = Duration::from_secs(3);
+
+/// How long without any input until a new card counts as not seen. As in GNOME Shell.
+pub const AWAY_AFTER: Duration = Duration::from_secs(1);
 
 /// How long the history stays open without the pointer on it.
 pub const HISTORY_OPEN: Duration = Duration::from_secs(15);
@@ -203,6 +210,8 @@ struct Open {
     left: Option<Duration>,
     /// Never shown (do-not-disturb).
     silent: bool,
+    /// It came while the user was away, who has not come back since.
+    unseen: bool,
     /// The bus client it belongs to; `None` once that has left the bus.
     sender: Option<Arc<str>>,
     /// When its content was swapped for something else; [`CLICK_GUARD`] runs from here too.
@@ -218,6 +227,10 @@ struct Past {
 }
 
 /// See the module docs.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own, told from outside"
+)]
 pub struct Center {
     default_timeout: Duration,
     max_visible: usize,
@@ -229,6 +242,7 @@ pub struct Center {
     dnd: bool,
     locked: bool,
     hovered: bool,
+    away: bool,
     /// Time left until the open history closes; `None`: not open.
     history_left: Option<Duration>,
     /// When the newest popup appeared.
@@ -257,6 +271,7 @@ impl Center {
             dnd: false,
             locked: false,
             hovered: false,
+            away: false,
             history_left: None,
             popped_at: None,
             now: Duration::ZERO,
@@ -319,6 +334,7 @@ impl Center {
             content: Arc::new(content),
             left,
             silent,
+            unseen: self.away,
             guarded_from: None,
         };
         self.history.retain(|p| p.id != id);
@@ -433,7 +449,7 @@ impl Center {
         } else if self.locked {
             o.content.transient
         } else {
-            !self.hovered
+            !self.hovered && !o.unseen
         }
     }
 
@@ -498,6 +514,17 @@ impl Center {
             self.popped_at = Some(now);
         }
         self.changed();
+    }
+
+    /// The user has touched nothing for [`AWAY_AFTER`], or did something again.
+    pub fn set_away(&mut self, now: Duration, away: bool) {
+        self.tick(now);
+        self.away = away;
+        if !away {
+            for o in &mut self.open {
+                o.unseen = false;
+            }
+        }
     }
 
     /// The pointer moved onto a card, or off all of them.
@@ -824,6 +851,40 @@ mod tests {
         assert!(!c.close(resident, CloseReason::Closed), "already gone");
         assert_eq!(c.take_events(), vec![closed(resident, CloseReason::Closed)]);
         assert_eq!(c.badge().unread, 1, "only the one the user did not dismiss");
+    }
+
+    #[test]
+    fn a_card_nobody_was_there_to_see_waits_for_the_user() {
+        let mut c = Center::new();
+        let seen = add(&mut c, secs(0), content("seen"));
+        c.set_away(secs(1), true);
+        let missed = add(&mut c, secs(2), content("missed"));
+        assert_eq!(c.next_deadline(), Some(secs(4)), "only the first one's");
+        c.tick(secs(9000));
+        assert_eq!(c.take_events(), vec![closed(seen, CloseReason::Expired)]);
+        assert_eq!(shown(&c), vec![missed]);
+        assert_eq!(c.next_deadline(), None);
+        c.set_away(secs(9000), false);
+        // Seen once is seen, also if nothing is touched while it is read.
+        c.set_away(secs(9001), true);
+        c.tick(ms(9_005_999));
+        assert_eq!(shown(&c), vec![missed]);
+        c.tick(secs(9006));
+        assert_eq!(c.take_events(), vec![closed(missed, CloseReason::Expired)]);
+    }
+
+    #[test]
+    fn an_update_nobody_saw_waits_and_a_silent_one_does_not() {
+        let mut c = Center::new();
+        let id = c.notify(secs(0), APP, content("one"), Expiry::Default, 0);
+        c.set_away(secs(1), true);
+        let again = c.notify(secs(2), APP, content("two"), Expiry::Default, id);
+        assert_eq!(again, id);
+        c.tick(secs(100));
+        assert_eq!(shown(&c), vec![id]);
+        c.toggle_dnd(secs(100));
+        c.tick(secs(101));
+        assert_eq!(shown(&c), Vec::<u32>::new());
     }
 
     #[test]

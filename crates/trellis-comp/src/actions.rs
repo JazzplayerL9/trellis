@@ -223,6 +223,8 @@ pub enum CompositorAction {
     AdjustMfact(f32),
     /// Switch the focused output's tiling layout.
     SetLayout(LayoutId),
+    /// Start the scene with this id (`[keys.scenes]`).
+    StartScene(String),
     /// The next layout of `tiling.layout_cycle` on the focused workspace (`Super+]`).
     NextLayout,
     /// The previous layout of `tiling.layout_cycle` on the focused workspace (`Super+[`).
@@ -329,6 +331,8 @@ pub enum ActionOutcome {
     PowerMenuRequested,
     /// Apply this night light command in the Wayland frontend (`Super+Shift+N`).
     NightLightRequested(NightCommand),
+    /// Start the scene with this id.
+    SceneRequested(String),
     /// Request the Wayland frontend to open or close the list of all shortcuts (`Super+S`).
     KeySheetRequested,
     /// Request the Wayland frontend to open the clipboard list or go one entry on in it.

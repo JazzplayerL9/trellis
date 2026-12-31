@@ -14,10 +14,13 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::scene::is_scene_id;
 use crate::{LayoutId, ProtoError};
 
 /// The most layouts that can have a key.
 pub const MAX_LAYOUT_KEYS: usize = 64;
+/// The most shortcuts for scenes.
+const MAX_SCENE_KEYS: usize = 32;
 
 /// The key of a [`Chord`], without the modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -202,14 +205,17 @@ pub struct KeysConfig {
     /// For `tile`, `monocle` and `floating` it replaces the shortcut they come with. A layout
     /// without one is reached with the next and previous layout keys.
     pub layouts: BTreeMap<LayoutId, Chord>,
+    /// A shortcut that starts a scene, by the name of its file without `.toml`:
+    /// `3d-printing = "Super+Alt+P"`.
+    pub scenes: BTreeMap<String, Chord>,
 }
 
 impl KeysConfig {
     /// Checks what can be checked without the compositor's own shortcuts.
     ///
     /// # Errors
-    /// Returns [`ProtoError::Validation`] if two layouts have the same shortcut or there are
-    /// too many.
+    /// Returns [`ProtoError::Validation`] if two of them have the same shortcut, there are
+    /// too many, or a scene cannot have that name.
     pub fn validate(&self) -> Result<(), ProtoError> {
         if self.layouts.len() > MAX_LAYOUT_KEYS {
             return Err(ProtoError::Validation {
@@ -217,11 +223,27 @@ impl KeysConfig {
                 reason: format!("at most {MAX_LAYOUT_KEYS} shortcuts"),
             });
         }
-        let mut taken: BTreeMap<Chord, LayoutId> = BTreeMap::new();
-        for (layout, chord) in &self.layouts {
-            if let Some(other) = taken.insert(*chord, *layout) {
+        if self.scenes.len() > MAX_SCENE_KEYS {
+            return Err(ProtoError::Validation {
+                field: "keys.scenes".to_owned(),
+                reason: format!("at most {MAX_SCENE_KEYS} shortcuts"),
+            });
+        }
+        if let Some(id) = self.scenes.keys().find(|id| !is_scene_id(id)) {
+            return Err(ProtoError::Validation {
+                field: "keys.scenes".to_owned(),
+                reason: format!("{id:?} is no name of a scene's file"),
+            });
+        }
+        let layouts = self.layouts.iter();
+        let layouts = layouts.map(|(id, chord)| ("layouts", id.to_string(), chord));
+        let scenes = self.scenes.iter();
+        let scenes = scenes.map(|(id, chord)| ("scenes", id.clone(), chord));
+        let mut taken: BTreeMap<Chord, String> = BTreeMap::new();
+        for (table, id, chord) in layouts.chain(scenes) {
+            if let Some(other) = taken.insert(*chord, id.clone()) {
                 return Err(ProtoError::Validation {
-                    field: format!("keys.layouts.{layout}"),
+                    field: format!("keys.{table}.{id}"),
                     reason: format!("{chord} is the shortcut of {other} already"),
                 });
             }
@@ -292,6 +314,22 @@ mod tests {
             assert!(TrellisConfig::parse_and_validate(bad).is_err(), "{bad}");
         }
         assert!(TrellisConfig::default().keys.layouts.is_empty());
+
+        let scenes = format!("{text}[keys.scenes]\n3d-printing = \"Super+Alt+P\"\n");
+        let config = TrellisConfig::parse_and_validate(&scenes)?;
+        assert_eq!(config.keys.scenes.len(), 1);
+        for (bad, at) in [
+            (scenes.replace("Alt+P", "Alt+F"), "keys.scenes.3d-printing"),
+            (scenes.replace("3d-printing", "\"../x\""), "keys.scenes"),
+        ] {
+            assert!(
+                matches!(
+                    TrellisConfig::parse_and_validate(&bad),
+                    Err(ProtoError::Validation { ref field, .. }) if field == at
+                ),
+                "{bad}"
+            );
+        }
         Ok(())
     }
 }

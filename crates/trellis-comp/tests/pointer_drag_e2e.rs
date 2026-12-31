@@ -17,6 +17,7 @@ use scene_support::{BLUE, GREEN, RED, Scene, TestResult, Window, check, expect_f
 use smithay::backend::input::ButtonState;
 use trellis_comp::cursor::CursorShape;
 use trellis_comp::{KeyModifiers, KeySymbol};
+use trellis_pointer::Edges;
 use trellis_proto::config::WindowRuleConfig;
 use trellis_proto::{Rect, TrellisConfig};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{ResizeEdge, State};
@@ -426,6 +427,83 @@ fn super_and_right_on_a_tile_shares_the_width() -> TestResult {
     scene.answer(&right, BLUE)?;
     check(!scene.pending()?, "the tiles have answered")?;
     expect_fill(&scene.frame()?, scene.geometry("left")?, RED, "at the end")
+}
+
+#[test]
+fn super_and_right_at_a_corner_moves_both_borders_of_a_tile() -> TestResult {
+    let mut scene = Scene::start("drag-corner", config(false))?;
+    scene.two_tiled()?;
+    scene.open("third")?;
+    // Which of them is the master is up to the settings; the upper one of the others is meant.
+    let mut tiles = Vec::new();
+    for name in ["left", "right", "third"] {
+        tiles.push((scene.geometry(name)?, name));
+    }
+    tiles.sort_by_key(|(rect, _)| (rect.x, rect.y));
+    let [
+        (master, master_name),
+        (upper, upper_name),
+        (lower, lower_name),
+    ] = *tiles
+    else {
+        return Err("three tiles".into());
+    };
+    let corner = at(upper, 10, upper.height.cast_signed() - 10);
+    super_press(&mut scene, corner, RIGHT)?;
+    check(
+        cursor(&scene)? == CursorShape::for_edges(Edges::BOTTOM_LEFT),
+        "the corner's cursor",
+    )?;
+    point(&mut scene, (corner.0 - 60.0, corner.1 + 40.0))?;
+    release(&mut scene, RIGHT)?;
+    for (name, before, wider, taller) in [
+        (master_name, master, -60, 0),
+        (upper_name, upper, 60, 40),
+        (lower_name, lower, 60, -40),
+    ] {
+        let now = scene.geometry(name)?;
+        let by = (
+            i64::from(now.width) - i64::from(before.width),
+            i64::from(now.height) - i64::from(before.height),
+        );
+        check(
+            (by.0 - wider).abs() <= 2 && (by.1 - taller).abs() <= 2,
+            format!("{name} grew by {by:?}, not by {wider}, {taller}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tile_is_never_smaller_than_its_window_can_be() -> TestResult {
+    let mut scene = Scene::start("least-size", config(false))?;
+    let (left, right) = scene.two_tiled()?;
+    let equal = scene.geometry("left")?.width;
+    // Declared later, as a program does that opens a side bar.
+    let least = i32::try_from(equal)? + 60;
+    right.toplevel.set_min_size(least, 0);
+    right.surface.commit();
+    scene.roundtrip()?;
+    let wide = scene.geometry("right")?;
+    check(
+        wide.width.cast_signed() >= least,
+        format!("{wide:?} for {least}"),
+    )?;
+    scene.answer(&left, RED)?;
+    scene.answer(&right, BLUE)?;
+    // The border between them stops there.
+    super_press(&mut scene, at(wide, 10, 10), RIGHT)?;
+    point(&mut scene, at(wide, 200, 10))?;
+    release(&mut scene, RIGHT)?;
+    expect_at(&scene, "right", wide, "dragged")?;
+    // It can be small again.
+    right.toplevel.set_min_size(0, 0);
+    right.surface.commit();
+    scene.roundtrip()?;
+    check(
+        scene.geometry("right")?.width < wide.width,
+        "the size was kept",
+    )
 }
 
 #[test]

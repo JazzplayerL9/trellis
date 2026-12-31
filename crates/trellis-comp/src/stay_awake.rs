@@ -567,7 +567,7 @@ impl StayAwake {
     }
 }
 
-pub(crate) use trellis_proto::runtime_paths::read_capped;
+pub(crate) use trellis_proto::runtime_paths::{read_capped, take_capped};
 
 /// Writes `cmd` to the trigger file (what `trellis-awake on|sleep|off|toggle` does).
 ///
@@ -596,8 +596,7 @@ pub fn consume_trigger(runtime_dir: &Path) -> Option<AwakeCommand> {
         warn!(error = %err, "ignoring a stay-awake trigger in a non-private directory");
         return None;
     }
-    let text = read_capped(&path, MAX_TRIGGER_BYTES);
-    let _ = std::fs::remove_file(&path);
+    let text = take_capped(&path, MAX_TRIGGER_BYTES);
     match text {
         Ok(text) => {
             let cmd = AwakeCommand::parse(&text);

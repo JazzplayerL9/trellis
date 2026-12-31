@@ -11,7 +11,7 @@
 //! | | left | right |
 //! | :-- | :-- | :-- |
 //! | floating | moves, sticking to the edges of the free area | resizes |
-//! | tiled | swaps places with the tile the pointer enters | sets the share of the master area |
+//! | tiled | swaps places with the tile the pointer enters | moves the borders at the nearest corner or edge |
 //!
 //! Tiles stay tiles: `dwl` would make a dragged tile float, which takes it out of the layout by
 //! accident; sway swaps, as here. A fullscreen window is never dragged.
@@ -47,16 +47,14 @@ use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::compositor::with_states;
-use smithay::wayland::shell::xdg::{
-    SurfaceCachedState, ToplevelState, ToplevelSurface, XdgToplevelSurfaceData,
-};
-use trellis_pointer::{Edges, Move, Resize, SizeLimits, snap_to_area, split_ratio};
+use smithay::wayland::shell::xdg::{ToplevelState, ToplevelSurface, XdgToplevelSurfaceData};
+use trellis_pointer::{Edges, Move, Resize, SizeLimits, snap_to_area};
 use trellis_proto::{Rect, WindowSummary};
 
 use super::HeadlessWaylandState;
 use crate::cursor::CursorShape;
 use crate::transaction::{ReadyWhen, serial_reached};
-use crate::xwayland_bridge::x11_size_limits;
+use crate::workspace::TileGrip;
 
 /// `BTN_LEFT`.
 const LEFT_BUTTON: u32 = 0x110;
@@ -108,8 +106,8 @@ enum What {
     Resize(Edges),
     /// Swap a tile with the one the pointer enters.
     Swap,
-    /// Drag the divider between the master and the stack area.
-    Split { share: f32, from: f64, width: u32 },
+    /// Drag the borders between tiles.
+    Split { grip: TileGrip, edges: Edges },
 }
 
 impl What {
@@ -168,7 +166,11 @@ impl HeadlessWaylandState {
         self.drag.active.map(|drag| match drag.what {
             What::Move { .. } | What::Swap => CursorShape::Move,
             What::Resize(edges) => CursorShape::for_edges(edges),
-            What::Split { .. } => CursorShape::ResizeEw,
+            What::Split { grip, edges } => CursorShape::for_edges(match grip.moves() {
+                (true, false) => Edges::RIGHT,
+                (false, true) => Edges::BOTTOM,
+                _ => edges,
+            }),
         })
     }
 
@@ -240,14 +242,12 @@ impl HeadlessWaylandState {
                 let (x, y) = self.pointer_pos;
                 Some(self.start_resize(window, frame.rect, Edges::nearest(frame.rect, x, y)))
             }
-            (_, false) => self
-                .core
-                .master_split(window)
-                .map(|(share, width)| What::Split {
-                    share,
-                    from: self.pointer_pos.0,
-                    width,
-                }),
+            (_, false) => {
+                let at = self.pointer_pos;
+                let edges = Edges::nearest(frame.rect, at.0, at.1);
+                let grip = self.core.grip_tile(window, edges, at);
+                grip.map(|grip| What::Split { grip, edges })
+            }
         };
         if let Some(what) = what {
             self.begin_drag(window, button, what);
@@ -355,29 +355,7 @@ impl HeadlessWaylandState {
 
     /// The sizes window `id`'s frame may have.
     fn size_limits(&self, id: u64) -> SizeLimits {
-        let side = |v: i32| u32::try_from(v).unwrap_or(0);
-        let wayland = self
-            .toplevels
-            .values()
-            .find(|t| t.window_id == id)
-            .map(|t| {
-                let (min, max) = with_states(t.surface.wl_surface(), |states| {
-                    let mut cached = states.cached_state.get::<SurfaceCachedState>();
-                    let now = *cached.current();
-                    drop(cached);
-                    (now.min_size, now.max_size)
-                });
-                ((side(min.w), side(min.h)), (side(max.w), side(max.h)))
-            });
-        let (min, max) = wayland
-            .or_else(|| {
-                let window = self
-                    .x11_windows
-                    .values()
-                    .find(|x| x.window_id == Some(id))?;
-                Some(x11_size_limits(&window.surface))
-            })
-            .unwrap_or_default();
+        let (min, max) = self.declared_limits(id).unwrap_or_default();
         // Ours only where the client has no least size, and never above its greatest.
         let least = |own: u32, ours: u32, most: u32| match (own, most) {
             (0, 0) => ours,
@@ -444,9 +422,8 @@ impl HeadlessWaylandState {
         }
     }
 
-    fn split_step(&mut self, window: u64, share: f32, from: f64, width: u32) {
-        let share = split_ratio(share, from, self.pointer_pos.0, width);
-        if self.core.set_master_share(window, share) {
+    fn split_step(&mut self, grip: &TileGrip) {
+        if self.core.pull_grip(grip, self.pointer_pos) {
             self.after_core_change();
         }
     }
@@ -490,8 +467,8 @@ impl HeadlessWaylandState {
                 }
             }
             What::Resize(_) => self.resize_step(now, last),
-            What::Split { share, from, width } if last || !self.layout_txn.is_pending() => {
-                self.split_step(drag.window, share, from, width);
+            What::Split { grip, .. } if last || !self.layout_txn.is_pending() => {
+                self.split_step(&grip);
             }
             What::Split { .. } | What::Swap => {}
         }

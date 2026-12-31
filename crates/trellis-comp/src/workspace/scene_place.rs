@@ -13,12 +13,31 @@ use crate::tags::TagMask;
 
 impl CompositorCore {
     /// Puts window `id` on `tags`, without the focus unless nothing has it there: as the master
-    /// if `master`, or else behind the others.
-    pub fn settle_in_scene(&mut self, id: u64, tags: TagMask, master: bool) -> bool {
+    /// if `master`, or else behind the others. A master comes behind `earlier`, the windows its
+    /// program opened before it: a splash screen makes room when it closes.
+    pub fn settle_in_scene(
+        &mut self,
+        id: u64,
+        tags: TagMask,
+        master: bool,
+        earlier: &[u64],
+    ) -> bool {
+        let before = earlier
+            .iter()
+            .filter(|&&other| other != id)
+            .filter_map(|&other| self.window_placement(other))
+            .filter(|place| place.tags.intersects(tags))
+            .filter_map(|place| Some(place.position?.0))
+            .max()
+            .unwrap_or(0);
         let to = WindowMove {
             window_id: id,
             tag_mask: Some(tags.bits()),
-            position: Some(if master { 1 } else { u16::MAX }),
+            position: Some(if master {
+                before.saturating_add(1)
+            } else {
+                u16::MAX
+            }),
             ..WindowMove::default()
         };
         if !self.place_window(&to) {
@@ -160,7 +179,7 @@ mod tests {
             let mut core = core(place)?;
             let slicer = open(&mut core, "slicer");
             let other = open(&mut core, "other");
-            assert!(core.settle_in_scene(slicer, TagMask::TAG_ONE, true));
+            assert!(core.settle_in_scene(slicer, TagMask::TAG_ONE, true, &[]));
             assert_eq!(position(&core, slicer), Some(1), "{place}");
             let _ = open(&mut core, "third");
             assert_eq!(position(&core, slicer), Some(1), "{place}: pushed aside");
@@ -187,7 +206,7 @@ mod tests {
             Some(b),
             "the last one used"
         );
-        assert!(core.settle_in_scene(a, four, false));
+        assert!(core.settle_in_scene(a, four, false, &[]));
         assert_eq!(core.focused_window_id(), Some(b));
         assert_eq!(
             core.window_named(&names, four, |_| true),

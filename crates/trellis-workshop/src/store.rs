@@ -60,6 +60,9 @@ pub const ORPHAN_GRACE: Duration = Duration::from_mins(10);
 pub enum NoteKind {
     /// Something to act on ("the jump feels floaty").
     Remark,
+    /// Only a note: it is kept in the project's folder ([`crate::notes_file`]), and no worker
+    /// gets it.
+    Keep,
 }
 
 /// The window the user was looking at.
@@ -279,6 +282,13 @@ impl Store {
             let file = self.root.join("unsorted").join(format!("{}.json", note.id));
             let old_image = note.image.as_deref().and_then(|rel| self.image_path(rel));
             let mut note = note.into_note(root.to_path_buf());
+            if note.kind == NoteKind::Keep {
+                crate::notes_file::append(root, &note.text, note.created)
+                    .map_err(|e| store_err(root, &e))?;
+                std::fs::remove_file(&file).map_err(|e| store_err(&file, &e))?;
+                assigned.push(note);
+                continue;
+            }
             note.image = old_image
                 .as_deref()
                 .and_then(|from| self.move_in_image(from, &note));
@@ -554,6 +564,41 @@ impl Store {
     #[must_use]
     pub fn learned(&self) -> BTreeMap<String, PathBuf> {
         read_json(&self.root.join("learned.json")).unwrap_or_default()
+    }
+
+    /// Projects the user may mean, the likeliest first, at most `limit`: that of the scene they
+    /// started ([`trellis_proto::current_project`]), those they named for a
+    /// program before, those with remarks, then the folders in `~/Projects` and
+    /// `~/TrellisWorkspace`, the last changed first.
+    #[must_use]
+    pub fn likely_projects(&self, home: Option<&Path>, limit: usize) -> Vec<PathBuf> {
+        let runtime = trellis_proto::runtime_paths::runtime_base_dir().ok();
+        let current = runtime.and_then(|dir| trellis_proto::current_project::get(&dir));
+        let mut found: Vec<PathBuf> = current.into_iter().collect();
+        found.extend(self.learned().into_values());
+        found.extend(self.projects().unwrap_or_default());
+        let mut folders: Vec<_> = home
+            .into_iter()
+            .flat_map(|home| trellis_proto::trusted_folders::TRUSTED_FOLDERS.map(|f| home.join(f)))
+            .filter_map(|folder| std::fs::read_dir(folder).ok())
+            .flatten()
+            .flatten()
+            .filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b"."))
+            .filter_map(|entry| Some((entry.metadata().ok()?, entry.path())))
+            .filter(|(meta, _)| meta.is_dir())
+            .map(|(meta, path)| (std::cmp::Reverse(meta.modified().ok()), path))
+            .collect();
+        folders.sort();
+        found.extend(folders.into_iter().map(|(_, path)| path));
+        let mut seen = BTreeSet::new();
+        // One line for each is what the popup reads.
+        let fits = |path: &PathBuf| {
+            path.to_str()
+                .is_some_and(|text| !text.contains(char::is_control))
+        };
+        found.retain(|path| fits(path) && path.is_dir() && seen.insert(path.clone()));
+        found.truncate(limit);
+        found
     }
 
     /// Remembers that `app_id` belongs to `project_root`.

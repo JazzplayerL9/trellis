@@ -7,15 +7,17 @@ use std::collections::BTreeMap;
 
 use trellis_proto::{LayoutId, Rect};
 
+use crate::geometry::Axis;
+
 /// One tiled window, as a layout sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tile {
     /// The window manager's id of the window. A layout only hands it back in a [`Change`].
     pub id: u64,
-    /// Least width and height the window can take, `0` for none. Reserved: the built-in layouts
-    /// do not read it yet.
+    /// Least width and height the window can take, `0` for none, with the gap around it where
+    /// the layout has gaps. A layout gives it that much if it can, as the built-in ones do.
     pub min: (u32, u32),
-    /// Greatest width and height, `0` for none. Reserved like `min`.
+    /// Greatest width and height, `0` for none. Reserved: the built-in layouts do not read it.
     pub max: (u32, u32),
     /// Its share among the windows it shares a column or a row with; `1.0` is an equal share.
     /// What is not a positive number counts as `1.0`.
@@ -31,6 +33,16 @@ impl Tile {
             min: (0, 0),
             max: (0, 0),
             weight: 1.0,
+        }
+    }
+
+    /// The same with x and y exchanged, for a layout that arranges a transposed area.
+    #[must_use]
+    pub const fn transposed(self) -> Self {
+        Self {
+            min: (self.min.1, self.min.0),
+            max: (self.max.1, self.max.0),
+            ..self
         }
     }
 }
@@ -256,6 +268,22 @@ pub struct Change {
     pub memory: Option<Memory>,
 }
 
+/// Where a layout has its master area, and so which way [`Params::master_share`] moves the border
+/// between it and the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MasterAt {
+    /// On the left: more moves the border right.
+    Left,
+    /// On the right.
+    Right,
+    /// At the top.
+    Top,
+    /// At the bottom.
+    Bottom,
+    /// In the middle, growing to both sides, once there are two others; before that on the left.
+    Middle,
+}
+
 /// What a layout says about itself.
 #[allow(
     clippy::struct_excessive_bools,
@@ -284,6 +312,11 @@ pub struct Info {
     pub single: bool,
     /// The tile on top covers the whole output, bar included, like a fullscreen window.
     pub covers_output: bool,
+    /// Where the master area is; `None` if [`Params::master_share`] means nothing here.
+    pub master: Option<MasterAt>,
+    /// The direction in which windows that lie in one row or column share it by
+    /// [`Tile::weight`]; `None` if weights mean nothing here.
+    pub shares: Option<Axis>,
 }
 
 impl Info {
@@ -300,7 +333,23 @@ impl Info {
             gaps: true,
             single: false,
             covers_output: false,
+            master: None,
+            shares: None,
         }
+    }
+
+    /// The same with [`Self::master`] set.
+    #[must_use]
+    pub const fn with_master(mut self, at: MasterAt) -> Self {
+        self.master = Some(at);
+        self
+    }
+
+    /// The same with [`Self::shares`] set.
+    #[must_use]
+    pub const fn with_shares(mut self, along: Axis) -> Self {
+        self.shares = Some(along);
+        self
     }
 
     /// [`Self::name`] without the explanation after its colon: `Fair` of `Fair: a grid, column

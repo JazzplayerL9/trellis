@@ -11,20 +11,26 @@ use std::time::{Duration, Instant};
 
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
+use trellis_draw::Color32;
+use trellis_draw::canvas::Canvas;
+use trellis_draw::text::TextRenderer;
 use trellis_proto::{AiStatusState, PrivacyState};
 
 use crate::AnyError;
 use crate::storyboard::SCREEN;
 
-/// Time between two pictures: 12.5 a second, which GIF can say exactly.
-const TICK: Duration = Duration::from_millis(80);
+/// How a film is taken.
+#[derive(Debug, Clone, Copy)]
+pub struct Film {
+    /// Time between two pictures. A GIF counts in hundredths of a second.
+    pub tick: Duration,
+    /// The longest that nothing moves, in ticks.
+    pub still: usize,
+}
 
 /// How long the GIF shows its last picture before it begins. Some viewers show only the first
 /// picture, and that should be the finished desktop.
 const PREVIEW_TICKS: usize = 10;
-
-/// The longest that nothing moves, so that a busy computer does not make the GIF slow.
-const STILL_TICKS: usize = 5;
 
 /// How much of the end is shown as long as it lasted.
 const ENDING: Duration = Duration::from_millis(1600);
@@ -37,9 +43,50 @@ struct Hurry {
     shown: Duration,
 }
 
+/// The keys that are pressed, as a picture for the lower edge of the screen.
+struct Caption {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Caption {
+    fn new(words: &str) -> Result<Self, AnyError> {
+        let text = TextRenderer::system("sans-serif");
+        let size = 19.0;
+        let (width, height) = (text.measure(words, size) + 40, 42);
+        let mut rgba = vec![0; usize::try_from(width * height * 4)?];
+        let mut canvas = Canvas::new(&mut rgba, width, height);
+        let (edge, back) = (
+            Color32::from_rgb(0x7e, 0xa8, 0x7b),
+            Color32::from_rgb(0x12, 0x15, 0x13),
+        );
+        canvas.fill_rounded_rect(0, 0, width, height, 10.0, edge);
+        canvas.fill_rounded_rect(2, 2, width - 4, height - 4, 8.0, back);
+        let baseline = text.metrics(size).centered_baseline(0, height);
+        text.draw(&mut canvas, 20, baseline, words, size, Color32::WHITE);
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    fn put_on(&self, picture: &mut Framebuffer) {
+        let x = i32::try_from(SCREEN.0.saturating_sub(self.width) / 2).unwrap_or(0);
+        let y = i32::try_from(SCREEN.1.saturating_sub(self.height + 22)).unwrap_or(0);
+        picture.blit_rgba(x, y, self.width, self.height, &self.rgba);
+    }
+}
+
 /// The recording.
 pub struct Reel {
     out: PathBuf,
+    film: Film,
+    caption: Arc<Mutex<Option<Caption>>>,
     from: Option<Instant>,
     hurries: Vec<Hurry>,
     server: Arc<Mutex<HeadlessWaylandServer>>,
@@ -87,9 +134,11 @@ fn file(number: usize) -> String {
 
 impl Reel {
     /// A reel that will be written to `out`.
-    pub fn new(out: &Path, server: Arc<Mutex<HeadlessWaylandServer>>) -> Self {
+    pub fn new(out: &Path, film: Film, server: Arc<Mutex<HeadlessWaylandServer>>) -> Self {
         Self {
             out: out.to_owned(),
+            film,
+            caption: Arc::default(),
             from: None,
             hurries: Vec::new(),
             server,
@@ -97,6 +146,15 @@ impl Reel {
             camera: None,
             writer: None,
         }
+    }
+
+    /// Shows `words` at the lower edge from now on; nothing if there are none.
+    pub fn caption(&self, words: &str) -> Result<(), AnyError> {
+        let caption = (!words.is_empty())
+            .then(|| Caption::new(words))
+            .transpose()?;
+        *self.caption.lock().map_err(|_| "the camera panicked")? = caption;
+        Ok(())
     }
 
     /// Starts recording.
@@ -108,18 +166,22 @@ impl Reel {
         self.from = Some(from);
         let (send, receive) = mpsc::channel::<(Duration, Framebuffer)>();
         let (server, stop) = (Arc::clone(&self.server), Arc::clone(&self.stop));
+        let (caption, tick) = (Arc::clone(&self.caption), self.film.tick);
         self.camera = Some(thread::spawn(move || {
             let (mut next, mut slowest) = (from, Duration::ZERO);
             while !stop.load(Ordering::Acquire) {
                 let at = from.elapsed();
-                let Ok(picture) = server.lock().map(|s| picture(&s)) else {
+                let Ok(mut picture) = server.lock().map(|s| picture(&s)) else {
                     break;
                 };
+                if let Ok(Some(caption)) = caption.lock().as_deref() {
+                    caption.put_on(&mut picture);
+                }
                 if send.send((at, picture)).is_err() {
                     break;
                 }
                 slowest = slowest.max(next.elapsed());
-                next += TICK;
+                next += tick;
                 thread::sleep(next.saturating_duration_since(Instant::now()));
             }
             slowest
@@ -171,9 +233,11 @@ impl Reel {
 
         let mut list = String::from("ffconcat version 1.0\n");
         let mut shown = Duration::ZERO;
-        for number in frames(&times, &self.hurries, end) {
-            write!(list, "file {}\nduration 0.08\n", file(number))?;
-            shown += TICK;
+        let tick = self.film.tick;
+        for number in frames(&times, &self.hurries, end, self.film) {
+            writeln!(list, "file {}", file(number))?;
+            writeln!(list, "duration {:.2}", tick.as_secs_f32())?;
+            shown += tick;
         }
         std::fs::write(self.out.join("frames.txt"), list)?;
         let mut summary = format!(
@@ -196,7 +260,7 @@ impl Reel {
 
 /// The picture to show at each tick of the GIF. `times` says when each was taken, `end` when
 /// the recording ended.
-fn frames(times: &[Duration], hurries: &[Hurry], end: Duration) -> Vec<usize> {
+fn frames(times: &[Duration], hurries: &[Hurry], end: Duration, film: Film) -> Vec<usize> {
     let mut frames = vec![times.len().saturating_sub(1); PREVIEW_TICKS];
     let mut at = Duration::ZERO;
     let mut still = 0;
@@ -205,12 +269,13 @@ fn frames(times: &[Duration], hurries: &[Hurry], end: Duration) -> Vec<usize> {
         let frame = times.partition_point(|t| *t <= at).saturating_sub(1);
         still = if last == Some(frame) { still + 1 } else { 1 };
         last = Some(frame);
-        if still <= STILL_TICKS || at + ENDING >= end {
+        if still <= film.still || at + ENDING >= end {
             frames.push(frame);
         }
         let hurry = hurries.iter().find(|h| h.from <= at && at < h.to);
-        at += hurry.map_or(TICK, |h| {
-            TICK.mul_f64(h.to.saturating_sub(h.from).as_secs_f64() / h.shown.as_secs_f64())
+        at += hurry.map_or(film.tick, |h| {
+            film.tick
+                .mul_f64(h.to.saturating_sub(h.from).as_secs_f64() / h.shown.as_secs_f64())
         });
     }
     frames

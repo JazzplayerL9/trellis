@@ -1,7 +1,71 @@
 //! What the recording shows, in order. Change the demo here.
 
+use std::time::Duration;
+
+use clap::ValueEnum;
+use trellis_comp::{KeyModifiers, KeySymbol};
+
 use crate::AnyError;
 use crate::desk::Desk;
+use crate::reel::Film;
+
+/// One film.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Clip {
+    /// The AI makes widgets.
+    Ai,
+    /// Four windows in one layout after the other.
+    Layouts,
+    /// A scene opens its programs, each on its workspace.
+    Scenes,
+    /// Tiles change places, by keyboard and by mouse.
+    Tiles,
+    /// The windows go away and come back.
+    Desktop,
+    /// The list of shortcuts, and a search in it.
+    Keys,
+}
+
+impl Clip {
+    /// How it is taken.
+    pub const fn film(self) -> Film {
+        match self {
+            Self::Ai => Film {
+                tick: Duration::from_millis(80),
+                // So that a busy computer does not make the GIF slow.
+                still: 5,
+            },
+            _ => Film {
+                tick: Duration::from_millis(50),
+                still: usize::MAX,
+            },
+        }
+    }
+
+    /// Plays it on `desk`, which records it.
+    ///
+    /// # Errors
+    /// If a program does not do what the story needs.
+    pub fn play(self, desk: &mut Desk) -> Result<(), AnyError> {
+        match self {
+            Self::Ai => ai(desk),
+            Self::Layouts => layouts(desk),
+            Self::Scenes => scenes(desk),
+            Self::Tiles => tiles(desk),
+            Self::Desktop => desktop(desk),
+            Self::Keys => keys(desk),
+        }
+    }
+}
+
+/// The scene of the film: its file, and what is in it.
+pub const SCENE: (&str, &str) = (
+    "3d-printing.toml",
+    "name = \"3D printing\"\nshow = 1\n\n\
+     [[workspace]]\nnumber = 1\napps = [\"slicer\"]\nterminals = [\"~\"]\nmaster = \"slicer\"\n\n\
+     [[workspace]]\nnumber = 2\napps = [\"browser\"]\n\n\
+     [[workspace]]\nnumber = 3\napps = [\"cad\"]\n",
+);
 
 /// The screen, in pixels. The GIF has the same size, so nothing is scaled and text stays sharp.
 pub const SCREEN: (u32, u32) = (1000, 640);
@@ -28,11 +92,146 @@ const CHANGE: &str = "Make it orange";
 /// What is typed in the terminal.
 const COMMAND: &str = "trellis-conjure a cpu and memory monitor";
 
-/// Plays the demo on `desk`, which records it.
-///
-/// # Errors
-/// If a program does not do what the story needs.
-pub fn play(desk: &mut Desk) -> Result<(), AnyError> {
+/// Opens a terminal and `apps`, and starts recording.
+fn begin_with(desk: &mut Desk, apps: &[&str]) -> Result<(), AnyError> {
+    desk.point_at(700, 420)?;
+    desk.open_shell()?;
+    for app in apps {
+        desk.open_app(app)?;
+    }
+    desk.reel.start()
+}
+
+fn tiles(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["cad", "browser"])?;
+    desk.rest(900);
+    for (words, mods, key) in [
+        (
+            "Super + \u{2190}   the window on that side",
+            KeyModifiers::SUPER,
+            KeySymbol::Left,
+        ),
+        (
+            "Super + Shift + \u{2192}   swap to that side",
+            KeyModifiers::SUPER_SHIFT,
+            KeySymbol::Right,
+        ),
+        (
+            "Super + L   more room for the master",
+            KeyModifiers::SUPER,
+            KeySymbol::Letter('l'),
+        ),
+        (
+            "Super + L   more room for the master",
+            KeyModifiers::SUPER,
+            KeySymbol::Letter('l'),
+        ),
+    ] {
+        desk.shortcut(words, mods, key)?;
+        desk.rest(1000);
+    }
+    desk.reel.caption("Super + drag   or with the mouse")?;
+    desk.glide_to(800, 480, 350)?;
+    desk.drag_window_to(300, 330, 900)?;
+    desk.rest(1200);
+    desk.reel.caption("")?;
+    desk.rest(900);
+    Ok(())
+}
+
+fn desktop(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["cad", "slicer"])?;
+    desk.rest(1000);
+    for words in [
+        "Super + Ctrl + D   show the desktop",
+        "Super + Ctrl + D   and everything is back",
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER_CTRL, KeySymbol::Letter('d'))?;
+        desk.rest(1500);
+    }
+    desk.reel.caption("")?;
+    desk.rest(700);
+    Ok(())
+}
+
+fn keys(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["browser"])?;
+    desk.rest(700);
+    desk.shortcut(
+        "Super + S   all shortcuts",
+        KeyModifiers::SUPER,
+        KeySymbol::Letter('s'),
+    )?;
+    desk.see_key_sheet()?;
+    desk.rest(1500);
+    desk.reel.caption("type to search")?;
+    desk.write("layout", 130)?;
+    desk.rest(1800);
+    desk.reel.caption("")?;
+    desk.escape()?;
+    desk.rest(300);
+    desk.escape()?;
+    desk.rest(900);
+    Ok(())
+}
+
+fn layouts(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["cad", "browser", "slicer"])?;
+    desk.rest(1000);
+    for _ in 0..5 {
+        desk.shortcut(
+            "Super + ]   next layout",
+            KeyModifiers::SUPER,
+            KeySymbol::BracketRight,
+        )?;
+        desk.rest(950);
+    }
+    desk.reel.caption("or choose one in the bar")?;
+    let (x, y) = desk.layout_picture()?;
+    desk.glide_to(x, y, 600)?;
+    desk.click()?;
+    desk.rest(500);
+    desk.glide_to(x + 50, Desk::layout_row("tile")?, 500)?;
+    desk.rest(200);
+    desk.click()?;
+    desk.rest(300);
+    desk.reel.caption("")?;
+    desk.glide_to(700, 420, 500)?;
+    desk.rest(1200);
+    Ok(())
+}
+
+fn scenes(desk: &mut Desk) -> Result<(), AnyError> {
+    desk.point_at(700, 420)?;
+    desk.reel.start()?;
+    desk.rest(700);
+    desk.shortcut(
+        "Super + R   start something",
+        KeyModifiers::SUPER,
+        KeySymbol::Letter('r'),
+    )?;
+    desk.rest(900);
+    desk.write("scene", 110)?;
+    desk.rest(600);
+    desk.reel.caption("one scene, all its programs")?;
+    desk.enter()?;
+    desk.see_windows(4)?;
+    desk.rest(900);
+    for (words, number) in [
+        ("Super + 2   the browser", 2),
+        ("Super + 3   the drawing", 3),
+        ("Super + 1   and back to the print", 1),
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER, KeySymbol::Digit(number))?;
+        desk.rest(1250);
+    }
+    desk.reel.caption("")?;
+    desk.rest(1000);
+    Ok(())
+}
+
+fn ai(desk: &mut Desk) -> Result<(), AnyError> {
+    desk.open_terminal()?;
     desk.point_at(480, 320)?;
     desk.write(BEFORE, 0)?;
     desk.enter()?;

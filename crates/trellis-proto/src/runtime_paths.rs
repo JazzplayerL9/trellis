@@ -71,6 +71,26 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     verify_private_dir(dir)
 }
 
+/// Takes the request at `path` away and returns what it says, as [`read_capped`].
+///
+/// It is moved before it is read. One written in the meantime stays where it is for the next
+/// look; reading first and removing then would remove that one unread.
+///
+/// # Errors
+/// If there is none, or as [`read_capped`]. An unreadable one is taken away too.
+pub fn take_capped(path: &Path, limit: u64) -> io::Result<String> {
+    let mut taken = path.as_os_str().to_owned();
+    taken.push(".taken");
+    let taken = PathBuf::from(taken);
+    std::fs::rename(path, &taken)?;
+    let text = read_capped(&taken, limit);
+    if std::fs::remove_file(&taken).is_err() {
+        // A folder under that name would stop every later request.
+        let _ = std::fs::remove_dir(&taken);
+    }
+    text
+}
+
 /// Reads the regular file `path` of at most `limit` bytes.
 ///
 /// It never waits: a named pipe or a device planted under that name is an error, not a program
@@ -314,5 +334,21 @@ mod tests {
         if current_euid().is_ok_and(|uid| uid != 0) {
             assert!(verify_private_dir(Path::new("/")).is_err());
         }
+    }
+
+    #[test]
+    fn a_request_is_taken_away_whatever_it_is() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("trellis-take-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("x.request");
+        assert!(take_capped(&path, 10).is_err(), "there is none");
+        std::fs::create_dir(&path)?;
+        assert!(take_capped(&path, 10).is_err(), "a folder");
+        std::fs::write(&path, "too long for it")?;
+        assert!(take_capped(&path, 10).is_err());
+        std::fs::write(&path, "next")?;
+        assert_eq!(take_capped(&path, 10)?, "next");
+        assert_eq!(std::fs::read_dir(&dir)?.count(), 0);
+        std::fs::remove_dir_all(&dir)
     }
 }

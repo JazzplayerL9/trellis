@@ -21,6 +21,9 @@ use trellis_proto::{LayoutId, Rect};
 
 use super::{CompositorCore, ManagedOutput};
 
+/// What is left of a tile beside a window that needs much room (sway's least sizes).
+const LEAST_TILE: (u32, u32) = (75, 50);
+
 /// What the core keeps about layouts.
 #[derive(Debug, Clone)]
 pub(super) struct LayoutHost {
@@ -125,7 +128,16 @@ impl CompositorCore {
         work_area: Rect,
         ids: &[u64],
     ) -> Vec<Rect> {
-        let tiles: Vec<Tile> = ids.iter().copied().map(Tile::new).collect();
+        let tiles: Vec<Tile> = ids
+            .iter()
+            .map(|&id| Tile {
+                weight: self.tile_share(id),
+                min: self.windows.get(&id).map_or(LEAST_TILE, |win| {
+                    (win.least.0.max(LEAST_TILE.0), win.least.1.max(LEAST_TILE.1))
+                }),
+                ..Tile::new(id)
+            })
+            .collect();
         let focused = self
             .focused_window
             .and_then(|focused| ids.iter().position(|id| *id == focused));
@@ -174,6 +186,19 @@ impl CompositorCore {
             }
         }
         arranged.rects
+    }
+
+    /// Says how small the frame of window `id` may be when it is tiled, `0` for any size.
+    /// `true` if that moved a tile.
+    pub fn set_least_size(&mut self, id: u64, least: (u32, u32)) -> bool {
+        let Some(win) = self.windows.get_mut(&id).filter(|win| win.least != least) else {
+            return false;
+        };
+        win.least = least;
+        let output = win.output.clone();
+        let before = self.tiles_in_view(&output);
+        self.relayout_all();
+        self.tiles_in_view(&output) != before
     }
 
     /// Whether a layout on screen arranges by which window has the keyboard (`monocle` puts it

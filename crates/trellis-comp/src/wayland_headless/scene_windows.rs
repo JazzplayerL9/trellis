@@ -67,6 +67,16 @@ pub struct ScenePlace {
     pub tags: TagMask,
     /// Whether it has the master area there.
     pub master: bool,
+    /// Its share of the row or column it is tiled in, in percent of an equal one.
+    pub size: u16,
+}
+
+impl ScenePlace {
+    /// [`Self::size`] as the core has it.
+    #[must_use]
+    pub fn share(self) -> f32 {
+        f32::from(self.size) / 100.0
+    }
 }
 
 /// A new window of a program that a scene started.
@@ -93,6 +103,8 @@ struct Program {
 pub struct SceneWindows {
     scope_of: ScopeLookup,
     programs: Vec<Program>,
+    /// The scene whose shortcut was pressed, until [`crate::scenes::SceneServer`] takes it.
+    pub(super) asked: Option<String>,
 }
 
 impl Default for SceneWindows {
@@ -102,6 +114,7 @@ impl Default for SceneWindows {
                 crate::ai_actions::scope_of_process_named(pid, SCENE_SCOPE_PREFIX)
             }),
             programs: Vec::new(),
+            asked: None,
         }
     }
 }
@@ -252,6 +265,26 @@ impl HeadlessWaylandState {
         })
     }
 
+    /// A window that came for `what`, or one of a program that was started with `argument`.
+    pub(crate) fn window_with(&self, what: &Wanted, argument: &str) -> Option<u64> {
+        let came = self.windows_that_came(&what.id).into_iter().next();
+        let url = what.argv.iter().find(|arg| arg.starts_with("file://"));
+        let has_it = |pid| {
+            process_fits(pid, &what.argv)
+                && crate::reload::resolve_client_cmdline(pid)
+                    .is_some_and(|args| args.iter().any(|a| a == argument || Some(a) == url))
+        };
+        let fits = |id| self.process_of_window(id).is_some_and(has_it);
+        came.or_else(|| self.core.window_named(&what.names, TagMask::ALL, fits))
+    }
+
+    /// What a scene opened window `id` for: an application's id and the file or page.
+    pub(crate) fn scene_item_of(&self, id: u64) -> Option<(&str, &str)> {
+        let mut programs = self.scene_windows.programs.iter();
+        let one = programs.find(|one| one.windows.contains(&id))?;
+        one.what.id.split_once(' ')
+    }
+
     /// How many terminals there are on `tags`.
     pub(crate) fn terminals_on(&self, names: &[String], tags: TagMask) -> usize {
         let mut all = self.core.windows_named_on(names, tags);
@@ -285,7 +318,7 @@ impl HeadlessWaylandState {
         }
         let mut x11 = self.x11_windows.values();
         let tracked = x11.find(|t| t.window_id == Some(id))?;
-        crate::xwayland_bridge::client_pid(&tracked.surface)
+        tracked.process()
     }
 
     /// Which program a window that is about to map belongs to, if a scene started it.
@@ -297,18 +330,31 @@ impl HeadlessWaylandState {
     /// Puts window `id`, which just mapped, where its program belongs.
     pub(super) fn settle_scene_window(&mut self, id: u64, came: Arrival) {
         if let Some(one) = self.scene_windows.programs.get_mut(came.program) {
-            // The master is the program's first window, not each one after it.
-            let is_first = !one.windows.iter().any(|&other| self.core.has_window(other));
             one.windows.push(id);
             one.first_window.get_or_insert_with(Instant::now);
-            let ScenePlace { tags, master } = one.place;
+            let ScenePlace { tags, master, .. } = one.place;
+            self.core.set_tile_share(id, one.place.share());
             if came.is_users {
                 // It may be the main window after a splash screen: the master, if it comes first.
                 self.core.keep_as_master(id, master);
                 return;
             }
-            self.core.settle_in_scene(id, tags, master && is_first);
+            self.core.settle_in_scene(id, tags, master, &one.windows);
         }
+    }
+}
+
+impl super::HeadlessWaylandServer {
+    /// The scene whose shortcut was pressed since the last call.
+    pub(crate) const fn take_scene_asked(&mut self) -> Option<String> {
+        self.state.scene_windows.asked.take()
+    }
+
+    pub(super) fn data_dirs_with_scenes(&self) -> Option<std::ffi::OsString> {
+        let config = crate::runtime_config::default_user_config_path()?;
+        let scenes = trellis_proto::scene::scenes_dir(config.parent()?);
+        let now = std::env::var_os("XDG_DATA_DIRS");
+        crate::scenes::menu_data_dirs(&scenes, self.socket_path().parent()?, now.as_deref())
     }
 }
 
@@ -329,6 +375,7 @@ mod tests {
             place: ScenePlace {
                 tags: TagMask::TAG_ONE,
                 master: true,
+                size: 100,
             },
             known_as: None,
             windows: Vec::new(),
@@ -353,6 +400,7 @@ mod tests {
         let now = Instant::now();
         let mut windows = SceneWindows {
             scope_of: Box::new(|pid| (pid == 7).then(|| "slicer.scope".to_owned())),
+            asked: None,
             programs: vec![
                 program(app("slicer.scope"), "slicer", ago(PLACED_FOR)?),
                 program(app("web.scope"), "web", now),
@@ -390,6 +438,7 @@ mod tests {
         let pid = i32::try_from(child.id())?;
         let mut windows = SceneWindows {
             scope_of: Box::new(|_| None),
+            asked: None,
             programs: vec![program(Started::Terminal(parent), "foot", Instant::now())],
         };
         let through_us = windows.find(Some(pid), "x", None);

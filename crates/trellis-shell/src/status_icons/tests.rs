@@ -228,7 +228,7 @@ fn bell_table() {
             BellIcon::Off,
             t.muted,
             None,
-            "No new notifications \u{b7} Do not disturb",
+            "No new notifications \u{b7} Do not disturb is on (right-click: off)",
         ),
         (
             2,
@@ -236,7 +236,7 @@ fn bell_table() {
             BellIcon::Off,
             t.muted,
             Some("2"),
-            "2 notifications \u{b7} Do not disturb",
+            "2 notifications \u{b7} Do not disturb is on (right-click: off)",
         ),
     ] {
         let badge = crate::notify::Badge { unread, dnd };

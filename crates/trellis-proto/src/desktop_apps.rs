@@ -23,7 +23,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use crate::desktop_exec::{ExecContext, expand_exec, expand_exec_for_file};
+use crate::desktop_exec::{ExecContext, expand_exec, expand_exec_for_file, expand_exec_for_page};
 
 /// Largest `.desktop` file read. Real ones carry many translations, but stay far below this.
 pub const MAX_ENTRY_BYTES: u64 = 256 * 1024;
@@ -125,10 +125,24 @@ pub fn find_app(dirs: &[PathBuf], id: &str) -> Option<InstalledApp> {
 /// application cannot be given a file ([`expand_exec_for_file`]).
 #[must_use]
 pub fn find_app_for_file(dirs: &[PathBuf], id: &str, file: &Path) -> Option<InstalledApp> {
-    find(dirs, id, Some(file))
+    find(dirs, id, Some(Given::File(file)))
 }
 
-fn find(dirs: &[PathBuf], id: &str, file: Option<&Path>) -> Option<InstalledApp> {
+/// [`find_app`] with the address of a web page in its command line. `None` also if the
+/// application cannot be given one ([`expand_exec_for_page`]).
+#[must_use]
+pub fn find_app_for_page(dirs: &[PathBuf], id: &str, page: &str) -> Option<InstalledApp> {
+    find(dirs, id, Some(Given::Page(page)))
+}
+
+/// What an application is started with.
+#[derive(Clone, Copy)]
+enum Given<'a> {
+    File(&'a Path),
+    Page(&'a str),
+}
+
+fn find(dirs: &[PathBuf], id: &str, given: Option<Given<'_>>) -> Option<InstalledApp> {
     if !is_app_id(id) {
         return None;
     }
@@ -138,7 +152,7 @@ fn find(dirs: &[PathBuf], id: &str, file: Option<&Path>) -> Option<InstalledApp>
             .map(|relative| dir.join(relative))
             .find(|path| path.is_file())
     })?;
-    read_app(&path, id, file)
+    read_app(&path, id, given)
 }
 
 /// `foo-bar-baz` may be `foo-bar-baz.desktop`, `foo/bar-baz.desktop` or `foo-bar/baz.desktop`.
@@ -192,7 +206,7 @@ fn collect(dir: &Path, prefix: &str, files: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-fn read_app(path: &Path, id: &str, file: Option<&Path>) -> Option<InstalledApp> {
+fn read_app(path: &Path, id: &str, given: Option<Given<'_>>) -> Option<InstalledApp> {
     let mut raw = String::new();
     // `is_file` first: opening a FIFO planted here would block.
     let meta = std::fs::metadata(path).ok()?;
@@ -204,7 +218,7 @@ fn read_app(path: &Path, id: &str, file: Option<&Path>) -> Option<InstalledApp> 
         .take(MAX_ENTRY_BYTES)
         .read_to_string(&mut raw)
         .ok()?;
-    parse(&raw, path, id, file)
+    parse(&raw, path, id, given)
 }
 
 /// Parses one `.desktop` file; `None` if it may not be launched.
@@ -213,7 +227,7 @@ pub fn parse_app(contents: &str, path: &Path, id: &str) -> Option<InstalledApp> 
     parse(contents, path, id, None)
 }
 
-fn parse(contents: &str, path: &Path, id: &str, file: Option<&Path>) -> Option<InstalledApp> {
+fn parse(contents: &str, path: &Path, id: &str, given: Option<Given<'_>>) -> Option<InstalledApp> {
     let mut keys: BTreeMap<&str, &str> = BTreeMap::new();
     let mut in_main = false;
     for line in contents.lines().map(str::trim) {
@@ -240,8 +254,9 @@ fn parse(contents: &str, path: &Path, id: &str, file: Option<&Path>) -> Option<I
             desktop_file: Some(path.to_string_lossy().into_owned()),
         },
     );
-    let argv = match file {
-        Some(file) => expand_exec_for_file(exec, &ctx, file)?,
+    let argv = match given {
+        Some(Given::File(file)) => expand_exec_for_file(exec, &ctx, file)?,
+        Some(Given::Page(page)) => expand_exec_for_page(exec, &ctx, page)?,
         None => expand_exec(exec, &ctx),
     };
     argv.first().filter(|program| !program.is_empty())?;

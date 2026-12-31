@@ -12,6 +12,7 @@
 //!   `$XDG_STATE_HOME/trellis/workshop`.
 //! * [`capture`]: turns a remark plus the focused (or a named) window into a queued note, with
 //!   a picture of that window if the user turned that on for the project.
+//! * [`notes_file`]: remarks that are only notes, kept in the project's own folder.
 //! * [`worker`]: batches a project's notes, runs Claude Code on its workshop branch, parses
 //!   the outcome, and records it.
 //! * [`cage`]: what that Claude Code run may reach.
@@ -51,6 +52,7 @@ pub mod capture;
 pub mod checkout;
 pub mod config;
 pub mod discover;
+pub mod notes_file;
 pub mod run;
 pub mod store;
 pub mod worker;

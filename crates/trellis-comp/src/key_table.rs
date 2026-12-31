@@ -2,7 +2,7 @@
 //!
 //! [`KeyTable`] is a value: the compositor holds one, resolves every chord with it
 //! ([`KeyTable::resolve`]) and shows the same one to the user. It is [`KeyTable::built_in`] with
-//! the user's own shortcuts put in ([`KeyTable::with_settings`]; layouts only so far), made anew
+//! the user's own shortcuts put in ([`KeyTable::with_settings`]; layouts and scenes so far), made anew
 //! when the settings change, and everything that reads it follows. `README.md` is checked
 //! against the built-in one by a test.
 //!
@@ -377,14 +377,9 @@ impl KeyTable {
                 continue;
             };
             let (mods, key) = symbols(*chord);
-            let taken = table.shortcuts.iter().find(|line| {
-                let whole = line.fixed || !matches!(line.keys, Keys::One(..));
-                whole && line.action(mods, key).is_some()
-            });
-            if let Some(line) = taken {
+            if let Some(text) = table.untouchable(mods, key) {
                 problems.push(format!(
-                    "{chord} cannot be the shortcut of layout `{name}`: it stays with \"{}\"",
-                    line.text
+                    "{chord} cannot be the shortcut of layout `{name}`: it stays with \"{text}\""
                 ));
                 continue;
             }
@@ -402,16 +397,7 @@ impl KeyTable {
             table.shortcuts.retain(|line| !own(line));
         }
         for ((id, mods, key), text) in wanted.into_iter().zip(texts) {
-            table.shortcuts.retain(|line| {
-                let clash = line.action(mods, key).is_some();
-                if clash {
-                    problems.push(format!(
-                        "\"{}\" has no shortcut now: layout `{id}` has taken it",
-                        line.text
-                    ));
-                }
-                !clash
-            });
+            table.free(mods, key, &format!("layout `{id}`"), &mut problems);
             let next =
                 |line: &Shortcut| matches!(line.keys, Keys::One(_, CompositorAction::NextLayout));
             let at = table.shortcuts.iter().position(next);
@@ -424,7 +410,53 @@ impl KeyTable {
             };
             table.shortcuts.insert(at.unwrap_or(0), line);
         }
+        for (id, chord) in &keys.scenes {
+            let (mods, key) = symbols(*chord);
+            if let Some(text) = table.untouchable(mods, key) {
+                problems.push(format!(
+                    "{chord} cannot be the shortcut of scene `{id}`: it stays with \"{text}\""
+                ));
+                continue;
+            }
+            table.free(mods, key, &format!("scene `{id}`"), &mut problems);
+            table.shortcuts.push(Shortcut {
+                group: KeyGroup::Open,
+                mods,
+                keys: Keys::One(key, CompositorAction::StartScene(id.clone())),
+                text: Cow::Owned(format!("Scene {id}")),
+                fixed: false,
+            });
+        }
         (table, problems)
+    }
+
+    /// What `mods + key` does, if no setting can take it away.
+    fn untouchable(&self, mods: KeyModifiers, key: KeySymbol) -> Option<&str> {
+        let line = self.shortcuts.iter().find(|line| {
+            let whole = line.fixed || !matches!(line.keys, Keys::One(..));
+            whole && line.action(mods, key).is_some()
+        })?;
+        Some(&line.text)
+    }
+
+    /// Takes `mods + key` from whatever has it, for `taker`.
+    fn free(
+        &mut self,
+        mods: KeyModifiers,
+        key: KeySymbol,
+        taker: &str,
+        problems: &mut Vec<String>,
+    ) {
+        self.shortcuts.retain(|line| {
+            let clash = line.action(mods, key).is_some();
+            if clash {
+                problems.push(format!(
+                    "\"{}\" has no shortcut now: {taker} has taken it",
+                    line.text
+                ));
+            }
+            !clash
+        });
     }
 
     /// The action of chord `mods + key`: an escape hatch if it is one, else the first line that

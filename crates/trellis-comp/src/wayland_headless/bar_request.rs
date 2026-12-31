@@ -16,7 +16,7 @@ use trellis_proto::layout_request::{LayoutRequest, MAX_LAYOUT_REQUEST_BYTES, lay
 use trellis_proto::runtime_paths::verify_private_dir;
 
 use super::HeadlessWaylandServer;
-use crate::stay_awake::read_capped;
+use crate::stay_awake::take_capped;
 
 /// How old a request may be when it is noticed. An older one was made for a compositor that is
 /// gone.
@@ -32,12 +32,7 @@ pub(super) fn take(path: &Path, limit: u64) -> Option<String> {
         warn!(error = %err, "ignoring a request from the bar in a non-private directory");
         return None;
     }
-    let text = read_capped(path, limit);
-    // One that cannot be removed would be acted on for ever.
-    if let Err(err) = std::fs::remove_file(path) {
-        warn!(error = %err, "ignoring a request from the bar that cannot be removed");
-        return None;
-    }
+    let text = take_capped(path, limit);
     let fresh = found
         .modified()
         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < REQUEST_LASTS));

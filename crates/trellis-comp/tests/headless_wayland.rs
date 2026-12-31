@@ -1484,6 +1484,7 @@ fn gui_relaunch_waits_for_the_pre_reload_instance_to_exit() -> Result<(), Box<dy
             tag_mask: 0b1,
             floating: false,
             place: None,
+            share: 1.0,
             focused: false,
             pid: Some(old_pid),
         }],
@@ -1552,6 +1553,7 @@ fn cancelled_reload_unfreezes_spawning() -> Result<(), Box<dyn std::error::Error
             tag_mask: 0b1,
             floating: false,
             place: None,
+            share: 1.0,
             focused: false,
             pid: None, // no old instance: ready immediately
         }],

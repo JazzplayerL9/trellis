@@ -252,6 +252,9 @@ fn a_reload_keeps_the_layout_and_the_places() -> TestResult {
     super_drag(&mut scene, (tile.x + 50, tile.y + 60), (120, 80), LEFT)?;
     let place = moved(tile, 120, 80);
     expect_at(&scene, "foot", place, "moved")?;
+    let id = scene.server()?.state().core.focused_window_id();
+    let id = id.ok_or("nothing has the focus")?;
+    scene.server()?.state_mut().core.set_tile_share(id, 1.5);
     let saved = scene.server()?.build_reload_checkpoint();
     let window = saved.terminals.first().ok_or("nothing was saved")?;
     check(window.place == Some(place), format!("{:?}", window.place))?;
@@ -267,6 +270,7 @@ fn a_reload_keeps_the_layout_and_the_places() -> TestResult {
         tag_mask: window.tag_mask,
         floating: window.floating,
         place: window.place,
+        share: window.share,
         focused: window.focused,
         pid: Some(i32::try_from(std::process::id())?),
     };
@@ -288,6 +292,13 @@ fn a_reload_keeps_the_layout_and_the_places() -> TestResult {
     scene.answer(&win, BLUE)?;
     check(saved.layout == LayoutId::FLOATING, "the layout")?;
     expect_at(&scene, "back", place, "after the reload")?;
+    let id = scene.server()?.state().core.focused_window_id();
+    let id = id.ok_or("it came back without the focus")?;
+    let share = scene.server()?.state().core.tile_share(id);
+    check(
+        (share - 1.5).abs() < 0.001,
+        format!("its size as a tile: {share}"),
+    )?;
     layout(&mut scene, 't')?;
     expect_at(&scene, "back", tile, "tiled")?;
     layout(&mut scene, 'f')?;
