@@ -7,3 +7,5 @@ slicer, the browser and the CAD program are made up.
 | :-- | :-- |
 | `layouts`, `scenes`, `tiles`, `desktop`, `keys` | `a3e8def` |
 | `switch`, `sizes`, `clipboard`, `night`, `session` | `960b719` |
+| `widgets`, `lock` | `d7e2949` |
+| `card` (a stand-in plays the AI, and the clip says so) | `9600431` |
