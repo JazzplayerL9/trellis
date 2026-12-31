@@ -6,3 +6,4 @@ slicer, the browser and the CAD program are made up.
 | Clip | Made with |
 | :-- | :-- |
 | `layouts`, `scenes`, `tiles`, `desktop`, `keys` | `a3e8def` |
+| `switch`, `sizes`, `clipboard`, `night`, `session` | `960b719` |
