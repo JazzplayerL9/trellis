@@ -18,6 +18,7 @@
 //! 7. X11 windows can be fullscreen, asked for before or after they map.
 //! 8. A floating X11 window is moved and resized with the mouse when it asks to be.
 //! 9. Typed keys reach the X11 window that has the focus, and no other.
+//! 10. Of X11 menus that overlap, the newest or last raised is seen, and gets the pointer.
 //!
 //! Both tests skip (pass trivially) when `Xwayland`, `xmessage`, or `kill` is not installed.
 
@@ -31,7 +32,7 @@ use smithay::reexports::x11rb::connection::Connection as _;
 use smithay::reexports::x11rb::protocol::Event;
 use smithay::reexports::x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
-    ConnectionExt as _, CreateWindowAux, EventMask, PropMode, WindowClass,
+    ConnectionExt as _, CreateWindowAux, EventMask, PropMode, StackMode, WindowClass,
 };
 use smithay::reexports::x11rb::rust_connection::RustConnection;
 use smithay::reexports::x11rb::wrapper::ConnectionExt as _;
@@ -1173,4 +1174,86 @@ fn an_x11_menu_goes_out_of_view_with_the_windows_when_the_desktop_is_shown() -> 
     assert!(back, "the menu did not come back");
     assert!(enters(&mut fx)?, "the menu does not get the pointer again");
     Ok(())
+}
+
+/// Every submenu lies over the menu it belongs to. The one in front must be the newest, both to
+/// the eye and to the pointer; or else the one its program raised last.
+#[test]
+fn a_submenu_of_an_x11_program_is_in_front_of_its_menu() -> TestResult {
+    if !x11_tools_available() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-submenu")?;
+    let client = X11Client::connect(&fx.display)?;
+    let mut menus = Vec::new();
+    for step in 0..6_u8 {
+        let id = client.connection.generate_id()?;
+        let look = CreateWindowAux::new()
+            .background_pixel(u32::from(step) * 40 + 20)
+            .override_redirect(1)
+            .event_mask(EventMask::ENTER_WINDOW);
+        client.connection.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            id,
+            client.root,
+            300 + i16::from(step) * 10,
+            400,
+            200,
+            100,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            COPY_FROM_PARENT,
+            &look,
+        )?;
+        menus.push((id, step * 40 + 20));
+    }
+    // Not in the order they were made in, as in a program that keeps its menus.
+    menus.reverse();
+    let shown = |s: &HeadlessWaylandServer| {
+        let (w, h) = s.state().output_size();
+        let black = RgbaColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let mut fb = Framebuffer::new(w, h, black);
+        s.state().composite_shm_windows_only(&mut fb);
+        fb.get_pixel(400, 450).map(|c| c.b)
+    };
+    let check = |fx: &mut Fixture, (id, blue): (u32, u8), when: &str| -> TestResult {
+        client.connection.flush()?;
+        let seen = fx.pump_until(Duration::from_secs(10), |s| shown(s) == Some(blue))?;
+        assert!(
+            seen,
+            "{when}: {:?} is in front, not {blue}",
+            shown(fx.server()?)
+        );
+        for at in [(1500.0, 900.0), (400.0, 450.0)] {
+            let server = fx.server.as_mut().ok_or("torn down")?;
+            server.handle_pointer_absolute(at.0, at.1)?;
+            let _ = fx.pump_until(Duration::from_millis(200), |_| false)?;
+        }
+        let mut entered = Vec::new();
+        while let Some(event) = client.connection.poll_for_event()? {
+            if let Event::EnterNotify(enter) = event {
+                entered.push(enter.event);
+            }
+        }
+        assert_eq!(entered.last(), Some(&id), "{when}: the pointer");
+        Ok(())
+    };
+    let raise = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+    for &(id, blue) in &menus {
+        client.connection.configure_window(id, &raise)?;
+        client.connection.map_window(id)?;
+        check(&mut fx, (id, blue), "opened")?;
+    }
+    let [first, .., before, last] = *menus else {
+        return Err("six menus".into());
+    };
+    client.connection.unmap_window(last.0)?;
+    check(&mut fx, before, "the last one closed")?;
+    client.connection.configure_window(first.0, &raise)?;
+    check(&mut fx, first, "the first one raised")
 }

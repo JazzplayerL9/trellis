@@ -169,6 +169,7 @@ mod stacking;
 mod terminal_apps;
 mod wake_fds;
 mod window_keys;
+mod x11_menus;
 
 pub use base_frame::BaseFrame;
 pub use capture_protocol::{
@@ -432,6 +433,8 @@ pub struct HeadlessWaylandState {
     shown_cover: Option<u64>,
     /// Maps X11 window IDs to tracked `XWayland` windows (normal + override-redirect menus).
     pub(crate) x11_windows: HashMap<u32, TrackedX11Window>,
+    /// Which of the override-redirect ones is in front of which.
+    pub(crate) x11_menus: x11_menus::X11Menus,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
     layer_surfaces: Vec<LayerSurface>,
     /// A layer surface that did not close when it had to, and so lost its claim on the
@@ -536,7 +539,6 @@ impl HeadlessWaylandState {
         let core = new_headless_core(config, logical_width, logical_height)?;
 
         let compositor_state = CompositorState::new::<Self>(dh);
-        let dmabuf_state = DmabufState::new();
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
         let keyboard = Self::add_keyboard(&mut seat, core.config())?;
@@ -553,7 +555,7 @@ impl HeadlessWaylandState {
             display_handle: dh.clone(),
             compositor_state,
             shm_state: ShmState::new::<Self>(dh, vec![]),
-            dmabuf_state,
+            dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
             _viewporter_state: ViewporterState::new::<Self>(dh),
             data_device_state: DataDeviceState::new::<Self>(dh),
@@ -592,6 +594,7 @@ impl HeadlessWaylandState {
             fullscreen_on_map: std::collections::HashSet::new(),
             shown_cover: None,
             x11_windows: HashMap::new(),
+            x11_menus: x11_menus::X11Menus::default(),
             layer_surfaces: Vec::new(),
             overdue_layer: None,
             on_demand_layer: None,
@@ -1358,9 +1361,9 @@ impl HeadlessWaylandState {
 
         // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.
         let menus_hidden = self.hides_x11_menus();
-        for x11 in self.x11_windows.values() {
-            if menus_hidden || !x11.override_redirect || !x11.surface.is_mapped() {
-                continue;
+        for x11 in self.x11_menus_from_back().rev() {
+            if menus_hidden {
+                break;
             }
             let Some(wl) = x11.surface.wl_surface() else {
                 continue;

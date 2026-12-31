@@ -375,6 +375,7 @@ impl XwmHandler for HeadlessWaylandState {
         self.x11_reader = None;
         let mut any_unmapped = false;
         let dead: Vec<TrackedX11Window> = self.x11_windows.drain().map(|(_, t)| t).collect();
+        self.x11_menus.clear();
         for tracked in dead {
             if let Some(wl) = tracked.surface.wl_surface() {
                 self.purge_surface_tree_buffers(&wl);
@@ -415,6 +416,7 @@ impl XwmHandler for HeadlessWaylandState {
                 override_redirect: true,
             },
         );
+        self.x11_menus.in_front(xid);
     }
 
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
@@ -507,6 +509,7 @@ impl XwmHandler for HeadlessWaylandState {
                 override_redirect: true,
             },
         );
+        self.x11_menus.in_front(xid);
         self.sync_pointer_focus();
         self.surface_dirty = true;
     }
@@ -532,6 +535,7 @@ impl XwmHandler for HeadlessWaylandState {
 
     fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
         let xid = window.window_id();
+        self.x11_menus.gone(xid);
         if let Some(wl) = window.wl_surface() {
             if let Some(win_id) = self.x11_windows.get(&xid).and_then(|t| t.window_id) {
                 self.ghost_closing_window(win_id, &wl);
@@ -613,10 +617,11 @@ impl XwmHandler for HeadlessWaylandState {
     fn configure_notify(
         &mut self,
         _xwm: XwmId,
-        _window: X11Surface,
+        window: X11Surface,
         _geometry: Rectangle<i32, Logical>,
-        _above: Option<u32>,
+        above: Option<u32>,
     ) {
+        self.x11_menus.restacked(window.window_id(), above);
         self.surface_dirty = true;
     }
 

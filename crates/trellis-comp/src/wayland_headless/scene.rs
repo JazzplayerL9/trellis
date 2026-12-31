@@ -642,10 +642,7 @@ impl HeadlessWaylandState {
             return;
         }
         let scale = self.output_scale.max(1);
-        for x11 in self.x11_windows.values() {
-            if !x11.override_redirect || !x11.surface.is_mapped() {
-                continue;
-            }
+        for x11 in self.x11_menus_from_back() {
             let Some(root) = x11.surface.wl_surface() else {
                 continue;
             };
