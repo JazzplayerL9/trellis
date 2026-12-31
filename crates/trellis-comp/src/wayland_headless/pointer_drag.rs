@@ -216,7 +216,7 @@ impl HeadlessWaylandState {
     }
 
     /// Exactly Super is held.
-    fn super_held(&self) -> bool {
+    pub(super) fn super_held(&self) -> bool {
         let mods = self.keyboard.modifier_state();
         let (wanted, other) = if self.drag.alt_is_super {
             (mods.alt, mods.logo)

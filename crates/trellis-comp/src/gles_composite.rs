@@ -20,7 +20,6 @@ use smithay::backend::renderer::{
     Bind as _, Color32F, ExportMem as _, Frame, ImportDma as _, ImportMem as _, Offscreen as _,
     Renderer as _, Texture as _, TextureMapping as _,
 };
-use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::utils::{Buffer as BufferCoord, Physical, Point, Rectangle, Size, Transform};
 use tracing::warn;
 use trellis_proto::Rect;
@@ -32,8 +31,8 @@ use crate::headless_render::Framebuffer;
 use crate::look::shaders::{LookShaders, TexturePaint, draw_plain_ring, physical};
 use crate::look::shape::{RoundedRect, intersect};
 use crate::wayland_headless::{
-    CaptureLayer, CapturedShmBuffer, HeadlessWaylandState, NodeKind, SceneNode, SurfaceContent,
-    WindowCaptureScene,
+    CaptureLayer, CapturedShmBuffer, HeadlessWaylandState, NodeKind, PixelSource, SceneNode,
+    SurfaceContent, WindowCaptureScene,
 };
 
 mod shm_upload;
@@ -43,14 +42,14 @@ pub use tint::TintPass;
 
 /// Per-surface GPU texture cache for `wl_shm` windows and the software pointer cursor.
 ///
-/// Keyed by Wayland [`ObjectId`]. Each texture follows its surface's stored frame and takes
+/// Keyed by [`PixelSource`]. Each texture follows its surface's stored frame and takes
 /// only the rectangles that changed since it was last drawn (see the `shm_upload` submodule),
 /// so typing in a `wl_shm` client (e.g. `foot`) uploads a character cell, not the window, and
 /// never the desktop base frame.
 #[derive(Default)]
 pub struct ShmTextureCache {
     /// The texture of each surface's stored frame (`None`: its last upload failed).
-    surfaces: HashMap<ObjectId, Option<shm_upload::CachedShm>>,
+    surfaces: HashMap<PixelSource, Option<shm_upload::CachedShm>>,
     /// The pointer image, by shape and scale.
     cursor: Option<((CursorShape, u32), GlesTexture)>,
     /// Compiled shaders for corners, borders and shadows.
@@ -84,7 +83,7 @@ impl ShmTextureCache {
     fn get_or_upload(
         &mut self,
         renderer: &mut GlesRenderer,
-        id: &ObjectId,
+        id: &PixelSource,
         buf: &CapturedShmBuffer,
     ) -> Option<GlesTexture> {
         let slot = self.surfaces.entry(id.clone()).or_default();
@@ -120,7 +119,7 @@ impl ShmTextureCache {
         Ok((tex, cursor_x, cursor_y))
     }
 
-    fn prune(&mut self, keep: impl Fn(&ObjectId) -> bool) {
+    fn prune(&mut self, keep: impl Fn(&PixelSource) -> bool) {
         self.surfaces.retain(|id, _| keep(id));
     }
 }
@@ -515,7 +514,11 @@ pub fn render_window_capture_gles(
         imported.push(match layer {
             CaptureLayer::Shm(p) => ImportedSurface {
                 texture: shm_cache
-                    .get_or_upload(renderer, &p.surface_id, p.buffer)
+                    .get_or_upload(
+                        renderer,
+                        &PixelSource::Client(p.surface_id.clone()),
+                        p.buffer,
+                    )
                     .ok_or_else(|| "capture: wl_shm upload failed".to_owned())?,
                 src: None,
                 dst: placed(p.phys_x, p.phys_y, p.phys_w, p.phys_h),

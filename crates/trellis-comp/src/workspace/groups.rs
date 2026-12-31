@@ -30,6 +30,7 @@ use trellis_proto::Rect;
 
 use super::{CompositorCore, ManagedWindow};
 use crate::direction::{self, Direction};
+use crate::look::tabs::{STRIP_GAP, STRIP_HEIGHT, strip_over};
 use crate::tags::TagMask;
 
 /// The windows of one tile.
@@ -555,7 +556,68 @@ impl CompositorCore {
                     (most(greatest.0, g.0), most(greatest.1, g.1)),
                 )
             })
+            .map(|(least, greatest)| {
+                // The strip needs its room, too.
+                let strip = if self.tabs_of(id).is_some() {
+                    STRIP_HEIGHT + STRIP_GAP
+                } else {
+                    0
+                };
+                let high = |side: u32| {
+                    if side == 0 {
+                        0
+                    } else {
+                        side.saturating_add(strip)
+                    }
+                };
+                ((least.0, high(least.1)), (greatest.0, high(greatest.1)))
+            })
             .unwrap_or_default()
+    }
+
+    /// Whether there is any group.
+    #[must_use]
+    pub const fn has_groups(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    /// The groups on screen: their tabs in order, and the one that is shown.
+    pub fn groups_on_display(&self) -> impl Iterator<Item = (&[u64], u64)> {
+        self.groups
+            .iter()
+            .filter(|group| self.is_on_display(group.shown))
+            .map(|group| (group.tabs.as_slice(), group.shown))
+    }
+
+    /// Where the tabs of the group are that window `id` is shown for. `None` for any other
+    /// window, a fullscreen one, and a tile too low for them.
+    #[must_use]
+    pub fn tab_strip_of(&self, id: u64) -> Option<Rect> {
+        let group = self.group_of(id).filter(|group| group.shown == id)?;
+        let strip = strip_over(self.windows.get(&group.shown)?.geometry);
+        let fits = self.floats(id) || self.place_of(id).is_some_and(|tile| strip.y >= tile.y);
+        (fits && !self.is_fullscreen(id)).then_some(strip)
+    }
+
+    /// Shows the tab after `shown`, or before it, stopping at the ends.
+    pub fn step_tab_of(&mut self, shown: u64, forward: bool) -> bool {
+        let Some((tabs, _)) = self.tabs_of(shown) else {
+            return false;
+        };
+        let at = tabs.iter().position(|&tab| tab == shown);
+        let next = at.and_then(|at| {
+            if forward {
+                at.checked_add(1)
+            } else {
+                at.checked_sub(1)
+            }
+        });
+        let target = next.and_then(|next| tabs.get(next).copied());
+        let changed = target.is_some_and(|target| self.show_tab(target));
+        if changed {
+            self.relayout_all();
+        }
+        changed
     }
 }
 

@@ -168,6 +168,7 @@ mod shm_store;
 mod show_desktop;
 mod size_limits;
 mod stacking;
+mod tab_strip;
 mod terminal_apps;
 mod wake_fds;
 mod window_keys;
@@ -187,6 +188,7 @@ pub use pointer_constraint::PointerMotion;
 pub(crate) use pointer_drag::DragRequest;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
 pub use shm_store::{BufRect, BufferDamage};
+pub use tab_strip::PixelSource;
 
 /// Default virtual output name matching Hyprland's headless convention.
 pub const DEFAULT_HEADLESS_OUTPUT: &str = "HEADLESS-0";
@@ -419,6 +421,8 @@ pub struct HeadlessWaylandState {
     pub(crate) surface_dirty: bool,
     /// Redraws that do NOT need the CPU base frame rebuilt (GPU buffer commits, cursor moves).
     redraw_hints: RedrawHints,
+    /// The tabs above window groups.
+    tab_strips: tab_strip::TabStrips,
     /// Frame callbacks owed although nothing will be drawn.
     frame_callbacks: frame_pacing::FrameCallbacks,
     /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
@@ -548,7 +552,6 @@ impl HeadlessWaylandState {
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
         let keyboard = Self::add_keyboard(&mut seat, core.config())?;
         let pointer = seat.add_pointer();
-        let xdg_shell_state = XdgShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
         let output = create_headless_output(dh, phys_width, phys_height, scale);
@@ -572,7 +575,7 @@ impl HeadlessWaylandState {
             keyboard,
             pointer,
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(dh),
-            xdg_shell_state,
+            xdg_shell_state: XdgShellState::new::<Self>(dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(dh),
             layer_shell_state: WlrLayerShellState::new::<Self>(dh),
             session_lock_state,
@@ -591,6 +594,7 @@ impl HeadlessWaylandState {
             start_time: Instant::now(),
             surface_dirty: true,
             redraw_hints: RedrawHints::default(),
+            tab_strips: tab_strip::TabStrips::default(),
             frame_callbacks: frame_pacing::FrameCallbacks::default(),
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
@@ -1241,6 +1245,7 @@ impl HeadlessWaylandState {
         }
         if self.button_wakes_or_is_swallowed(button_code, state)
             || self.drag_takes_button(button_code, state)
+            || (state == ButtonState::Released && self.release_on_tab(button_code))
         {
             return;
         }
@@ -1272,6 +1277,10 @@ impl HeadlessWaylandState {
                 self.sync_pointer_focus();
                 self.push_all_toplevel_configures();
                 self.surface_dirty = true;
+                return;
+            }
+
+            if !self.super_held() && self.press_on_tab(button_code) {
                 return;
             }
 
@@ -1340,12 +1349,28 @@ impl HeadlessWaylandState {
         if wakes {
             return;
         }
+        if self.scroll_on_tabs(scroll) {
+            return;
+        }
         let Some(frame) = scroll.frame(self.elapsed_ms()) else {
             return;
         };
         let pointer = self.pointer.clone();
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+
+    /// Politely asks window `id` to close (`xdg_toplevel::close`, or `WM_DELETE_WINDOW` for
+    /// X11 windows that support it). Returns `false` if it has no such window.
+    pub(crate) fn ask_to_close(&self, id: u64) -> bool {
+        if let Some(tracked) = self.toplevels.values().find(|t| t.window_id == id) {
+            tracked.surface.send_close();
+            return true;
+        }
+        self.x11_windows
+            .values()
+            .find(|x| x.window_id == Some(id))
+            .is_some_and(|x11| x11.surface.close().is_ok())
     }
 
     /// What the pointer is on: the topmost lock surface, menu, panel or window.
@@ -1423,7 +1448,7 @@ impl HeadlessWaylandState {
             for summary in stacked.iter().rev() {
                 if self.stack_level(summary, cover) == Some(level)
                     && (summary.tag_mask & active_tags) != 0
-                    && contains(summary.geometry, px, py)
+                    && (contains(summary.geometry, px, py) || self.is_on_strip_of(summary))
                     && let Some(hit) = self.hit_on_window(summary)
                 {
                     return Some(hit);
@@ -1770,11 +1795,16 @@ impl HeadlessWaylandState {
         self.shm_for(&surface_id)
     }
 
-    /// Returns `true` if `surface_id` currently owns a captured `wl_shm` buffer (used to prune
-    /// stale entries from the GPU SHM texture cache).
+    /// Returns `true` if `source` still has pixels in memory (used to prune stale entries from
+    /// the GPU SHM texture cache).
     #[must_use]
-    pub fn has_shm_buffer(&self, surface_id: &ObjectId) -> bool {
-        self.shm_buffers.contains_key(surface_id) || self.transaction_keeps_surface(surface_id)
+    pub fn has_shm_buffer(&self, source: &PixelSource) -> bool {
+        match source {
+            PixelSource::Client(id) => {
+                self.shm_buffers.contains_key(id) || self.transaction_keeps_surface(id)
+            }
+            PixelSource::TabStrip(first) => self.has_tab_strip(*first),
+        }
     }
 
     /// Computes physical `(cursor_x, cursor_y, cursor_scale)` for the software pointer image:
@@ -3452,20 +3482,11 @@ impl HeadlessWaylandServer {
         Ok(Some(outcome))
     }
 
-    /// Politely asks window `id` to close (`xdg_toplevel::close`, or `WM_DELETE_WINDOW` for
-    /// X11 windows that support it). Returns `false` if it has no such window.
+    /// Politely asks window `id` to close; `xdg_toplevel::close`, or
+    /// `WM_DELETE_WINDOW` for an X11 window. Returns `false` if it has no such window.
     #[must_use]
     pub fn request_close(&self, id: u64) -> bool {
-        let state = &self.state;
-        if let Some(tracked) = state.toplevels.values().find(|t| t.window_id == id) {
-            tracked.surface.send_close();
-            return true;
-        }
-        state
-            .x11_windows
-            .values()
-            .find(|x| x.window_id == Some(id))
-            .is_some_and(|x11| x11.surface.close().is_ok())
+        self.state.ask_to_close(id)
     }
 
     /// Sends a polite `close` event to saved non-reconnecting GUI apps (such as Firefox and

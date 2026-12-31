@@ -44,7 +44,10 @@ ALLOW = {
         "trellis-workbench",
     },
     "trellis-boot-guard": {"trellis-proto"},
-    "trellis-comp": {"trellis-layout", "trellis-layout-script", "trellis-pointer", "trellis-proto"},
+    "trellis-comp": {
+        "trellis-draw",  # the titles in the tabs above a window group
+        "trellis-layout", "trellis-layout-script", "trellis-pointer", "trellis-proto",
+    },
     "trellis-settings": {"trellis-proto", "trellis-speak"},
     "trellis-shell": {
         "trellis-draw", "trellis-layout", "trellis-layout-script", "trellis-lock", "trellis-notify", "trellis-proto",

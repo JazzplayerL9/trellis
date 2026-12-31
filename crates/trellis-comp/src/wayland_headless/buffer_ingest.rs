@@ -179,7 +179,7 @@ impl CapturedShmBuffer {
 
 impl HeadlessWaylandState {
     /// A number no stored frame has had before (never `0`).
-    fn next_shm_stamp(&mut self) -> u64 {
+    pub(super) fn next_shm_stamp(&mut self) -> u64 {
         self.next_shm_revision = self.next_shm_revision.wrapping_add(1).max(1);
         self.next_shm_revision
     }

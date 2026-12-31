@@ -1,6 +1,7 @@
 use trellis_proto::{LayoutId, ProtoError, TrellisConfig};
 
 use super::*;
+use crate::look::tabs::under_strip;
 use crate::rules::WindowKind;
 use crate::workspace::NewWindowSpec;
 
@@ -70,7 +71,14 @@ fn new_windows_open_as_tabs_in_the_same_tile() -> Result<(), ProtoError> {
     assert_eq!(tabs(&core, b), Some((vec![b], b)));
     let c = open(&mut core);
     assert_eq!(listed(&core), [a, c]);
-    assert_eq!((at(&core, a), at(&core, c)), (left, right));
+    // The strip takes its room from the tile, not from the neighbour.
+    assert_eq!((at(&core, a), at(&core, c)), (left, right.map(under_strip)));
+    assert_eq!(core.tab_strip_of(c), at(&core, c).map(strip_over));
+    assert_eq!(
+        core.tab_strip_of(c).map(|strip| strip.y),
+        right.map(|r| r.y)
+    );
+    assert_eq!((core.tab_strip_of(a), core.tab_strip_of(b)), (None, None));
     assert_eq!(core.focused_window_id(), Some(c));
     assert_eq!(tabs(&core, b), Some((vec![b, c], c)));
     assert!(core.is_behind_tab(b) && !core.is_on_display(b));

@@ -16,6 +16,7 @@ use trellis_proto::{
 
 use crate::actions::{ActionOutcome, CompositorAction, NOTE_POPUP_APP_ID, NoteTarget};
 use crate::layout::center_rect;
+use crate::look::tabs::under_strip;
 use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
@@ -1414,6 +1415,11 @@ impl CompositorCore {
             let rects = self.arrange_tiles(&out, work_area, &tiled_ids);
 
             for (id, rect) in tiled_ids.into_iter().zip(rects) {
+                let rect = if self.tabs_of(id).is_some() {
+                    under_strip(rect)
+                } else {
+                    rect
+                };
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.set_windowed_geometry(rect);
                 }

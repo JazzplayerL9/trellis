@@ -10,12 +10,16 @@
 mod scene_support;
 
 use scene_support::{BLUE, GREEN, RED, Scene, TestResult, Window, check, expect_fill};
+use smithay::backend::input::{AxisSource, ButtonState};
 use trellis_comp::reload::{ReloadCheckpoint, SavedGuiApp};
+use trellis_comp::scroll::{Scroll, ScrollStep};
 use trellis_comp::{CompositorCore, KeyModifiers, KeySymbol};
 use trellis_proto::{Rect, TrellisConfig};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::State;
 
 const YELLOW: u32 = 0xffff_ff00;
+const LEFT: u32 = 0x110;
+const MIDDLE: u32 = 0x112;
 
 fn start(name: &str) -> Result<Scene, Box<dyn std::error::Error>> {
     let mut config = TrellisConfig::default();
@@ -51,11 +55,18 @@ fn listed(scene: &Scene) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     Ok(windows.into_iter().map(|w| w.app_id).collect())
 }
 
+/// `left`, and beside it `right`, a group of one, with the place it has under its strip.
+fn grouped(scene: &mut Scene) -> Result<(Window, Window, Rect), Box<dyn std::error::Error>> {
+    let (left, right) = scene.two_tiled()?;
+    group(scene)?;
+    scene.answer(&right, BLUE)?;
+    let tile = scene.geometry("right")?;
+    Ok((left, right, tile))
+}
+
 /// `left`, and a group of `right` and `third` beside it with `third` shown.
 fn tabbed(scene: &mut Scene) -> Result<(Window, Window, Window, Rect), Box<dyn std::error::Error>> {
-    let (left, right) = scene.two_tiled()?;
-    let tile = scene.geometry("right")?;
-    group(scene)?;
+    let (left, right, tile) = grouped(scene)?;
     let third = scene.open("third")?;
     scene.answer(&third, GREEN)?;
     Ok((left, right, third, tile))
@@ -64,9 +75,12 @@ fn tabbed(scene: &mut Scene) -> Result<(Window, Window, Window, Rect), Box<dyn s
 #[test]
 fn a_new_tab_takes_the_tile_over_once_it_has_drawn() -> TestResult {
     let mut scene = start("group-open")?;
-    let (left, right) = scene.two_tiled()?;
-    let (beside, tile) = (scene.geometry("left")?, scene.geometry("right")?);
-    group(&mut scene)?;
+    let (left, right, tile) = grouped(&mut scene)?;
+    let beside = scene.geometry("left")?;
+    check(
+        (tile.y, tile.height) == (beside.y + 28, beside.height - 28),
+        "no room for the strip",
+    )?;
     let heard = configures(&scene, &left);
     let third = scene.open("third")?;
     expect_fill(&scene.frame()?, tile, BLUE, "before it has drawn")?;
@@ -102,12 +116,16 @@ fn a_tab_shown_again_has_the_size_of_its_tile() -> TestResult {
 #[test]
 fn closing_the_shown_tab_uncovers_the_other() -> TestResult {
     let mut scene = start("group-close")?;
-    let (_left, right, third, tile) = tabbed(&mut scene)?;
+    let (_left, right, third, _) = tabbed(&mut scene)?;
     scene.unmap(&third)?;
     scene.close(&third)?;
-    if scene.pending()? {
-        scene.answer(&right, BLUE)?;
-    }
+    // The strip is gone with the group.
+    scene.answer(&right, BLUE)?;
+    let tile = scene.geometry("right")?;
+    check(
+        tile.y == scene.geometry("left")?.y,
+        "room is left for a strip",
+    )?;
     expect_fill(&scene.frame()?, tile, BLUE, "after closing")?;
     check(is_active(&scene, &right), "without the focus")?;
     // One window is no group: the next one opens beside it.
@@ -121,9 +139,7 @@ fn closing_the_shown_tab_uncovers_the_other() -> TestResult {
 #[test]
 fn a_window_that_never_draws_changes_nothing() -> TestResult {
     let mut scene = start("group-copy")?;
-    let (_left, right) = scene.two_tiled()?;
-    let tile = scene.geometry("right")?;
-    group(&mut scene)?;
+    let (_left, right, tile) = grouped(&mut scene)?;
     let (_, width, height) = scene.latest_configure(&right)?;
     let heard = configures(&scene, &right);
     // As `wl-copy` does at each copy in a terminal.
@@ -141,6 +157,128 @@ fn a_window_that_never_draws_changes_nothing() -> TestResult {
     )?;
     let _third = scene.open("third")?;
     check(listed(&scene)? == ["left", "third"], "the group is gone")
+}
+
+fn click(scene: &mut Scene, (x, y): (i32, i32), code: u32) -> TestResult {
+    {
+        let mut server = scene.server()?;
+        server.handle_pointer_absolute(f64::from(x), f64::from(y))?;
+        server.handle_pointer_button(code, ButtonState::Pressed)?;
+        server.handle_pointer_button(code, ButtonState::Released)?;
+        drop(server);
+    }
+    scene.roundtrip()
+}
+
+fn scroll(scene: &mut Scene, source: AxisSource, pixels: f64, v120: Option<f64>) -> TestResult {
+    let step = Scroll {
+        horizontal: ScrollStep::default(),
+        vertical: ScrollStep {
+            pixels: Some(pixels),
+            v120,
+        },
+        source,
+    };
+    scene.server()?.handle_pointer_axis(&step)?;
+    scene.roundtrip()
+}
+
+/// A place on the first and on the second of two tabs above `tile`, beside the titles.
+fn two_tabs(tile: Rect) -> Result<[(i32, i32); 2], Box<dyn std::error::Error>> {
+    let half = i32::try_from(tile.width / 2)?;
+    let y = tile.y - 28 + 12;
+    Ok([(tile.x + 3, y), (tile.x + half + 5, y)])
+}
+
+#[test]
+fn the_strip_shows_which_tab_is_seen() -> TestResult {
+    let mut scene = start("group-strip")?;
+    let (_left, _right, _third, tile) = tabbed(&mut scene)?;
+    let [first, second] = two_tabs(tile)?;
+    let colors = |scene: &Scene| -> Result<_, Box<dyn std::error::Error>> {
+        let frame = scene.frame()?;
+        let at = |(x, y): (i32, i32)| -> Result<_, std::num::TryFromIntError> {
+            Ok(frame.get_pixel(u32::try_from(x)?, u32::try_from(y)?))
+        };
+        Ok((at(first)?, at(second)?))
+    };
+    let (waiting, shown) = colors(&scene)?;
+    check(waiting != shown, "both tabs look alike")?;
+    next_tab(&mut scene)?;
+    check(colors(&scene)? == (shown, waiting), "the strip is old")?;
+    // Fullscreen there is none.
+    let id = scene.server()?.state().core.focused_window_id();
+    let id = id.ok_or("nothing has the focus")?;
+    let strip = scene.server()?.state().core.tab_strip_of(id);
+    check(strip.is_some_and(|strip| strip.y == tile.y - 28), "where")?;
+    chord(
+        &mut scene,
+        KeyModifiers::SUPER_SHIFT,
+        KeySymbol::Letter('f'),
+    )?;
+    let covered = scene.server()?.state().core.is_fullscreen(id);
+    let strip = scene.server()?.state().core.tab_strip_of(id);
+    check(!covered || strip.is_none(), "tabs over a fullscreen window")
+}
+
+#[test]
+fn a_click_shows_a_tab_and_the_middle_button_closes_it() -> TestResult {
+    let mut scene = start("group-click")?;
+    let (left, right, third, tile) = tabbed(&mut scene)?;
+    let [first, second] = two_tabs(tile)?;
+    // From another window, so that the click takes the keyboard, too.
+    let beside = scene.geometry("left")?;
+    click(&mut scene, (beside.x + 50, beside.y + 50), LEFT)?;
+    check(is_active(&scene, &left), "the click went elsewhere")?;
+    click(&mut scene, first, LEFT)?;
+    check(listed(&scene)? == ["left", "right"], "the first tab")?;
+    check(is_active(&scene, &right), "the first tab has no focus")?;
+    expect_fill(&scene.frame()?, tile, BLUE, "after the click")?;
+    // Pressed on it but let go elsewhere, nothing closes.
+    {
+        let mut server = scene.server()?;
+        server.handle_pointer_absolute(f64::from(second.0), f64::from(second.1))?;
+        server.handle_pointer_button(MIDDLE, ButtonState::Pressed)?;
+        server.handle_pointer_absolute(f64::from(first.0), f64::from(first.1))?;
+        server.handle_pointer_button(MIDDLE, ButtonState::Released)?;
+        drop(server);
+    }
+    scene.roundtrip()?;
+    check(
+        scene.client.asked_to_close.is_empty(),
+        "closed all the same",
+    )?;
+    click(&mut scene, second, MIDDLE)?;
+    check(
+        scene.client.asked_to_close == [third.tag],
+        format!("{:?}", scene.client.asked_to_close),
+    )?;
+    check(listed(&scene)? == ["left", "right"], "it was shown")
+}
+
+#[test]
+fn the_wheel_goes_through_the_tabs_and_stops_at_the_ends() -> TestResult {
+    let mut scene = start("group-wheel")?;
+    let (_left, _right, _third, tile) = tabbed(&mut scene)?;
+    let [first, _] = two_tabs(tile)?;
+    scene
+        .server()?
+        .handle_pointer_absolute(f64::from(first.0), f64::from(first.1))?;
+    let wheel = |scene: &mut Scene, way: f64| {
+        scroll(scene, AxisSource::Wheel, way * 15.0, Some(way * 120.0))
+    };
+    wheel(&mut scene, 1.0)?;
+    check(listed(&scene)? == ["left", "third"], "past the last")?;
+    for _ in 0..2 {
+        wheel(&mut scene, -1.0)?;
+        check(listed(&scene)? == ["left", "right"], "up is back")?;
+    }
+    // Two fingers: a short way is not enough, a longer one is.
+    scroll(&mut scene, AxisSource::Finger, 25.0, None)?;
+    check(listed(&scene)? == ["left", "right"], "too soon")?;
+    scroll(&mut scene, AxisSource::Finger, 25.0, None)?;
+    check(listed(&scene)? == ["left", "third"], "down is on")?;
+    check(scene.client.scrolls.is_empty(), "a window heard of it")
 }
 
 #[test]

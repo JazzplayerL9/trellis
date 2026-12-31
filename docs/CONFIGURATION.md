@@ -189,7 +189,8 @@ group; windows opened from it become tabs, unless `group_new_windows` is `false`
 its group on that side, or puts a single window into the tile there. `Super+G` once more takes the
 group apart. A group moves, floats and is fullscreen as one window, its tile is as large as the most
 demanding tab needs, and it comes back after a reload. Closing a tab shows the one before it; the last
-window left is no group any more. A strip with the tabs is not drawn yet.
+window left is no group any more. The tabs are in a strip
+above the window: a click shows one, the middle button closes its window, the wheel goes through them.
 
 A window that says it needs more room than its tile gets it, if the screen has enough. The others make
 room together: each keeps about 300 × 160 pixels while that is possible, or its size if it was smaller.

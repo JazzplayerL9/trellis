@@ -107,6 +107,8 @@ pub struct Client {
     pub pointer_moves: usize,
     /// Every scroll event as text, `|` ending a frame that had any.
     pub scrolls: Vec<String>,
+    /// The windows it was asked to close, by tag.
+    pub asked_to_close: Vec<u32>,
 }
 
 impl Dispatch<wl_pointer::WlPointer, ()> for Client {
@@ -405,6 +407,9 @@ impl Dispatch<xdg_toplevel::XdgToplevel, u32> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if matches!(event, xdg_toplevel::Event::Close) {
+            state.asked_to_close.push(*tag);
+        }
         if let xdg_toplevel::Event::Configure {
             width,
             height,

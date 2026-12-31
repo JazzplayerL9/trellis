@@ -8,6 +8,7 @@
 //! - [`paint`]: those shapes, and clipped/scaled/faded surfaces, on a CPU framebuffer.
 //! - `shaders`: the same on the GPU.
 //! - [`motion`]: easing and the timeline of window animations, driven by an injected clock.
+//! - [`tabs`]: the strip above a window group.
 //! - [`backdrop`]: the generated gradient or the `[theme] wallpaper` picture.
 //!
 //! The Wayland side (which window is where, in which order) is the `scene` and `motion_state`
@@ -38,6 +39,7 @@ pub mod paint;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod shaders;
 pub mod shape;
+pub mod tabs;
 
 use trellis_proto::Rect;
 use trellis_proto::config::{RgbaColor, ThemeConfig};
