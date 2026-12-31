@@ -1,6 +1,8 @@
 # Plan: moving pictures in the README
 
-State: wanted (2026-12-30), not started. Many short clips that show how Trellis behaves.
+State: five clips made (2026-12-30): scenes, layouts, tiles, show desktop, shortcuts. `./scripts/record-demo.sh [NAME]` in the
+code records them, `storyboard.rs` says what happens, the branch `media` has the files (animated WebP, 1.3 MB together). A new one is
+a function in the storyboard and its name in the script. To do: numbers 3, 6 to 11 below; look at them in the phone app.
 
 ## How
 - **Recorded by a script, never by hand and never on a real desktop**: a headless Trellis with made-up windows, files and names plays
