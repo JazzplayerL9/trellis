@@ -93,6 +93,8 @@ impl HeadlessWaylandState {
                 self.motions.follow(window.id, window.rect);
             }
         }
+        self.motions
+            .note_tabs(self.core.all_tabs(), |id| self.core.has_window(id));
         let hold = self.layout_txn.is_pending();
         let step = self
             .motions

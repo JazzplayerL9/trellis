@@ -701,7 +701,7 @@ No code was copied.
 
 | Project / Reference | License | Role / Influence in Trellis |
 | :--- | :--- | :--- |
-| **Hyprland** (`desktop/view/Group.cpp`, `layout/target/WindowGroupTarget.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | A group is one entry of the layout; `Super+G`; new windows join after the current one; fullscreen goes on to the tab that is shown; the tab before a closed one is next. Not followed: groups of one that stay, and a tile with the limits of the current tab alone. |
+| **Hyprland** (`desktop/view/Group.cpp`, `layout/target/WindowGroupTarget.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | A group is one entry of the layout; `Super+G`; new windows join after the current one; fullscreen goes on to the tab that is shown; the tab before a closed one is next; another tab is put in its place at once, not moved there. Not followed: groups of one that stay, and a tile with the limits of the current tab alone. |
 | **sway** (`sway/tree/arrange.c`) | MIT *(behaviour only; zero code copied)* | Tabbed containers: all children have the same rectangle. |
 | **Hyprland** (`render/decorations/CHyprGroupBarDecoration.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | The strip above the window: equal tabs, titles cut to fit, a click shows one, the middle button closes it when let go there, the wheel goes through them. Not followed: there the wheel goes round, here it stops at the ends. |
 | Web browsers | – | Page Up and Page Down go through the tabs, as with Ctrl there. |

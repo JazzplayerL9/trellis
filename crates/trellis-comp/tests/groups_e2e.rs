@@ -100,6 +100,26 @@ fn a_new_tab_takes_the_tile_over_once_it_has_drawn() -> TestResult {
 }
 
 #[test]
+fn with_animations_a_tab_is_there_at_once() -> TestResult {
+    let mut scene = start("group-motion")?;
+    let (_left, _right, _third, tile) = tabbed(&mut scene)?;
+    let mut config = TrellisConfig::default();
+    config.theme.corner_radius_px = 0;
+    // So long that a frame in between is sure to show it.
+    config.theme.animation_ms = 500;
+    scene.server()?.state_mut().core.apply_config(config)?;
+    let _ = scene.frame()?;
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let _ = scene.frame()?;
+    for color in [BLUE, GREEN] {
+        next_tab(&mut scene)?;
+        expect_fill(&scene.frame()?, tile, color, "right after the switch")?;
+        check(!scene.server()?.state().motion_active(), "something moves")?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_tab_shown_again_has_the_size_of_its_tile() -> TestResult {
     let mut scene = start("group-size")?;
     let (left, right, third, tile) = tabbed(&mut scene)?;

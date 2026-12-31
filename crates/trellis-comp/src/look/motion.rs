@@ -17,7 +17,7 @@
 //! - With a layout transaction pending after a tag switch (`hold`), the windows of the old
 //!   tag stay as they are until the new ones are ready, instead of leaving a blank desktop.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use trellis_proto::Rect;
@@ -180,6 +180,10 @@ pub struct Motions<S> {
     shown: HashMap<u64, Track>,
     leaving: Vec<Leaving>,
     closing: Vec<Closing<S>>,
+    /// Windows that wait behind a tab of their group.
+    behind_tab: HashSet<u64>,
+    /// Windows that are tabs, or were when they were last seen.
+    tabs: HashSet<u64>,
 }
 
 impl<S> Default for Motions<S> {
@@ -192,6 +196,8 @@ impl<S> Default for Motions<S> {
             shown: HashMap::new(),
             leaving: Vec::new(),
             closing: Vec::new(),
+            behind_tab: HashSet::new(),
+            tabs: HashSet::new(),
         }
     }
 }
@@ -262,6 +268,25 @@ impl<S> Motions<S> {
     pub fn follow(&mut self, id: u64, rect: Rect) {
         if let Some(track) = self.shown.get_mut(&id) {
             *track = Track { rect, motion: None };
+        }
+    }
+
+    /// The tabs there are, each with whether it waits behind another. Another tab in the same
+    /// place is not a window that opens: it is simply there, and the one before it is not.
+    /// `exists` tells the windows that are still open. Call it before [`Self::observe`].
+    pub fn note_tabs(
+        &mut self,
+        tabs: impl Iterator<Item = (u64, bool)>,
+        exists: impl Fn(u64) -> bool,
+    ) {
+        // One whose group is gone counts until it is seen: it may be the last tab, uncovered.
+        self.tabs.retain(|&id| exists(id));
+        self.behind_tab.clear();
+        for (id, behind) in tabs {
+            self.tabs.insert(id);
+            if behind {
+                self.behind_tab.insert(id);
+            }
         }
     }
 
@@ -338,6 +363,7 @@ impl<S> Motions<S> {
         let was_active = self.active();
         self.retire_missing(now, duration, visible);
         self.track_visible(now, duration, visible);
+        self.tabs.retain(|id| !self.shown.contains_key(id));
         if self.switching.is_some() && !hold {
             self.release(now);
         }
@@ -361,6 +387,9 @@ impl<S> Motions<S> {
             let Some(track) = self.shown.remove(&id) else {
                 continue;
             };
+            if self.switching.is_none() && self.behind_tab.contains(&id) {
+                continue;
+            }
             let rest = Pose::rest(track.rect);
             let from = track.motion.map_or(rest, |m| m.pose(now, duration));
             let (to, start) = self.switching.map_or_else(
@@ -387,11 +416,14 @@ impl<S> Motions<S> {
                 let from = track
                     .motion
                     .map_or_else(|| Pose::rest(track.rect), |m| m.pose(now, duration));
-                Motion {
+                Some(Motion {
                     from,
                     to: rest,
                     start: Some(now),
-                }
+                })
+            } else if self.switching.is_none() && self.tabs.contains(&v.id) {
+                self.leaving.retain(|l| l.id != v.id);
+                None
             } else {
                 let returning = self
                     .leaving
@@ -402,17 +434,17 @@ impl<S> Motions<S> {
                     || (rest.popped(), Some(now)),
                     |dir| (rest.slid(dir * TAG_SLIDE_PX), None),
                 );
-                Motion {
+                Some(Motion {
                     from: returning.unwrap_or(fresh),
                     to: rest,
                     start,
-                }
+                })
             };
             self.shown.insert(
                 v.id,
                 Track {
                     rect: v.rect,
-                    motion: Some(motion),
+                    motion,
                 },
             );
         }
