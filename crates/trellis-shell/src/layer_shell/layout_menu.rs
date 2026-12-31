@@ -19,7 +19,7 @@ use smithay_client_toolkit::seat::pointer::{AxisScroll, BTN_LEFT};
 use trellis_proto::layout_request::{LayoutChange, LayoutRequest, layout_request_path};
 use trellis_proto::{LayoutId, OutputState, StateSnapshot, WmState};
 
-use super::layout_picture::LAYOUTS;
+use super::layout_picture::layouts;
 use super::tray_menu::MenuOwner;
 use super::{LayerBarState, shown_output};
 use crate::tray::menu_ui::{MenuAction, RowExtra, own_menu, own_row};
@@ -33,6 +33,8 @@ const SCROLL_PX_PER_LAYOUT: f64 = 40.0;
 pub(super) struct Picture {
     /// Serial of the newest list.
     serial: u64,
+    /// The layouts in the open list, in the order of its rows.
+    listed: Vec<LayoutId>,
     /// The output the open list is for.
     output: String,
     /// Touchpad distance not yet turned into a step.
@@ -47,11 +49,12 @@ fn menu(
     anchor_x: i32,
     serial: u64,
 ) -> (MenuSnapshot, Vec<RowExtra>) {
-    let rows = LAYOUTS.infos().zip(1..).map(|(info, id)| {
+    let layouts = layouts();
+    let rows = layouts.infos().zip(1..).map(|(info, id)| {
         let active = MenuToggle::Radio(info.id == out.layout);
         own_row(id, info.short_name(), active)
     });
-    let extras = LAYOUTS.infos().map(|info| RowExtra {
+    let extras = layouts.infos().map(|info| RowExtra {
         layout: Some(info.id),
         symbol: info.symbol.clone(),
         note: wm.layout_keys.get(&info.id).cloned().unwrap_or_default(),
@@ -61,14 +64,14 @@ fn menu(
 }
 
 /// The layout of row `id`.
-fn layout_of_row(id: i32) -> Option<LayoutId> {
+fn layout_of_row(listed: &[LayoutId], id: i32) -> Option<LayoutId> {
     let at = usize::try_from(id).ok()?.checked_sub(1)?;
-    LAYOUTS.ids().nth(at)
+    listed.get(at).copied()
 }
 
 /// The words for the picture of `layout`; `usable`: clicks do something.
 pub(super) fn tooltip(layout: LayoutId, usable: bool) -> String {
-    let name = LAYOUTS
+    let name = layouts()
         .info(layout)
         .map_or_else(|| layout.to_string(), |info| info.name.clone());
     if usable {
@@ -133,6 +136,7 @@ impl LayerBarState {
         let x = i32::try_from(u32::midpoint(span.0, span.1)).unwrap_or(0);
         let (menu, extras) = menu(out, &snapshot.wm, x, self.picture.serial);
         self.open_menu_surface(&menu, MenuOwner::Layouts);
+        self.picture.listed = extras.iter().filter_map(|row| row.layout).collect();
         self.decorate_menu(extras);
         true
     }
@@ -180,12 +184,14 @@ impl LayerBarState {
         };
         let (menu, extras) = menu(out, &snapshot.wm, x, self.picture.serial);
         self.refresh_menu(&menu);
+        self.picture.listed = extras.iter().filter_map(|row| row.layout).collect();
         self.decorate_menu(extras);
     }
 
     /// Something happened in the open list.
     pub(super) fn layout_menu_action(&mut self, action: MenuAction) {
-        if let Some(layout) = self.own_menu_choice(action).and_then(layout_of_row) {
+        let row = self.own_menu_choice(action);
+        if let Some(layout) = row.and_then(|row| layout_of_row(&self.picture.listed, row)) {
             let output = self.picture.output.clone();
             self.ask_layout(LayoutChange::Set(layout), output);
         }
@@ -208,9 +214,11 @@ mod tests {
         let (menu, extras) = menu(&out, &wm, 260, 7);
         assert_eq!((menu.anchor_x, menu.serial), (260, 7));
         let rows = &menu.root.children;
-        assert_eq!((rows.len(), extras.len()), (LAYOUTS.len(), LAYOUTS.len()));
-        for ((info, row), extra) in LAYOUTS.infos().zip(rows).zip(&extras) {
-            assert_eq!(layout_of_row(row.id), Some(info.id));
+        let layouts = layouts();
+        let listed: Vec<LayoutId> = layouts.ids().collect();
+        assert_eq!((rows.len(), extras.len()), (listed.len(), listed.len()));
+        for ((info, row), extra) in layouts.infos().zip(rows).zip(&extras) {
+            assert_eq!(layout_of_row(&listed, row.id), Some(info.id));
             assert_eq!(extra.layout, Some(info.id));
             assert!(row.enabled && !row.label.contains(':'), "{}", row.label);
             let active = info.id == LayoutId::MONOCLE;
@@ -219,7 +227,7 @@ mod tests {
             assert_eq!(extra.note, note, "{}", info.id);
         }
         for id in [i32::MIN, -1, 0, 1000] {
-            assert_eq!(layout_of_row(id), None);
+            assert_eq!(layout_of_row(&listed, id), None);
         }
     }
 

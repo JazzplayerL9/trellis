@@ -1,0 +1,17 @@
+[package]
+name = "trellis-layout-script"
+description = "Tiling layouts written as small Rhai scripts, for any window manager that uses trellis-layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rhai.workspace = true
+trellis-layout.workspace = true
+trellis-proto.workspace = true

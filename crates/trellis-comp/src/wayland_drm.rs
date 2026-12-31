@@ -64,6 +64,7 @@ use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::scroll::Scroll;
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::wayland_headless::PointerMotion;
+use crate::wayland_headless::user_layout_folder;
 use crate::wayland_headless::{
     BaseFrame, CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError,
     HeadlessWaylandServer, HeadlessWaylandState,
@@ -1461,8 +1462,12 @@ fn initialize_wayland_for_drm(
     server.enable_locked_hint(crate::logind::LogindBus::system());
     server.enable_screen_power();
     let _ = consume_reload_trigger(runtime_dir);
-    // One that was saved right before a crash is not restored in safe mode: it may be the cause.
+    // In safe mode neither the user's layouts nor a checkpoint saved right before the crash: they
+    // may be the cause.
     let safe_mode = inherited.take_over.is_some_and(TakeOver::safe_mode);
+    if let Some(dir) = user_layout_folder().filter(|_| !safe_mode) {
+        server.enable_layout_folder(dir);
+    }
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir).filter(|_| !safe_mode) {
         info!(
             terminals = ckpt.terminals.len(),
