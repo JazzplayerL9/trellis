@@ -18,6 +18,7 @@
 //! Two files in `$XDG_RUNTIME_DIR/trellis`, as for `trellis-awake`: the command writes
 //! [`REQUEST_FILE`] with a number of its own and waits for that number in [`ANSWER_FILE`].
 
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -354,6 +355,54 @@ impl SceneServer {
     }
 }
 
+/// Writes a menu entry for each usable scene in `scenes` below `runtime` and returns the
+/// `XDG_DATA_DIRS` with which a launcher finds them, or `None` if there are none. `data_dirs` is
+/// the value so far.
+///
+/// They are for Trellis's own launcher only. In the user's applications folder they would show
+/// up on other desktops, where they cannot work, and stay behind when a scene is deleted.
+#[must_use]
+pub fn menu_data_dirs(
+    scenes: &Path,
+    runtime: &Path,
+    data_dirs: Option<&OsStr>,
+) -> Option<OsString> {
+    let base = runtime.join("trellis").join("menu");
+    let folder = base.join("applications");
+    let mut written = Vec::new();
+    for id in scene::list(scenes) {
+        let Ok(scene) = scene::load(scenes, &id) else {
+            continue;
+        };
+        // The one character with a meaning of its own in such a file.
+        let name = short(&scene.name).replace('\\', "");
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Scene: {name}\n\
+             Exec=trellis-scene start {id}\nIcon=preferences-desktop\n"
+        );
+        let file = format!("trellis-scene-{id}.desktop");
+        match write_private_atomic(&folder.join(&file), entry.as_bytes()) {
+            Ok(()) => written.push(OsString::from(file)),
+            Err(err) => warn!(error = %err, "a scene is missing from the launcher"),
+        }
+    }
+    for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        if !written.contains(&old.file_name()) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    if written.is_empty() {
+        return None;
+    }
+    let mut all = data_dirs
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| OsStr::new("/usr/local/share:/usr/share"))
+        .to_owned();
+    all.push(":");
+    all.push(base);
+    Some(all)
+}
+
 /// What a scene may do besides opening windows out of the way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct May {
@@ -507,5 +556,39 @@ fn ask(id: &str, runtime: &Path, wait: Duration) -> Result<String, String> {
             return Err("error: Trellis did not answer; is it running?\n".to_owned());
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trellis_test_support::scratch::ScratchDir;
+
+    use super::*;
+
+    #[test]
+    fn the_launcher_is_told_the_usable_scenes_there_are_now() -> io::Result<()> {
+        let dir = ScratchDir::new("scene-menu")?;
+        let (scenes, runtime) = (dir.join("scenes"), dir.join("run"));
+        std::fs::create_dir_all(&scenes)?;
+        assert_eq!(menu_data_dirs(&scenes, &runtime, None), None);
+        let scene = "name = \"3D \\\\ printing\"\n[[workspace]]\nnumber = 1\napps = [\"a\"]\n";
+        std::fs::write(scenes.join("print.toml"), scene)?;
+        std::fs::write(scenes.join("broken.toml"), "x")?;
+
+        let dirs = menu_data_dirs(&scenes, &runtime, Some(OsStr::new("/a:/b")));
+        let base = runtime.join("trellis/menu");
+        let expected = format!("/a:/b:{}", base.display());
+        assert_eq!(dirs, Some(OsString::from(expected)));
+        let folder = base.join("applications");
+        let app = find_app(std::slice::from_ref(&folder), "trellis-scene-print")
+            .ok_or_else(|| io::Error::other("no entry"))?;
+        assert_eq!(app.name, "Scene: 3D  printing");
+        assert_eq!(app.argv, ["trellis-scene", "start", "print"]);
+        assert_eq!(std::fs::read_dir(&folder)?.count(), 1);
+
+        std::fs::remove_file(scenes.join("print.toml"))?;
+        assert_eq!(menu_data_dirs(&scenes, &runtime, None), None);
+        assert_eq!(std::fs::read_dir(&folder)?.count(), 0);
+        Ok(())
     }
 }

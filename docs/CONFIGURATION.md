@@ -572,6 +572,8 @@ terminals = ["~", "~/Projects"]            # one terminal in each folder
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
 
+The launcher (`Super+R`) lists them too, as "Scene: 3D printing".
+
 You can also ask the AI: "start my 3D printing scene". It needs `"launch"` in `[ai.actions]`;
 without `"move"` it leaves open windows where they are, without `"tags"` it does not switch to
 `show`, and without `"arrange"` it leaves the layouts alone. It cannot make or change scenes, and it

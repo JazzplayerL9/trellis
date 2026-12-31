@@ -4006,6 +4006,7 @@ impl HeadlessWaylandServer {
     /// (either tool missing from `PATH`, logged once) the `foot` + `trellis-shell --launcher`
     /// window. It gets the same Wayland/X11 environment as terminals, plus
     /// `BEMENU_BACKEND=wayland`, and is reaped like every spawned child.
+    /// With entries for the user's scenes, if there are any.
     pub fn spawn_launcher(&mut self) {
         if self.spawns_frozen {
             return;
@@ -4060,6 +4061,9 @@ impl HeadlessWaylandServer {
                 crate::terminal_app::RUNNER_ENV,
                 crate::terminal_app::RUNNER_PROGRAM,
             );
+        }
+        if let Some(dirs) = self.data_dirs_with_scenes() {
+            cmd.env("XDG_DATA_DIRS", dirs);
         }
         match cmd.spawn() {
             Ok(child) => {

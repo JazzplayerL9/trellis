@@ -310,6 +310,15 @@ impl HeadlessWaylandState {
     }
 }
 
+impl super::HeadlessWaylandServer {
+    pub(super) fn data_dirs_with_scenes(&self) -> Option<std::ffi::OsString> {
+        let config = crate::runtime_config::default_user_config_path()?;
+        let scenes = trellis_proto::scene::scenes_dir(config.parent()?);
+        let now = std::env::var_os("XDG_DATA_DIRS");
+        crate::scenes::menu_data_dirs(&scenes, self.socket_path().parent()?, now.as_deref())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
