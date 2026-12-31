@@ -55,6 +55,12 @@ app_id_regex = "^foot$"
 floating = true
 "#;
 
+/// The AI may propose commands, which is off by default.
+const PROPOSES_COMMANDS: &str = r#"
+[ai.actions]
+allow = ["terminal"]
+"#;
+
 /// A terminal that shows no user, host or folder names, and says none in its title.
 const TERMINAL: &str = "\
 shell=/bin/bash
@@ -196,8 +202,13 @@ fn furnish(dir: &Path, programs: &Path, me: &Path, cli: &Cli) -> Result<(), AnyE
             .mode(0o700)
             .create(dir.join(name))?;
     }
-    let ai = cli.clip == Clip::Ai;
-    let settings = format!("{SETTINGS}{}", if ai { FLOATING_TERMINAL } else { "" });
+    let (ai, card) = (cli.clip == Clip::Ai, cli.clip == Clip::Card);
+    let more = match cli.clip {
+        Clip::Ai => FLOATING_TERMINAL,
+        Clip::Card => PROPOSES_COMMANDS,
+        _ => "",
+    };
+    let settings = format!("{SETTINGS}{more}");
     std::fs::write(dir.join("config/trellis/trellis.toml"), settings)?;
     std::fs::write(dir.join("config/foot/foot.ini"), TERMINAL)?;
     let (note, text) = storyboard::NOTE;
@@ -212,10 +223,13 @@ fn furnish(dir: &Path, programs: &Path, me: &Path, cli: &Cli) -> Result<(), AnyE
         symlink(programs.join(program), dir.join("bin").join(program))?;
     }
     if !ai {
-        return furnish_apps(dir, me);
+        furnish_apps(dir, me)?;
+    }
+    if !ai && !card {
+        return Ok(());
     }
 
-    let claude = if cli.rehearse {
+    let claude = if cli.rehearse || card {
         format!("exec {} stand-in \"$@\"", quoted(me))
     } else {
         let home = std::env::var_os("HOME").ok_or("no HOME")?;

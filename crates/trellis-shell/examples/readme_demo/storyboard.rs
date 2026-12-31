@@ -39,6 +39,8 @@ pub enum Clip {
     Widgets,
     /// The screen is locked, and opened with a password.
     Lock,
+    /// The AI proposes a command, and the user decides. A stand-in plays the AI.
+    Card,
 }
 
 impl Clip {
@@ -76,6 +78,7 @@ impl Clip {
             Self::Session => session(desk),
             Self::Widgets => widgets(desk),
             Self::Lock => lock(desk),
+            Self::Card => card(desk),
         }
     }
 }
@@ -103,6 +106,12 @@ pub const NOTE: (&str, &str) = (
 
 /// Typed before the recording starts.
 const BEFORE: &str = "cat today.txt";
+
+/// The request in the clip of the card.
+pub const DUE: &str = "what is due today";
+
+/// The command proposed for it.
+pub const DUE_COMMAND: &str = "grep due today.txt";
 
 /// The first request in the chat panel. "Top left", because the panel is on the right. A countdown
 /// to a time of day runs without being started.
@@ -350,6 +359,35 @@ fn lock(desk: &mut Desk) -> Result<(), AnyError> {
     desk.rest(900);
     desk.reel.caption("")?;
     desk.rest(900);
+    Ok(())
+}
+
+fn card(desk: &mut Desk) -> Result<(), AnyError> {
+    desk.open_shell()?;
+    // Not on the card.
+    desk.point_at(300, 480)?;
+    desk.reel.start()?;
+    desk.rest(700);
+    desk.reel
+        .caption("Super + Space   ask   (a stand-in plays the AI here)")?;
+    desk.rest(250);
+    desk.toggle_chat()?;
+    desk.rest(600);
+    desk.write(DUE, 60)?;
+    desk.rest(300);
+    desk.enter()?;
+    desk.see_the_ai_answer()?;
+    desk.reel
+        .caption("the exact command and its folder: nothing runs without your yes")?;
+    desk.rest(3200);
+    desk.reel.caption("Ctrl + Enter   yes")?;
+    desk.rest(300);
+    desk.approve()?;
+    desk.see_windows(2)?;
+    desk.rest(1600);
+    desk.leave_chat()?;
+    desk.reel.caption("")?;
+    desk.rest(1800);
     Ok(())
 }
 

@@ -47,6 +47,11 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 
 ![Super+R opens the launcher, "scene" is typed, and Enter starts the scene "3D printing": a slicer with a terminal on workspace 1, a browser on 2 and a CAD program on 3, looked at one after the other.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/scenes.webp)
 
+**The AI asks before it runs a command.** You see the exact command and its folder, and nothing
+runs until you say yes. Proposing commands is off until you [allow it](./docs/CONFIGURATION.md):
+
+![Super+Space opens the chat and "what is due today" is asked. A card shows the command "grep due today.txt" and its folder. Ctrl+Enter runs it in a new terminal, which shows the line about the lamp drawing.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/card.webp)
+
 **Layouts**, one after the other by keyboard, or chosen in the bar:
 
 ![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
@@ -96,7 +101,7 @@ The lock screen:
 
 </details>
 
-*Recorded from Trellis itself by [a script](./scripts/record-demo.sh), in a desktop of its own. The slicer, the browser, the CAD program and the password are made up.*
+*Recorded from Trellis itself by [a script](./scripts/record-demo.sh), in a desktop of its own. The slicer, the browser, the CAD program and the password are made up, and in the clip of the command a stand-in plays the AI.*
 
 ![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
 

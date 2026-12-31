@@ -1,7 +1,9 @@
-//! Plays Claude Code in a rehearsal, so that trying out the storyboard asks no real AI.
+//! Plays Claude Code in a rehearsal, so that trying out the storyboard asks no real AI, and in
+//! the clip of the card, which says so.
 //!
 //! It is started by `trellis-ai` in place of `claude`, with the same arguments, and uses the
-//! real `trellis-desktop-mcp`. Never for a published recording.
+//! real `trellis-desktop-mcp`. Never for a published recording that does
+//! not say it.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::process::{Command, Stdio};
@@ -10,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::AnyError;
+use crate::{AnyError, storyboard};
 
 const FOCUS: &str = include_str!("../../../trellis-rhai-host/examples/widgets/focus.rhai");
 const SYSTEM: &str = include_str!("../../../trellis-rhai-host/examples/widgets/system.rhai");
@@ -22,7 +24,10 @@ const SYSTEM: &str = include_str!("../../../trellis-rhai-host/examples/widgets/s
 pub fn answer(args: &[String]) -> Result<(), AnyError> {
     let mut question = String::new();
     std::io::stdin().read_to_string(&mut question)?;
-    let (tool, input, reply) = if question.contains("orange") {
+    let (tool, input, reply) = if question.contains(storyboard::DUE) {
+        let input = json!({ "command": storyboard::DUE_COMMAND });
+        ("run_in_terminal", input, "This looks it up in your list.")
+    } else if question.contains("orange") {
         let script = FOCUS.replace("\"accent\"", "\"warning\"");
         let input = json!({ "name": "Focus", "script": script });
         ("update_widget", input, "Your timer is **orange** now.")
@@ -104,7 +109,9 @@ fn call(args: &[String], tool: &str, input: &Value) -> Result<(), AnyError> {
     BufReader::new(child.stdout.take().ok_or("no stdout")?).read_line(&mut reply)?;
     child.wait()?;
     let reply: Value = serde_json::from_str(&reply)?;
-    if reply.pointer("/result/isError") == Some(&json!(false)) {
+    // Left out when all is well, as MCP allows.
+    let failed = reply.pointer("/result/isError") == Some(&json!(true));
+    if reply.get("result").is_some() && !failed {
         Ok(())
     } else {
         Err(format!("{tool} failed: {reply}").into())
