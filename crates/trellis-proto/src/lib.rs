@@ -77,6 +77,7 @@ pub mod config;
 pub mod confirm;
 pub mod conjure;
 pub mod contracts;
+pub mod current_project;
 pub mod daylight;
 pub mod desktop_apps;
 pub mod desktop_exec;

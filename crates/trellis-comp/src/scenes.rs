@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use trellis_proto::ai_actions::ActionGroup;
+use trellis_proto::current_project;
 use trellis_proto::desktop_apps::{
     InstalledApp, application_dirs, find_app, find_app_for_file, list_apps,
 };
@@ -231,7 +232,8 @@ impl SceneServer {
         })
     }
 
-    /// Starts the scene `id`, as far as it `may`, and says what was done.
+    /// Starts the scene `id` for the user, as far as it `may`, and says what was done. Its
+    /// project is the current one then ([`current_project`]).
     ///
     /// # Errors
     /// Why nothing was done, in words for the user.
@@ -242,7 +244,17 @@ impl SceneServer {
         may: May,
     ) -> Result<String, String> {
         let scene = scene::load(&self.dir, id).map_err(|err| err.to_string())?;
-        self.set_up(server, &scene, may)
+        let told = self.set_up(server, &scene, may)?;
+        let project = scene
+            .project
+            .as_deref()
+            .map(|project| scene::folder_path(project, &self.home));
+        if let Some(runtime) = server.socket_path().parent()
+            && let Err(err) = current_project::set(runtime, project.as_deref())
+        {
+            warn!(error = %err, "the project of the scene could not be noted");
+        }
+        Ok(told)
     }
 
     /// Saves what is open as a scene, and says what is in it.

@@ -566,12 +566,16 @@ impl Store {
         read_json(&self.root.join("learned.json")).unwrap_or_default()
     }
 
-    /// Projects the user may mean, the likeliest first, at most `limit`: those they named for a
+    /// Projects the user may mean, the likeliest first, at most `limit`: that of the scene they
+    /// started ([`trellis_proto::current_project`]), those they named for a
     /// program before, those with remarks, then the folders in `~/Projects` and
     /// `~/TrellisWorkspace`, the last changed first.
     #[must_use]
     pub fn likely_projects(&self, home: Option<&Path>, limit: usize) -> Vec<PathBuf> {
-        let mut found: Vec<PathBuf> = self.learned().into_values().collect();
+        let runtime = trellis_proto::runtime_paths::runtime_base_dir().ok();
+        let current = runtime.and_then(|dir| trellis_proto::current_project::get(&dir));
+        let mut found: Vec<PathBuf> = current.into_iter().collect();
+        found.extend(self.learned().into_values());
         found.extend(self.projects().unwrap_or_default());
         let mut folders: Vec<_> = home
             .into_iter()

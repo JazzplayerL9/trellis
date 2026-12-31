@@ -270,6 +270,10 @@ fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Test
     // Not for the AI yet.
     let by_ai = scenes.start_or_list(&mut *desk.server()?, "lamp")?;
     check(!by_ai.contains("Starting") && opened().is_empty(), by_ai)?;
+    let runtime = desk.server()?.socket_path().parent().map(PathBuf::from);
+    let runtime = runtime.ok_or("no runtime folder")?;
+    let current = || trellis_proto::current_project::get(&runtime);
+    check(current().is_none(), "the AI chose the project")?;
 
     let told = command(desk, scenes, dir, &["start", "lamp"])??;
     check(
@@ -281,6 +285,7 @@ fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Test
             && told.contains("https://a.b/ cannot be opened with parts"),
         &told,
     )?;
+    check(current().as_ref() == Some(&project), "not the project")?;
     wait_until("the files", || Ok(opened().lines().count() == 6))?;
     let at = project.display();
     for line in [

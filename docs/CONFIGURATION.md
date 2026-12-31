@@ -14,7 +14,8 @@ that every part of the desktop reads the same file.
   so the defaults are used. `trellis-safe-shell --check` tests the file.
 - **A list replaces the default list.** If you write your own `[bar] modules` or `[[rules]]`,
   the default entries are gone unless you repeat them.
-- **Key bindings are not configurable.** They are listed in the [README](../README.md#key-bindings).
+- **Most key bindings are not configurable.** They are listed in the [README](../README.md#key-bindings).
+  You can add shortcuts for [layouts](#shortcuts-for-layouts) and [scenes](#scenes).
 
 The definitions, with every limit, are in
 [`crates/trellis-proto/src/config.rs`](../crates/trellis-proto/src/config.rs).
@@ -601,6 +602,9 @@ open = [
   again if the scene opened it, or if its program was started with it. If you opened it from the
   program's own menu, Trellis cannot know; it is handed to the program once more.
 - What you had not saved, and where you were in a file, is up to each program.
+- After you started it, `/workshop` alone in the chat panel (`Super+Space`) begins the
+  [workshop chat](../README.md#security-and-privacy) about its project, and `Super+N` offers that project first
+  when the window does not tell one. A scene that the AI started does not change this.
 - The scene stays with your settings and is never read from the project's folder, so a project from
   somebody else cannot start anything.
 - When the AI starts a scene, the files, folders and pages are left out for now.
@@ -1104,8 +1108,8 @@ share that waits for its second Ctrl+Enter, and spoken words block Ctrl+Enter li
 | `Esc` | Nothing is kept. |
 
 The project is found by the window's process: its program, its folder and the files it has open. If
-that tells nothing, the note window asks which project you mean, and remembers the answer for that
-program. "None of these" keeps the note unsorted; `trellis-workshop status` lists those, and
+that tells nothing, the note window asks which project you mean, the one of the scene you started
+first, and remembers the answer for that program. "None of these" keeps the note unsorted; `trellis-workshop status` lists those, and
 `trellis-workshop assign PROJECT ID` files one.
 
 `TRELLIS-NOTES.md` is an ordinary text file, readable by you alone. In a git repository it is left out

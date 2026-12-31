@@ -345,7 +345,8 @@ only look at the text, and no warning does not mean it is safe: reading the comm
 protection. The AI can look at the terminal it opens like at any other window.
 
 **Workshop chats.** `/workshop ~/Projects/my-part` in the chat panel starts a separate conversation
-about that folder; `/chat` goes back. The AI (Claude only) can read files there and make new ones.
+about that folder (`/workshop` alone: the project of the [scene](./docs/CONFIGURATION.md#scenes) you
+started); `/chat` goes back. The AI (Claude only) can read files there and make new ones.
 Overwriting or deleting one shows a card first, with the first changed lines, and the old version is
 kept for up to 30 days where the card says. Creating a file that build tools run by themselves
 (`build.rs`, `package.json`) and every file that goes into or comes out of its SolidCraft ask too.
