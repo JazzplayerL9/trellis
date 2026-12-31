@@ -153,14 +153,14 @@ impl SceneServer {
                 switch_view: allowed.allows(ActionGroup::Tags),
                 arrange: allowed.allows(ActionGroup::Arrange),
             };
-            if scene::load(&self.dir, id).is_err() {
-                // What is wrong may quote the file.
-                return Err(format!(
+            // What is wrong may quote the file.
+            let scene = scene::load(&self.dir, id).map_err(|_| {
+                format!(
                     "There is a mistake in the file of {id}. The user can run trellis-scene to \
                      see it."
-                ));
-            }
-            return self.start(server, id, may);
+                )
+            })?;
+            return self.set_up(server, &scene, may);
         }
         Err(if ids.is_empty() {
             "The user has not made any scenes yet.".to_owned()
@@ -179,13 +179,22 @@ impl SceneServer {
         id: &str,
         may: May,
     ) -> Result<String, String> {
+        let scene = scene::load(&self.dir, id).map_err(|err| err.to_string())?;
+        self.set_up(server, &scene, may)
+    }
+
+    fn set_up(
+        &mut self,
+        server: &mut HeadlessWaylandServer,
+        scene: &Scene,
+        may: May,
+    ) -> Result<String, String> {
         if server.state().is_session_locked() {
             return Err("The screen is locked.".to_owned());
         }
         if server.spawns_frozen() {
             return Err("Trellis is reloading; try again in a few seconds.".to_owned());
         }
-        let scene = scene::load(&self.dir, id).map_err(|err| err.to_string())?;
         let (output, _) = server
             .state()
             .core
@@ -220,7 +229,7 @@ impl SceneServer {
         if let Err(err) = server.flush_clients() {
             warn!(error = %err, "flushing clients after a scene started failed");
         }
-        Ok(told.in_words(&scene))
+        Ok(told.in_words(scene))
     }
 
     fn app(

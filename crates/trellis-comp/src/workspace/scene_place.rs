@@ -24,10 +24,15 @@ impl CompositorCore {
         if !self.place_window(&to) {
             return false;
         }
-        if let Some(win) = self.windows.get_mut(&id) {
-            win.scene_master = master;
-        }
+        self.keep_as_master(id, master);
         true
+    }
+
+    /// Whether window `id` keeps the master area once it has it.
+    pub fn keep_as_master(&mut self, id: u64, keep: bool) {
+        if let Some(win) = self.windows.get_mut(&id) {
+            win.scene_master = keep;
+        }
     }
 
     /// The first place in the tiling order for the new window `id` that leaves a scene's master

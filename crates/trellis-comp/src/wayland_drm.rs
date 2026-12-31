@@ -658,7 +658,7 @@ impl DrmRuntime {
             return;
         }
         let privacy = self.server.state().core.privacy_gate().state();
-        let wm = self.server.wm_state();
+        let wm = self.server.wm_state_for_bar();
         self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
         // Animations are drawn for the moment of this frame, not of the last pump.
         self.server.state_mut().tick_look();

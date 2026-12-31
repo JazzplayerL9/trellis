@@ -2051,7 +2051,7 @@ impl HeadlessWaylandState {
         let in_scene = (!restored_now)
             .then(|| self.scene_place_on_map(pid, app_id.as_deref().unwrap_or_default()))
             .flatten();
-        let may_focus = may_focus && in_scene.is_none();
+        let may_focus = may_focus && in_scene.is_none_or(|came| came.is_users);
         if may_focus && !restored_now && owner.is_none() {
             // The user's own new window; one the AI opened leaves the chat panel the keyboard.
             self.release_on_demand_layer();
@@ -2231,16 +2231,20 @@ impl HeadlessWaylandState {
         let in_scene = (!restored)
             .then(|| self.scene_place_on_map(real_pid, &spec.app_id))
             .flatten();
-        let window_id = self
-            .core
-            .map_window_with_focus(spec, auto_focus && !restored && in_scene.is_none());
+        let window_id = self.core.map_window_with_focus(
+            spec,
+            auto_focus && !restored && in_scene.is_none_or(|came| came.is_users),
+        );
         if let Some(restore) = restore {
             self.restore_placement(window_id, &restore);
         }
         if let Some(place) = in_scene {
             self.settle_scene_window(window_id, place);
         }
-        (window_id, restored || in_scene.is_some())
+        (
+            window_id,
+            restored || in_scene.is_some_and(|came| !came.is_users),
+        )
     }
 
     /// Puts a window back where it was before the reload.

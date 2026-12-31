@@ -13,8 +13,8 @@
 //! A name is only what a window says of itself, so a sandboxed program has to be the one the
 //! scene means ([`fits`]).
 //!
-//! It ends [`PLACED_FOR`] after the start, and before that where the user is in a window of the
-//! program: what opens then is what they asked it for.
+//! It ends [`PLACED_FOR`] after the first window. Where the user is in a window of the program,
+//! the next one opens like any other: it is what they asked it for.
 //!
 //! The windows that came are remembered as long as they are open. That is how a scene started
 //! again finds those whose name says nothing, such as a program in a terminal.
@@ -69,9 +69,18 @@ pub struct ScenePlace {
     pub master: bool,
 }
 
+/// A new window of a program that a scene started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Arrival {
+    program: usize,
+    /// The user was in a window of the program, so this one opens where they are.
+    pub(super) is_users: bool,
+}
+
 #[derive(Debug)]
 struct Program {
     since: Instant,
+    first_window: Option<Instant>,
     started: Started,
     what: Wanted,
     place: ScenePlace,
@@ -98,9 +107,9 @@ impl Default for SceneWindows {
 }
 
 impl SceneWindows {
-    /// The program that a new window of process `pid` called `app_id` belongs to, unless the
-    /// user, whose focus is on `focused`, asked for it.
-    fn find(&mut self, pid: Option<i32>, app_id: &str, focused: Option<u64>) -> Option<usize> {
+    /// The program that a new window of process `pid` called `app_id` belongs to. `focused` has
+    /// the focus.
+    fn find(&mut self, pid: Option<i32>, app_id: &str, focused: Option<u64>) -> Option<Arrival> {
         if self.programs.is_empty() {
             return None;
         }
@@ -128,19 +137,21 @@ impl SceneWindows {
             .or_else(|| all().position(|one| one.known_as == Some(pid)))?;
         let known = all().position(by_process) == Some(at);
         let one = self.programs.get_mut(at)?;
-        let limit = if one.windows.is_empty() {
-            SLOW_START
-        } else {
-            PLACED_FOR
-        };
-        let is_users = focused.is_some_and(|id| one.windows.contains(&id));
-        if one.since.elapsed() >= limit || is_users {
+        let over = one.first_window.map_or_else(
+            || one.since.elapsed() >= SLOW_START,
+            |first| first.elapsed() >= PLACED_FOR,
+        );
+        if over {
             return None;
         }
+        let is_users = focused.is_some_and(|id| one.windows.contains(&id));
         if !known {
             one.known_as = Some(pid);
         }
-        Some(at)
+        Some(Arrival {
+            program: at,
+            is_users,
+        })
     }
 }
 
@@ -207,6 +218,7 @@ impl HeadlessWaylandState {
         });
         self.scene_windows.programs.push(Program {
             since: Instant::now(),
+            first_window: None,
             started,
             what,
             place,
@@ -277,18 +289,24 @@ impl HeadlessWaylandState {
     }
 
     /// Which program a window that is about to map belongs to, if a scene started it.
-    pub(super) fn scene_place_on_map(&mut self, pid: Option<i32>, app_id: &str) -> Option<usize> {
+    pub(super) fn scene_place_on_map(&mut self, pid: Option<i32>, app_id: &str) -> Option<Arrival> {
         let focused = self.core.focused_window_id();
         self.scene_windows.find(pid, app_id, focused)
     }
 
-    /// Puts window `id`, which just mapped, where `program` belongs.
-    pub(super) fn settle_scene_window(&mut self, id: u64, program: usize) {
-        if let Some(one) = self.scene_windows.programs.get_mut(program) {
+    /// Puts window `id`, which just mapped, where its program belongs.
+    pub(super) fn settle_scene_window(&mut self, id: u64, came: Arrival) {
+        if let Some(one) = self.scene_windows.programs.get_mut(came.program) {
             // The master is the program's first window, not each one after it.
             let is_first = !one.windows.iter().any(|&other| self.core.has_window(other));
             one.windows.push(id);
+            one.first_window.get_or_insert_with(Instant::now);
             let ScenePlace { tags, master } = one.place;
+            if came.is_users {
+                // It may be the main window after a splash screen: the master, if it comes first.
+                self.core.keep_as_master(id, master);
+                return;
+            }
             self.core.settle_in_scene(id, tags, master && is_first);
         }
     }
@@ -301,6 +319,7 @@ mod tests {
     fn program(started: Started, name: &str, since: Instant) -> Program {
         Program {
             since,
+            first_window: None,
             started,
             what: Wanted {
                 id: name.to_owned(),
@@ -314,6 +333,16 @@ mod tests {
             known_as: None,
             windows: Vec::new(),
         }
+    }
+
+    const fn placed(program: usize) -> Arrival {
+        let is_users = false;
+        Arrival { program, is_users }
+    }
+
+    const fn users(program: usize) -> Arrival {
+        let is_users = true;
+        Arrival { program, is_users }
     }
 
     #[test]
@@ -331,23 +360,24 @@ mod tests {
             ],
         };
         // Slow, but its process is known: a splash screen, then the window itself.
-        assert_eq!(windows.find(Some(7), "splash", None), Some(0));
+        assert_eq!(windows.find(Some(7), "splash", None), Some(placed(0)));
         if let Some(slicer) = windows.programs.get_mut(0) {
-            slicer.since = now;
+            slicer.first_window = Some(now);
             slicer.windows.push(40);
         }
-        assert_eq!(windows.find(Some(7), "slicer", None), Some(0));
-        assert_eq!(windows.find(Some(7), "slicer", Some(40)), None, "asked for");
-        assert_eq!(windows.find(Some(7), "slicer", Some(41)), Some(0));
+        assert_eq!(windows.find(Some(7), "slicer", None), Some(placed(0)));
+        assert_eq!(windows.find(Some(7), "slicer", Some(40)), Some(users(0)));
+        assert_eq!(windows.find(Some(7), "slicer", Some(41)), Some(placed(0)));
         // One that was at work already: by its name, and then by its process.
         assert_eq!(windows.find(None, "web", None), None);
-        assert_eq!(windows.find(Some(me), "Web", None), Some(1));
+        assert_eq!(windows.find(Some(me), "Web", None), Some(placed(1)));
         if let Some(web) = windows.programs.get_mut(1) {
             web.windows.push(50);
+            web.first_window = Some(now);
         }
-        assert_eq!(windows.find(Some(me), "other name", None), Some(1));
+        assert_eq!(windows.find(Some(me), "other name", None), Some(placed(1)));
         assert_eq!(windows.find(Some(1), "web", None), None, "another process");
-        assert_eq!(windows.find(Some(me), "web", Some(50)), None);
+        assert_eq!(windows.find(Some(me), "web", Some(50)), Some(users(1)));
         assert_eq!(windows.find(Some(1), "old", None), None, "too late");
         Ok(())
     }
@@ -368,9 +398,9 @@ mod tests {
         let server = windows.find(Some(me), "foot", None);
         child.kill()?;
         child.wait()?;
-        assert_eq!(through_us, Some(0));
+        assert_eq!(through_us, Some(placed(0)));
         assert_eq!(users, None, "Trellis opened it for the user");
-        assert_eq!(server, Some(0), "a server that opens the windows");
+        assert_eq!(server, Some(placed(0)), "a server that opens the windows");
         Ok(())
     }
 
