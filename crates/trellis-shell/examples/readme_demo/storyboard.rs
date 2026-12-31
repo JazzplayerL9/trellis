@@ -191,17 +191,17 @@ fn switch(desk: &mut Desk) -> Result<(), AnyError> {
 fn sizes(desk: &mut Desk) -> Result<(), AnyError> {
     begin_with(desk, &["cad", "browser", "slicer"])?;
     desk.rest(900);
-    let (wider, taller) = (
-        "Super + Ctrl + \u{2192}   wider",
-        "Super + Ctrl + \u{2193}   taller",
+    let (left, down) = (
+        "Super + Ctrl + \u{2190}   the border goes left",
+        "Super + Ctrl + \u{2193}   the border goes down",
     );
     for (words, key) in [
-        (wider, KeySymbol::Right),
-        (wider, KeySymbol::Right),
-        (wider, KeySymbol::Right),
-        (taller, KeySymbol::Down),
-        (taller, KeySymbol::Down),
-        (taller, KeySymbol::Down),
+        (left, KeySymbol::Left),
+        (left, KeySymbol::Left),
+        (left, KeySymbol::Left),
+        (down, KeySymbol::Down),
+        (down, KeySymbol::Down),
+        (down, KeySymbol::Down),
     ] {
         desk.shortcut(words, KeyModifiers::SUPER_CTRL, key)?;
         desk.rest(350);

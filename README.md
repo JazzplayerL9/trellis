@@ -65,7 +65,7 @@ Tiles change places by keyboard and by mouse:
 
 Tiles get larger and smaller by keyboard, and equal again:
 
-![Super+Ctrl and an arrow key makes the window wider and then taller. Super+Ctrl+E gives all windows of its column the same height, and pressed again puts the master area back to its usual width.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/sizes.webp)
+![Super+Ctrl and an arrow key moves the border beside the window to the left, which makes it wider, and then the one above it down, which gives the window above more room. Super+Ctrl+E gives all windows of its column the same height, and pressed again puts the master area back to its usual width.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/sizes.webp)
 
 From window to window:
 
