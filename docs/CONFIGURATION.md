@@ -571,6 +571,8 @@ terminals = ["~", "~/Projects"]            # one terminal in each folder
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
+| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts and the masters. Not the documents, and not what runs in a terminal. |
+| `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`. |
 
 The launcher (`Super+R`) lists them too, as "Scene: 3D printing".
 

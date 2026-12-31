@@ -182,6 +182,32 @@ fn inside() -> TestResult {
     // And again with everything open.
     let again = command(&desk, &mut scenes, &dir, &["start", "print"])??;
     check(!again.contains("Starting:"), again)?;
+    // Saved, it is the same scene, with what was opened since.
+    let saved = command(&desk, &mut scenes, &dir, &["save", "My", "Print"])??;
+    check(saved.starts_with("Saved as my-print\n  1: slicer"), &saved)?;
+    check(
+        saved.contains("mine is not in the list of programs"),
+        &saved,
+    )?;
+    let scene = trellis_proto::scene::load(&dir.join("scenes"), "my-print")?;
+    let places: Vec<_> = scene.workspaces.iter().map(|place| place.number).collect();
+    check(
+        places == [1, 2, 3, 4] && scene.show == Some(1),
+        format!("{scene:?}"),
+    )?;
+    let masters: Vec<_> = scene.workspaces.iter().filter_map(|p| p.master()).collect();
+    check(
+        masters == ["slicer", "web", "cad", "terminal"],
+        format!("{masters:?}"),
+    )?;
+    let monocle = scene.workspaces.get(1).and_then(|place| place.layout);
+    check(monocle == Some(LayoutId::MONOCLE), "the layout of 2")?;
+    let home = scene.workspaces.get(3).map(|place| place.terminals.clone());
+    check(home == Some(vec!["~".to_owned()]), format!("{home:?}"))?;
+    let twice = command(&desk, &mut scenes, &dir, &["save", "My Print"])?;
+    check(twice.is_err(), "saved over the first one")?;
+    let again = command(&desk, &mut scenes, &dir, &["start", "my-print"])??;
+    check(!again.contains("Starting:"), again)?;
     // A named pipe under the name of a scene is refused, not waited for.
     let made = Command::new("mkfifo")
         .arg(dir.join("scenes/pipe.toml"))

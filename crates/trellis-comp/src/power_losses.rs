@@ -125,7 +125,15 @@ fn parent_in_stat(stat: &str) -> Option<i32> {
     after_name.split_whitespace().nth(1)?.parse().ok()
 }
 
-fn session_processes(names: &HashSet<String>) -> HashMap<String, Vec<ProcessNode>> {
+/// The folder that the shell of the `shpool` session `name` is in.
+pub(crate) fn session_folder(name: &str) -> Option<PathBuf> {
+    let shells = session_tops(&HashSet::from([name.to_owned()]));
+    let shell = shells.into_iter().map(|(pid, _)| pid).min()?;
+    crate::reload::resolve_direct_cwd(shell)
+}
+
+/// The topmost processes of these `shpool` sessions, each with its session.
+fn session_tops(names: &HashSet<String>) -> Vec<(i32, String)> {
     // Other users' processes are unreadable and skipped by that.
     let mut members: HashMap<i32, String> = HashMap::new();
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -139,22 +147,28 @@ fn session_processes(names: &HashSet<String>) -> HashMap<String, Vec<ProcessNode
             members.insert(pid, name);
         }
     }
-    let mut found: HashMap<String, Vec<ProcessNode>> = HashMap::new();
-    for (pid, name) in &members {
+    let is_top = |pid: &i32, name: &String| {
         let parent = std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .ok()
             .and_then(|stat| parent_in_stat(&stat));
-        if parent.is_some_and(|parent| members.get(&parent) == Some(name)) {
-            continue; // Found again below its parent.
-        }
+        // Otherwise it is found again below its parent.
+        parent.is_none_or(|parent| members.get(&parent) != Some(name))
+    };
+    let tops = members.iter().filter(|(pid, name)| is_top(pid, name));
+    tops.map(|(pid, name)| (*pid, name.clone())).collect()
+}
+
+fn session_processes(names: &HashSet<String>) -> HashMap<String, Vec<ProcessNode>> {
+    let mut found: HashMap<String, Vec<ProcessNode>> = HashMap::new();
+    for (pid, name) in session_tops(names) {
         let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        found.entry(name.clone()).or_default().push(ProcessNode {
+        found.entry(name).or_default().push(ProcessNode {
             argv: cmdline
                 .split(|byte| *byte == 0)
                 .filter(|arg| !arg.is_empty())
                 .map(|arg| String::from_utf8_lossy(arg).into_owned())
                 .collect(),
-            children: child_processes(*pid),
+            children: child_processes(pid),
         });
     }
     found
