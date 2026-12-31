@@ -90,7 +90,7 @@ use trellis_proto::night_light::{
 };
 use trellis_proto::runtime_paths::{verify_private_dir, write_private_atomic};
 
-use crate::stay_awake::read_capped;
+use crate::stay_awake::{read_capped, take_capped};
 
 /// The clock is asked this often while the night light is on.
 const ASK_EVERY: Duration = Duration::from_millis(200);
@@ -385,8 +385,7 @@ pub fn consume_trigger(runtime_dir: &Path) -> Option<NightCommand> {
         warn!(error = %err, "ignoring a night light trigger in a non-private directory");
         return None;
     }
-    let text = read_capped(&path, MAX_TRIGGER_BYTES);
-    let _ = std::fs::remove_file(&path);
+    let text = take_capped(&path, MAX_TRIGGER_BYTES);
     match text {
         Ok(text) => {
             let cmd = NightCommand::parse(&text);

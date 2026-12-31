@@ -34,7 +34,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Server = Arc<Mutex<HeadlessWaylandServer>>;
 
 /// Longest a step may take; only a broken one does.
-const WAIT: Duration = Duration::from_secs(8);
+const WAIT: Duration = Duration::from_secs(12);
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
 const ESC: u32 = 1;
@@ -213,13 +213,20 @@ impl Desk {
             x: f64::from(u32::midpoint(span.0, span.1)),
         };
         desk.until("the bar", |d| Ok(d.bar_picture()?.is_some()))?;
-        // Until the bar hears the pointer and knows the compositor, a click does nothing.
+        // Until the bar hears the pointer and knows the compositor, a click does nothing. A second
+        // click closes the menu again, so it has to be certain that the first did nothing.
         desk.until("the first menu", |d| {
             d.point(600.0, f64::from(d.size.1) - 5.0)?;
             d.point(d.x, BAR_Y)?;
             d.click(LEFT)?;
-            std::thread::sleep(Duration::from_millis(60));
-            d.menu_open()
+            let from = Instant::now();
+            while from.elapsed() < Duration::from_secs(2) {
+                if d.menu_open()? {
+                    return Ok(true);
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            Ok(false)
         })?;
         desk.tap(ESC)?;
         desk.until("it to close", |d| Ok(!d.menu_open()?))?;

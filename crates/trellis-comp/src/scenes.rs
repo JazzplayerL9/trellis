@@ -33,7 +33,7 @@ use trellis_proto::scene::{self, Scene, SceneWorkspace, TERMINAL};
 use crate::ai_actions::{TERMINAL as APP_TERMINAL, app_command, app_env};
 use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component};
 use crate::launcher::program_on_path;
-use crate::stay_awake::read_capped;
+use crate::stay_awake::{read_capped, take_capped};
 use crate::tags::TagMask;
 use crate::terminal_app::RUNNER_PROGRAM;
 use crate::wayland_headless::HeadlessWaylandServer;
@@ -464,11 +464,7 @@ fn take_request(runtime: &Path) -> Option<Request> {
     if !path.exists() || verify_private_dir(path.parent()?).is_err() {
         return None;
     }
-    // Moved away first, so that one written meanwhile is not removed unread.
-    let taken = file(runtime, "scene.request.taken");
-    std::fs::rename(&path, &taken).ok()?;
-    let text = read_capped(&taken, MAX_REQUEST_BYTES);
-    let _ = std::fs::remove_file(&taken);
+    let text = take_capped(&path, MAX_REQUEST_BYTES);
     text.ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .or_else(|| {
