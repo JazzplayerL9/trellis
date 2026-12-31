@@ -22,11 +22,11 @@ use trellis_proto::desktop_apps::{InstalledApp, find_app_for_file, find_app_for_
 use trellis_proto::documents::OpenRequest;
 use trellis_proto::scene::{Scene, SceneItem, SceneWorkspace};
 
-use super::{SceneServer, Told, short};
+use super::{SceneServer, Told, place_for, short};
 use crate::open_document;
 use crate::tags::TagMask;
 use crate::wayland_headless::HeadlessWaylandServer;
-use crate::wayland_headless::scene_windows::{ScenePlace, Wanted};
+use crate::wayland_headless::scene_windows::Wanted;
 
 impl SceneServer {
     /// Opens `item` of `scene` on `place`, unless it is open.
@@ -54,18 +54,14 @@ impl SceneServer {
                 return;
             }
         };
-        let here = ScenePlace {
-            tags,
-            master: place.master() == Some(text),
-            size: place.size_of(text),
-        };
+        let state = server.state_mut();
+        let here = place_for(state, place, tags, (text, 0), told.may);
         let what = Wanted {
             // Not an application's id, which has no spaces.
             id: format!("{} {argument}", app.id),
             names: app.window_names(),
             argv: app.argv.clone(),
         };
-        let state = server.state_mut();
         if let Some(window) = state.window_with(&what, &argument) {
             if told.may.arrange {
                 state.core.set_tile_share(window, here.share());
@@ -74,6 +70,9 @@ impl SceneServer {
                 state
                     .core
                     .settle_in_scene(window, here.tags, here.master, &[]);
+                if let Some(tab) = here.tab {
+                    state.gather_scene_tab(window, tab);
+                }
             }
             told.there.push(format!("{name} on {}", place.number));
         } else if state.scene_windows_to_come(&what.id, tags) > 0 {
