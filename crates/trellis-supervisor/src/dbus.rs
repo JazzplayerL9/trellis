@@ -202,6 +202,21 @@ pub trait SleepInhibitor {
     fn activate_session_lock(&mut self) {}
 }
 
+/// Tells the compositor that a lock program is about to lock, so that a crash before that does
+/// not leave the session open. Only if it is Trellis's: nobody else would take the file away.
+fn announce_lock(runtime_dir: &std::path::Path) {
+    use trellis_proto::stay_awake::{AwakeCommand, status_path, trigger_path};
+    if !status_path(runtime_dir).exists() {
+        return;
+    }
+    let text = format!("{}\n", AwakeCommand::WillLock.to_text());
+    let path = trigger_path(runtime_dir);
+    let written = trellis_proto::runtime_paths::write_private_atomic(&path, text.as_bytes());
+    if let Err(err) = written {
+        tracing::warn!(error = %err, "could not tell the compositor that a lock is coming");
+    }
+}
+
 /// Production [`SleepInhibitor`] backed by `org.freedesktop.login1.Manager.Inhibit`.
 struct LogindInhibitor {
     proxy: Login1ManagerProxy<'static>,
@@ -225,6 +240,9 @@ impl SleepInhibitor for LogindInhibitor {
     }
 
     fn activate_session_lock(&mut self) {
+        if let Ok(dir) = trellis_proto::runtime_paths::runtime_base_dir() {
+            announce_lock(&dir);
+        }
         let exe = std::env::current_exe()
             .ok()
             .and_then(|path| path.parent().map(|dir| dir.join("trellis-shell")))

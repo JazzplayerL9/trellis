@@ -66,6 +66,19 @@ pub fn load_config_or_default(path: Option<&Path>) -> TrellisConfig {
     }
 }
 
+/// The default settings, for a compositor that crashes with the user's; except for those that
+/// protect the user, which it must not weaken.
+#[must_use]
+pub fn safe_mode_config(path: Option<&Path>) -> TrellisConfig {
+    let user = load_config_or_default(path);
+    TrellisConfig {
+        privacy: user.privacy,
+        clipboard: user.clipboard,
+        ai: user.ai,
+        ..TrellisConfig::default()
+    }
+}
+
 /// `config` with an empty `[ai.actions] allow`.
 fn without_ai_actions(mut config: TrellisConfig) -> TrellisConfig {
     config.ai.actions.allow.clear();
@@ -244,6 +257,26 @@ mod tests {
         assert_eq!(load_config_or_default(Some(&path)), looking_only);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_mode_drops_the_settings_but_not_what_protects_the_user() -> std::io::Result<()> {
+        let path = std::env::temp_dir().join(format!("trellis-safe-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            "[tiling]\nmfact = 0.7\n[privacy]\nidle_lock_timeout_secs = 60\n\
+             [clipboard]\nenabled = false\n[ai.actions]\nallow = []\n",
+        )?;
+        let safe = safe_mode_config(Some(&path));
+        let default = TrellisConfig::default();
+        assert_eq!(safe.tiling, default.tiling);
+        assert_eq!(safe.privacy.idle_lock_timeout_secs, 60);
+        assert!(!safe.clipboard.enabled && safe.ai.actions.allow.is_empty());
+        // Unreadable: what the user allows the AI is not known.
+        std::fs::write(&path, "[tiling")?;
+        let unknown = safe_mode_config(Some(&path));
+        assert_eq!(unknown.ai.actions.allow, []);
+        std::fs::remove_file(&path)
     }
 
     #[test]

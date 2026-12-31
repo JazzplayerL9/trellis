@@ -2638,6 +2638,12 @@ impl SessionLockHandler for HeadlessWaylandState {
             drop(confirmation);
             return;
         }
+        let client = confirmation.ext_session_lock().client();
+        if self.session_locked && !self.may_take_lock(client.as_ref()) {
+            warn!("rejecting ext-session-lock-v1 lock request: not a lock program of Trellis");
+            drop(confirmation);
+            return;
+        }
         self.end_drag();
         // Engage compositor-authoritative screen-lock Privacy Blackout BEFORE confirming lock.
         let _ = self.core.privacy_gate_mut().set_screen_locked(true);
@@ -3350,6 +3356,8 @@ impl HeadlessWaylandServer {
             CompositorAction::Window(action) => self.state.run_window_action(action),
             action => self.state.core.execute_action(action),
         };
+        // Privacy Blackout may have changed.
+        self.state.report_guards();
         match outcome {
             ActionOutcome::RelayoutRequired => {
                 if moves_focus && self.state.core.focused_window_id().is_some() {
@@ -3696,7 +3704,7 @@ impl HeadlessWaylandServer {
     }
 
     /// Switches Privacy Blackout, or only the mask that follows one, on again.
-    const fn restore_privacy(&mut self, blackout: bool, clipboard_masked: bool) {
+    fn restore_privacy(&mut self, blackout: bool, clipboard_masked: bool) {
         let gate = self.state.core.privacy_gate_mut();
         if blackout {
             if !gate.is_active() {
@@ -3707,6 +3715,7 @@ impl HeadlessWaylandServer {
             let _ = gate.toggle_user_hotkey();
             let _ = gate.toggle_user_hotkey();
         }
+        self.state.report_guards();
     }
 
     /// Applies a [`ReloadCheckpoint`] captured moments before an in-session compositor reload:
@@ -4211,10 +4220,14 @@ impl HeadlessWaylandServer {
         // Before the locker is up, or the first letters of the password end up in the panel's
         // message box.
         self.hide_chat_panel();
-        if self.spawns_frozen || self.state.is_session_locked() {
+        if self.state.is_session_locked() {
             return;
         }
+        // Even if a reload is about to happen: the next compositor locks then.
         self.state.want_lock();
+        if self.spawns_frozen {
+            return;
+        }
         let locker = self.locker_program.clone();
         if !self.spawn_locker_binary(&locker) {
             warn!("falling back to trellis-safe-shell --lock after primary locker spawn failure");
@@ -4235,6 +4248,7 @@ impl HeadlessWaylandServer {
         match cmd.spawn() {
             Ok(child) => {
                 info!(pid = child.id(), locker = %bin.display(), "spawned session locker");
+                self.state.guard.started_locker(child.id());
                 self.spawned_children.push(child);
                 true
             }
@@ -4522,6 +4536,7 @@ impl HeadlessWaylandServer {
         self.session_kills
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         for pid in exited {
+            self.state.guard.process_ended(pid);
             let _ = self.relaunched_apps.remove(&pid);
             let _ = self.command_terminals.remove(&pid);
             // A child that exited without mapping must not leave its restore slot behind for

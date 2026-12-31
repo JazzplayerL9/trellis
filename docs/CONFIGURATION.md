@@ -331,7 +331,8 @@ them. Programs that can connect again (many Qt 6 programs) stay; others end, as 
 desktop. A screen that was locked is locked again, and so is one that was about to lock; Privacy Blackout
 stays on. A notification says what happened, and `journalctl --user -b` has the details.
 
-The second crash within ten minutes brings the default settings, in case yours are the cause. Your file
+The second crash within ten minutes brings the default settings, in case yours are the cause. Only
+`[privacy]`, `[clipboard]` and `[ai]` stay as you set them. Your file
 is not changed: `Super+Ctrl+R` loads it again, and so does saving it. The third ends the session.
 
 ## Window rules

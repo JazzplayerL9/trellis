@@ -20,7 +20,9 @@ use tokio::net::UnixStream;
 use tracing::{info, warn};
 use trellis_comp::headless_render::{render_desktop_over, render_desktop_snapshot};
 use trellis_comp::look::backdrop::gradient;
-use trellis_comp::runtime_config::{default_user_config_path, load_config_or_default};
+use trellis_comp::runtime_config::{
+    default_user_config_path, load_config_or_default, safe_mode_config,
+};
 use trellis_comp::{CompositorCore, HeadlessWaylandServer, NewWindowSpec, TagMask, WindowKind};
 use trellis_proto::{
     AiProviderMode, AiStatusState, ClientRole, IpcRequest, PrivacyState, PrivacyTrigger, Rect,
@@ -87,9 +89,9 @@ struct Cli {
     #[arg(long, requires = "drm")]
     guard_fd: Option<i32>,
 
-    /// Internal: the compositor before this one crashed, and what to put back.
+    /// Internal: why this compositor follows another one, and what to put back.
     #[arg(long, requires = "guard_fd")]
-    after_crash: Option<trellis_comp::crash_recovery::AfterCrash>,
+    take_over: Option<trellis_comp::crash_recovery::TakeOver>,
 
     /// Modifier key for `--nested` mode (defaults to `alt` to avoid fighting host `Super`).
     #[arg(long, value_enum, default_value_t = NestedModArg::Alt)]
@@ -363,8 +365,11 @@ fn run_drm(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         .guard_fd
         .map(trellis_comp::session_wrapper::adopt_inherited_socket)
         .transpose()?;
-    let user_cfg = if cli.after_crash.is_some_and(|after| after.safe_mode) {
-        TrellisConfig::default()
+    let user_cfg = if cli
+        .take_over
+        .is_some_and(trellis_comp::crash_recovery::TakeOver::safe_mode)
+    {
+        safe_mode_config(default_user_config_path().as_deref())
     } else {
         load_config_or_default(default_user_config_path().as_deref())
     };
@@ -377,7 +382,7 @@ fn run_drm(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             listener: inherited,
             clip_channel,
             guard_channel,
-            after_crash: cli.after_crash,
+            take_over: cli.take_over,
         },
     )?;
     Ok(match exit {

@@ -49,7 +49,7 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
-use crate::crash_recovery::AfterCrash;
+use crate::crash_recovery::TakeOver;
 use crate::gles_composite::{
     ShmTextureCache, composite_frame_gles, render_output_capture_gles, render_window_capture_gles,
     upload_base_texture,
@@ -1343,8 +1343,8 @@ pub struct Inherited {
     pub clip_channel: Option<OwnedFd>,
     /// Where to say what guards the user ([`crate::crash_recovery`]).
     pub guard_channel: Option<OwnedFd>,
-    /// Set if the compositor before this one crashed.
-    pub after_crash: Option<AfterCrash>,
+    /// What to take over from the compositor before this one.
+    pub take_over: Option<TakeOver>,
 }
 
 /// Deterministic primary output (sets the logical size and `HiDPI` scale): the built-in panel
@@ -1430,7 +1430,7 @@ fn initialize_wayland_for_drm(
     let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
     server.enable_dmabuf(main_device, &dmabuf_formats);
     // Before any program can connect.
-    server.enable_crash_recovery(inherited.guard_channel, inherited.after_crash);
+    server.enable_crash_recovery(inherited.guard_channel, inherited.take_over);
     // Screen capture for trusted desktop tools (`trellis-shot`), rendered on the GPU so
     // `dmabuf` windows are included. A failure only disables capture.
     server.set_capture_rendering(CaptureRendering::Backend);
@@ -1462,7 +1462,7 @@ fn initialize_wayland_for_drm(
     server.enable_screen_power();
     let _ = consume_reload_trigger(runtime_dir);
     // One that was saved right before a crash is not restored in safe mode: it may be the cause.
-    let safe_mode = inherited.after_crash.is_some_and(|after| after.safe_mode);
+    let safe_mode = inherited.take_over.is_some_and(TakeOver::safe_mode);
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir).filter(|_| !safe_mode) {
         info!(
             terminals = ckpt.terminals.len(),

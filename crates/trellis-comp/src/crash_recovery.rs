@@ -4,7 +4,7 @@
 //! ([`crate::session_wrapper`]), so it can start another one. What must not get lost is what
 //! guards the user: a locked screen, Privacy Blackout, the mask on the clipboard. The compositor
 //! tells the session's process about these ([`Guards`]) *before* any program hears of the
-//! change, and is told them again when it is started after a crash ([`AfterCrash`]).
+//! change, and is told them again when it takes over from another one ([`TakeOver`]).
 //!
 //! # Rules
 //! - **What is not known counts as guarded.** No message, or one that makes no sense, means
@@ -15,6 +15,12 @@
 //!   does not repair, and the login screen is the better place.
 //! - The second crash within [`CRASH_WINDOW`] brings the default settings ("safe mode"), the
 //!   third ends the session. A session that ends is not unlocked either: the login screen asks.
+//! - A reload hands the guards over in the same way, besides its checkpoint, which may be missing
+//!   or unreadable.
+//! - A locked screen whose lock program is gone, as after a crash, may be taken over only by a
+//!   lock program that the compositor has started itself. Any other program could lock it once
+//!   more, and unlock it.
+//! - Safe mode keeps the settings that protect the user: privacy, clipboard, AI.
 //! - Being told to end (`SIGTERM`, `SIGINT`, `SIGHUP`) is not a crash.
 //!
 //! # Research
@@ -54,6 +60,13 @@ impl Guards {
         locked: true,
         blackout: true,
         clipboard_masked: true,
+    };
+
+    /// None of them.
+    pub const NONE: Self = Self {
+        locked: false,
+        blackout: false,
+        clipboard_masked: false,
     };
 
     /// The upper half of every message, so that a stray byte is not taken for one.
@@ -137,7 +150,9 @@ pub struct GuardWatch {
 }
 
 impl GuardWatch {
-    /// Reads what was said since the last call, and returns how things were at last.
+    /// Reads what was said since the last call, and returns how things were at last. Call it all
+    /// the time, not only at the end: a channel that nobody reads fills up, and what is said
+    /// then is lost.
     pub fn latest(&mut self) -> Guards {
         loop {
             // Longer than any message, or a cut one would look right.
@@ -160,46 +175,66 @@ impl GuardWatch {
     }
 }
 
-/// How a compositor starts after a crash; the value of `--after-crash`.
+/// Why there is another compositor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AfterCrash {
-    /// What to put back before anything else.
-    pub guards: Guards,
-    /// Start with the default settings.
-    pub safe_mode: bool,
+pub enum Reason {
+    /// A reload that was asked for.
+    Reload,
+    /// The one before crashed.
+    Crash,
+    /// It crashed again soon: this one starts with the default settings.
+    SafeMode,
 }
 
-impl AfterCrash {
-    /// Its switches and their names.
-    const fn words(self) -> [(&'static str, bool); 4] {
+/// What a compositor takes over from the one before; the value of `--take-over`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakeOver {
+    /// Why it starts.
+    pub reason: Reason,
+    /// What to put back before anything else.
+    pub guards: Guards,
+}
+
+impl TakeOver {
+    /// Whether to start with the default settings.
+    #[must_use]
+    pub const fn safe_mode(self) -> bool {
+        matches!(self.reason, Reason::SafeMode)
+    }
+
+    /// The guards and their names.
+    const fn words(self) -> [(&'static str, bool); 3] {
         [
             ("locked", self.guards.locked),
             ("blackout", self.guards.blackout),
             ("masked", self.guards.clipboard_masked),
-            ("safe", self.safe_mode),
         ]
     }
 
-    /// What to tell the user: a summary and a sentence.
+    /// What to tell the user, if anything: a summary and a sentence.
     #[must_use]
-    pub const fn notice(self) -> (&'static str, &'static str) {
-        if self.safe_mode {
-            (
-                "Trellis crashed twice and runs with its default settings",
-                "Your settings are unchanged. Super+Ctrl+R loads them again.",
-            )
-        } else {
-            (
+    pub const fn notice(self) -> Option<(&'static str, &'static str)> {
+        match self.reason {
+            Reason::Reload => None,
+            Reason::Crash => Some((
                 "Trellis crashed and started again",
                 "Terminals are back. Other programs may have to be opened again.",
-            )
+            )),
+            Reason::SafeMode => Some((
+                "Trellis crashed twice and runs with its default settings",
+                "Your settings are unchanged. Super+Ctrl+R loads them again.",
+            )),
         }
     }
 }
 
-impl fmt::Display for AfterCrash {
+impl fmt::Display for TakeOver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("start")?;
+        f.write_str(match self.reason {
+            Reason::Reload => "reload",
+            Reason::Crash => "crash",
+            Reason::SafeMode => "safe",
+        })?;
         for (word, _) in self.words().into_iter().filter(|(_, on)| *on) {
             write!(f, ",{word}")?;
         }
@@ -207,34 +242,29 @@ impl fmt::Display for AfterCrash {
     }
 }
 
-impl FromStr for AfterCrash {
+impl FromStr for TakeOver {
     type Err = String;
 
     /// Reads what [`Display`](fmt::Display) writes. An unknown word is an error: it could be a
     /// guard that this version does not know.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let mut words = text.split(',');
-        if words.next() != Some("start") {
-            return Err("it must begin with \"start\"".to_owned());
-        }
-        let mut after = Self {
-            guards: Guards {
-                locked: false,
-                blackout: false,
-                clipboard_masked: false,
-            },
-            safe_mode: false,
+        let reason = match words.next() {
+            Some("reload") => Reason::Reload,
+            Some("crash") => Reason::Crash,
+            Some("safe") => Reason::SafeMode,
+            other => return Err(format!("unknown reason {other:?}")),
         };
+        let mut guards = Guards::NONE;
         for word in words {
             match word {
-                "locked" => after.guards.locked = true,
-                "blackout" => after.guards.blackout = true,
-                "masked" => after.guards.clipboard_masked = true,
-                "safe" => after.safe_mode = true,
+                "locked" => guards.locked = true,
+                "blackout" => guards.blackout = true,
+                "masked" => guards.clipboard_masked = true,
                 other => return Err(format!("unknown word {other:?}")),
             }
         }
-        Ok(after)
+        Ok(Self { reason, guards })
     }
 }
 
@@ -243,15 +273,14 @@ impl FromStr for AfterCrash {
 pub struct Crashes(Vec<Instant>);
 
 impl Crashes {
-    /// Notes a crash at `now`. Returns whether the next start is in safe mode, or `None` if
-    /// there shall be none.
-    pub fn note(&mut self, now: Instant) -> Option<bool> {
+    /// Notes a crash at `now`. Returns how to start again, or `None` if that shall not be.
+    pub fn note(&mut self, now: Instant) -> Option<Reason> {
         self.0
             .retain(|then| now.duration_since(*then) < CRASH_WINDOW);
         self.0.push(now);
         match self.0.len() {
-            0 | 1 => Some(false),
-            2 => Some(true),
+            0 | 1 => Some(Reason::Crash),
+            2 => Some(Reason::SafeMode),
             _ => None,
         }
     }
@@ -267,12 +296,6 @@ mod tests {
         (0..8_u8).filter_map(|bits| Guards::from_byte(Guards::MARK | bits))
     }
 
-    const NONE: Guards = Guards {
-        locked: false,
-        blackout: false,
-        clipboard_masked: false,
-    };
-
     #[test]
     fn what_was_said_last_counts_and_silence_means_guarded() -> TestResult {
         let (end, mut watch) = guard_channel()?;
@@ -284,10 +307,10 @@ mod tests {
             assert_eq!(watch.latest(), guards);
         }
         // Several at once, and what was said last is still there after the end.
-        report.tell(NONE);
+        report.tell(Guards::NONE);
         let locked = Guards {
             locked: true,
-            ..NONE
+            ..Guards::NONE
         };
         report.tell(locked);
         drop(report);
@@ -306,8 +329,8 @@ mod tests {
             &[0; 20],
         ] {
             let (end, mut watch) = guard_channel()?;
-            send(end.as_fd(), &[NONE.to_byte()], SendFlags::NOSIGNAL)?;
-            assert_eq!(watch.latest(), NONE);
+            send(end.as_fd(), &[Guards::NONE.to_byte()], SendFlags::NOSIGNAL)?;
+            assert_eq!(watch.latest(), Guards::NONE);
             send(end.as_fd(), nonsense, SendFlags::NOSIGNAL)?;
             assert_eq!(watch.latest(), Guards::ALL, "{nonsense:?}");
         }
@@ -317,11 +340,11 @@ mod tests {
     #[test]
     fn a_full_channel_is_tried_again() -> TestResult {
         let (end, mut watch) = guard_channel()?;
-        while send(end.as_fd(), &[NONE.to_byte()], SendFlags::DONTWAIT).is_ok() {}
+        while send(end.as_fd(), &[Guards::NONE.to_byte()], SendFlags::DONTWAIT).is_ok() {}
         let mut report = GuardReport::new(end);
         report.tell(Guards::ALL);
         assert_eq!(report.told, None);
-        assert_eq!(watch.latest(), NONE);
+        assert_eq!(watch.latest(), Guards::NONE);
         report.tell(Guards::ALL);
         assert_eq!(watch.latest(), Guards::ALL);
         Ok(())
@@ -330,13 +353,13 @@ mod tests {
     #[test]
     fn the_argument_reads_back_and_unknown_words_are_refused() {
         for guards in every_guard() {
-            for safe_mode in [false, true] {
-                let after = AfterCrash { guards, safe_mode };
-                assert_eq!(after.to_string().parse(), Ok(after));
+            for reason in [Reason::Reload, Reason::Crash, Reason::SafeMode] {
+                let over = TakeOver { reason, guards };
+                assert_eq!(over.to_string().parse(), Ok(over));
             }
         }
-        for wrong in ["", "locked", "start,", "start,Locked", "start,frozen"] {
-            assert!(wrong.parse::<AfterCrash>().is_err(), "{wrong:?}");
+        for wrong in ["", "locked", "crash,", "crash,Locked", "crash,frozen"] {
+            assert!(wrong.parse::<TakeOver>().is_err(), "{wrong:?}");
         }
     }
 
@@ -345,12 +368,12 @@ mod tests {
         let start = Instant::now();
         let at = |minutes: u64| start + Duration::from_secs(minutes * 60);
         let mut crashes = Crashes::default();
-        assert_eq!(crashes.note(at(0)), Some(false));
-        assert_eq!(crashes.note(at(1)), Some(true));
+        assert_eq!(crashes.note(at(0)), Some(Reason::Crash));
+        assert_eq!(crashes.note(at(1)), Some(Reason::SafeMode));
         assert_eq!(crashes.note(at(2)), None);
         let mut rare = Crashes::default();
         for hour in 0..5 {
-            assert_eq!(rare.note(at(hour * 60)), Some(false));
+            assert_eq!(rare.note(at(hour * 60)), Some(Reason::Crash));
         }
     }
 }

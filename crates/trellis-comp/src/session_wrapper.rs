@@ -59,7 +59,7 @@ use tracing::{info, warn};
 
 use crate::autostart::live::LiveAutostart;
 use crate::clipboard_process::{KEEPER_BINARY, KeeperProcess};
-use crate::crash_recovery::{AfterCrash, Crashes, GuardWatch, guard_channel};
+use crate::crash_recovery::{Crashes, GuardWatch, Guards, Reason, TakeOver, guard_channel};
 use crate::reload::EXIT_CODE_RELOAD;
 
 /// At most this many reloads within [`RELOAD_BURST_WINDOW`] before the wrapper gives up.
@@ -391,8 +391,8 @@ fn with_channel<K>(
 /// What a compositor is given besides the Wayland socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Extras {
-    /// The channels, and how to start after a crash.
-    Offered(Option<AfterCrash>),
+    /// The channels, and what to take over.
+    Offered(Option<TakeOver>),
     /// Nothing: it did not understand the arguments.
     Withheld,
 }
@@ -442,8 +442,8 @@ fn spawn_drm(
         command.args(["--guard-fd", &channel.as_raw_fd().to_string()]);
         sockets.push(channel.as_fd());
     }
-    if let Extras::Offered(Some(after)) = extras {
-        command.arg(format!("--after-crash={after}"));
+    if let Extras::Offered(Some(over)) = extras {
+        command.arg(format!("--take-over={over}"));
     }
     let child = spawn_compositor(&mut command, &sockets)?;
     drop(sockets);
@@ -526,41 +526,46 @@ fn run_compositors(
 ) -> Result<i32, SessionWrapperError> {
     let mut reloads: Vec<Instant> = Vec::new();
     let mut crashes = Crashes::default();
-    let mut after_crash = None;
+    let mut next = None;
     loop {
         let _ = std::fs::remove_file(marker);
-        let after = after_crash.take();
-        let mut started = spawn(Extras::Offered(after))?;
-        let mut ended = supervise_child(&mut started.child, marker, apps, terminate)?;
-        let mut was_ready = read_ready_marker(marker, started.child.id()).is_some();
-        // After a crash it must know what guards the user, so one that does not understand ends
-        // the session.
-        if ended.code == EXIT_USAGE && started.has_extras && !was_ready && after.is_none() {
+        let over: Option<TakeOver> = next.take();
+        let mut started = spawn(Extras::Offered(over))?;
+        let mut ended = supervise_child(&mut started, marker, apps, terminate)?;
+        // One that does not understand what it must take over could start unlocked, so the
+        // session ends. A blackout is in the checkpoint of a reload too.
+        let may_ignore =
+            over.is_none_or(|over| over.reason == Reason::Reload && !over.guards.locked);
+        if ended.code == EXIT_USAGE && started.has_extras && !ended.was_ready && may_ignore {
             // An older trellis-comp, after going back to an older package.
             warn!("trellis-comp does not know all arguments; starting it with the socket only");
             started = spawn(Extras::Withheld)?;
-            ended = supervise_child(&mut started.child, marker, apps, terminate)?;
-            was_ready = read_ready_marker(marker, started.child.id()).is_some();
+            ended = supervise_child(&mut started, marker, apps, terminate)?;
         }
         let code = ended.code;
+        let guards = started.guards.as_mut().map(GuardWatch::latest);
         if code != i32::from(EXIT_CODE_RELOAD) {
-            after_crash = started
-                .guards
-                .filter(|_| code != 0 && !ended.asked && was_ready)
-                .and_then(|mut watch| {
-                    let safe_mode = crashes.note(Instant::now())?;
-                    let guards = watch.latest();
-                    Some(AfterCrash { guards, safe_mode })
+            next = guards
+                .filter(|_| code != 0 && !ended.asked && ended.was_ready)
+                .and_then(|guards| {
+                    let reason = crashes.note(Instant::now())?;
+                    Some(TakeOver { reason, guards })
                 });
-            let Some(after) = after_crash else {
+            let Some(over) = next else {
                 info!(code, "trellis-comp exited; ending session");
                 return Ok(code);
             };
-            warn!(code, ?after, "trellis-comp crashed; starting it again");
+            warn!(code, %over, "trellis-comp crashed; starting it again");
             apps.compositor_exited(Duration::ZERO);
             on_reload();
             continue;
         }
+        next = guards
+            .filter(|guards| *guards != Guards::NONE)
+            .map(|guards| TakeOver {
+                reason: Reason::Reload,
+                guards,
+            });
         // The marker is in the same folder as the answer to `trellis-reload`.
         let folder = marker.parent().unwrap_or(marker);
         apps.compositor_exited(crate::reload_guard::reloading_for(folder));
@@ -677,32 +682,39 @@ struct Ended {
     code: i32,
     /// Whether it, or the session, was asked to end.
     asked: bool,
+    /// Whether it had been ready.
+    was_ready: bool,
 }
 
-impl From<ExitStatus> for Ended {
-    fn from(status: ExitStatus) -> Self {
+impl Ended {
+    fn new(status: ExitStatus, was_ready: bool) -> Self {
         const HANGUP: i32 = 1;
         const INTERRUPT: i32 = 2;
         const TERMINATE: i32 = 15;
         Self {
             code: status.code().unwrap_or(1),
             asked: matches!(status.signal(), Some(HANGUP | INTERRUPT | TERMINATE)),
+            was_ready,
         }
     }
 }
 
-/// Waits for the compositor `child` to exit, returning how it ended, while starting or
+/// Waits for the compositor `started` to exit, returning how it ended, while starting or
 /// reconciling autostart once it reports ready (see [`ReadyWatch`]) and polling the apps in
 /// between. If `terminate` becomes set, ends the child and returns [`EXIT_TERMINATED`].
 fn supervise_child(
-    child: &mut Child,
+    started: &mut Started,
     marker: &Path,
     apps: &mut dyn SessionApps,
     terminate: &AtomicBool,
 ) -> Result<Ended, SessionWrapperError> {
     let mut watch = ReadyWatch::new(Instant::now());
+    let Started { child, guards, .. } = started;
     let pid = child.id();
     loop {
+        if let Some(guards) = guards {
+            let _ = guards.latest();
+        }
         if terminate.load(Ordering::Acquire) {
             info!("asked to terminate; ending session");
             // The compositor has no `SIGTERM` handler, so nothing is lost by `SIGKILL`.
@@ -711,10 +723,12 @@ fn supervise_child(
             return Ok(Ended {
                 code: EXIT_TERMINATED,
                 asked: true,
+                was_ready: false,
             });
         }
         if let Some(status) = child.try_wait().map_err(io_err("wait for trellis-comp"))? {
-            return Ok(status.into());
+            let was_ready = read_ready_marker(marker, pid).is_some();
+            return Ok(Ended::new(status, was_ready));
         }
         apps.tick();
         if watch.started {
@@ -982,7 +996,7 @@ mod tests {
     /// The start of a compositor that notes how it was started, says it is ready and has `$fd`,
     /// where it says what guards the user.
     const CRASHER: &str = "after=none; for arg; do\n\
-         case $arg in --after-crash=*) after=${arg#*=};; esac\n\
+         case $arg in --take-over=*) after=${arg#*=};; esac\n\
          test \"$last\" = --guard-fd && fd=$arg; last=$arg; done\n\
          echo $after >> DIR/log\n\
          say() { bash -c \"printf '$1' >&$fd\"; }\n\
@@ -995,19 +1009,55 @@ mod tests {
         let crash = |say: &str| format!("{CRASHER}ready\n{say}\nkill -KILL $$");
         let (code, log) = drive_program("crash-open", &crash("say '\\240'"))?;
         assert_eq!(code, 1);
-        assert_eq!(log, ["none", "start", "start,safe"]);
+        assert_eq!(log, ["none", "crash", "safe"]);
         let (_, log) = drive_program("crash-locked", &crash("say '\\240'; say '\\241'"))?;
-        assert_eq!(log, ["none", "start,locked", "start,locked,safe"]);
+        assert_eq!(log, ["none", "crash,locked", "safe,locked"]);
         let (_, log) = drive_program("crash-blackout", &crash("say '\\246'"))?;
         assert_eq!(
             log.get(1).map(String::as_str),
-            Some("start,blackout,masked")
+            Some("crash,blackout,masked")
         );
         // One that said nothing, or nonsense, may have been locked.
         for (name, say) in [("silent", ":"), ("nonsense", "say '\\240'; say 'x'")] {
             let (_, log) = drive_program(name, &crash(say))?;
-            let all = "start,locked,blackout,masked";
+            let all = "crash,locked,blackout,masked";
             assert_eq!(log.get(1).map(String::as_str), Some(all), "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_said_last_counts_however_much_was_said_before()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // More than fits into a channel that nobody reads, then the lock.
+        let busy = format!(
+            "{CRASHER}ready\nbash -c \"for i in {{1..2000}}; do\n\
+             printf '\\\\240' >&$fd || {{ sleep 0.1; printf '\\\\240' >&$fd; }}; done\n\
+             sleep 0.5; printf '\\\\241' >&$fd\" 2>/dev/null\nkill -KILL $$"
+        );
+        let (_, log) = drive_program("busy", &busy)?;
+        assert_eq!(log.get(1).map(String::as_str), Some("crash,locked"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_reload_hands_over_what_guards_the_user() -> Result<(), Box<dyn std::error::Error>> {
+        let reload = |say: &str| {
+            format!(
+                "{CRASHER}ready\nsay '{say}'\n\
+                 test $(wc -l < DIR/log) -lt 2 && exit {EXIT_CODE_RELOAD}\nexit 0"
+            )
+        };
+        for (name, say, expected) in [
+            ("reload-open", "\\240", "none"),
+            ("reload-lock-asked", "\\241", "reload,locked"),
+            ("reload-blackout", "\\246", "reload,blackout,masked"),
+        ] {
+            let (code, log) = drive_program(name, &reload(say))?;
+            assert_eq!(
+                (code, log),
+                (0, vec!["none".to_owned(), expected.to_owned()])
+            );
         }
         Ok(())
     }
