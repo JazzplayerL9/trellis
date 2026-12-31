@@ -649,6 +649,29 @@ fn the_bell_opens_the_history_and_toggles_do_not_disturb() -> TestResult {
 }
 
 #[test]
+fn do_not_disturb_stays_on_over_a_reload() -> TestResult {
+    let mut desk = Desk::start("dnd-reload")?;
+    let status = trellis_proto::stay_awake::status_path(&desk.dir);
+    desk.bar.set_stay_awake_status(&status);
+    let is_on = |d: &Desk| d.notify.read(|c| c.badge().dnd);
+    // What a shell that starts again does: a center that knows nothing of it.
+    let restart = |d: &mut Desk| -> TestResult {
+        let _ = d.notify.with(|c, now| c.set_dnd(now, false));
+        d.bar.set_notifications(Some(d.notify.clone()));
+        d.settle()
+    };
+    restart(&mut desk)?;
+    assert_eq!(is_on(&desk), Some(false));
+    click_bell(&mut desk, RIGHT)?;
+    restart(&mut desk)?;
+    assert_eq!(is_on(&desk), Some(true));
+    click_bell(&mut desk, RIGHT)?;
+    restart(&mut desk)?;
+    assert_eq!(is_on(&desk), Some(false));
+    Ok(())
+}
+
+#[test]
 fn resting_on_the_bell_shows_a_tooltip_in_icon_and_text_style() -> TestResult {
     for style in [BarStyle::Icons, BarStyle::Text] {
         let mut desk = Desk::start("tooltip")?;

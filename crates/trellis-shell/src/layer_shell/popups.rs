@@ -6,7 +6,8 @@
 //! for the on-screen display. [`LayerBarState::sync_popups`] runs on every pass of the bar's
 //! loop ([`crate::bar_loop`]), compares state and redraws only on a change.
 
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::SlotPool;
 use trellis_proto::config::{BarConfig, NotificationPosition, NotificationsConfig, ThemeConfig};
+use trellis_proto::runtime_paths::{verify_private_dir, write_private_atomic};
 use wayland_client::protocol::{wl_shm, wl_surface};
 
 use super::{LayerBarState, MAX_BUFFER_SCALE, TextSource};
@@ -133,6 +135,8 @@ pub(super) struct Popups {
     notify: Option<NotifyHandle>,
     /// Lock state, whether the user is away, and settings last handed to the notification center.
     told: Option<(bool, bool, NotificationsConfig)>,
+    /// Whether the center has do-not-disturb as it was before a reload.
+    dnd_restored: bool,
     /// Center generation, style and output height last drawn.
     drawn: Option<(u64, Style, u32)>,
     badge: Option<Badge>,
@@ -154,6 +158,7 @@ impl Popups {
         Self {
             notify: None,
             told: None,
+            dnd_restored: false,
             drawn: None,
             badge: None,
             cards: None,
@@ -173,6 +178,7 @@ impl Popups {
     pub(super) fn set_notify(&mut self, notify: Option<NotifyHandle>) {
         self.notify = notify;
         self.told = None;
+        self.dnd_restored = false;
         self.drawn = None;
     }
 
@@ -267,6 +273,11 @@ impl Popups {
     }
 }
 
+/// The file that is there while do-not-disturb is on.
+fn dnd_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("trellis").join("do-not-disturb")
+}
+
 /// Anchors of the stack for `position`.
 fn anchor_for(position: NotificationPosition) -> Anchor {
     match position {
@@ -307,6 +318,7 @@ impl LayerBarState {
 
     /// Hands lock state and settings to the center, then redraws the stack if it changed.
     fn sync_cards(&mut self, style: &Style, locked: bool) {
+        self.restore_dnd();
         let told = (locked, self.presence.is_away(), style.notifications.clone());
         if self.popups.told.as_ref() != Some(&told)
             && let Some(notify) = &self.popups.notify
@@ -331,6 +343,43 @@ impl LayerBarState {
             self.popups.drawn = drawn;
             self.popups.view = view;
             self.draw_cards(style, height);
+        }
+    }
+
+    /// Turns do-not-disturb on if it was on before a reload.
+    fn restore_dnd(&mut self) {
+        let (Some(notify), Some(runtime), false) = (
+            &self.popups.notify,
+            &self.runtime_dir,
+            self.popups.dnd_restored,
+        ) else {
+            return;
+        };
+        self.popups.dnd_restored = true;
+        let path = dnd_path(runtime);
+        let ours = path
+            .parent()
+            .is_some_and(|dir| verify_private_dir(dir).is_ok());
+        if ours && path.is_file() {
+            let _ = notify.with(|center, now| center.set_dnd(now, true));
+        }
+    }
+
+    /// Notes do-not-disturb for a reload. The file goes with the session, so that a new login
+    /// always shows notifications.
+    fn note_dnd(&self) {
+        let (Some(notify), Some(runtime)) = (&self.popups.notify, &self.runtime_dir) else {
+            return;
+        };
+        let path = dnd_path(runtime);
+        let done = if notify.read(|center| center.badge().dnd) == Some(true) {
+            write_private_atomic(&path, b"on\n")
+        } else {
+            std::fs::remove_file(&path)
+                .or_else(|err| (err.kind() == ErrorKind::NotFound).then_some(()).ok_or(err))
+        };
+        if let Err(error) = done {
+            tracing::warn!(%error, "do-not-disturb will not be the same after a reload");
         }
     }
 
@@ -525,6 +574,9 @@ impl LayerBarState {
                 BTN_RIGHT => center.toggle_dnd(now),
                 _ => {}
             });
+            if button == BTN_RIGHT {
+                self.note_dnd();
+            }
         }
         on_bell
     }
