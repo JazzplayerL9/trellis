@@ -286,7 +286,7 @@ impl XWaylandShellHandler for HeadlessWaylandState {
 ///
 /// Used to decide whose window it is (X-Resource `LocalClientPID`): `_NET_WM_PID` is optional,
 /// and the client writes it itself.
-fn client_pid(window: &X11Surface) -> Option<i32> {
+pub fn client_pid(window: &X11Surface) -> Option<i32> {
     let pid = window.get_client_pid().ok().filter(|pid| *pid != 0)?;
     i32::try_from(pid).ok()
 }
@@ -436,6 +436,7 @@ impl XwmHandler for HeadlessWaylandState {
         };
         let pid = window.pid().and_then(|p| i32::try_from(p).ok());
         let (may_focus, owner) = self.focus_on_map(client_pid(&window).or(pid), &app_id);
+        let real_pid = client_pid(&window);
         let user_opened = owner.is_none();
         let win_id = if let Some(id) = existing_win_id {
             id
@@ -461,6 +462,7 @@ impl XwmHandler for HeadlessWaylandState {
                     parent_terminal_id: None,
                 },
                 pid,
+                real_pid,
                 may_focus,
             );
             self.note_window_owner(id, owner);

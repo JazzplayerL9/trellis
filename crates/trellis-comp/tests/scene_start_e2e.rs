@@ -1,0 +1,193 @@
+//! `trellis-scene start` end to end on an isolated headless server: the request file, the
+//! programs, a real `foot`, and where the windows go.
+//!
+//! The test runs itself again with a clean environment, because terminals take theirs from the
+//! compositor's process. Skipped where `foot` is not installed.
+
+mod scene_support;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use scene_support::{Scene, TestResult, check};
+use trellis_comp::launcher::program_on_path;
+use trellis_comp::scenes::{May, SceneServer, run_cli};
+use trellis_proto::{LayoutId, TrellisConfig};
+use trellis_test_support::install_executable;
+
+const DIR: &str = "TRELLIS_TEST_SCENE_DIR";
+
+#[test]
+fn a_scene_puts_every_program_on_its_workspace() -> TestResult {
+    let path = std::env::var_os("PATH");
+    if !program_on_path("foot", path.as_deref()) {
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("trellis-scenes-{}", std::process::id()));
+    for sub in ["home", "scenes", "applications"] {
+        std::fs::create_dir_all(dir.join(sub))?;
+    }
+    let done = Command::new(std::env::current_exe()?)
+        .args(["--exact", "inside", "--ignored", "--nocapture"])
+        .env_clear()
+        .env("PATH", path.unwrap_or_default())
+        .env("HOME", dir.join("home"))
+        .env("SHELL", "/bin/sh")
+        .env("TERMINAL", "foot")
+        .env("LANG", "C.UTF-8")
+        .env("TMPDIR", std::env::temp_dir())
+        .env("XDG_RUNTIME_DIR", dir.join("home"))
+        .env(DIR, &dir)
+        .output()?;
+    let _ = std::fs::remove_dir_all(&dir);
+    let said = String::from_utf8_lossy(&done.stdout) + String::from_utf8_lossy(&done.stderr);
+    check(done.status.success() && said.contains("1 passed"), said)
+}
+
+/// The command `trellis-scene ARGS`, with `scenes` answering as in the compositor's loop.
+fn command(
+    desk: &Scene,
+    scenes: &mut SceneServer,
+    dir: &Path,
+    args: &[&str],
+) -> Result<Result<String, String>, Box<dyn std::error::Error>> {
+    let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+    let runtime = desk.socket.parent().ok_or("no folder")?.to_path_buf();
+    let folder = dir.join("scenes");
+    let asking =
+        std::thread::spawn(move || run_cli(&args, &folder, &runtime, Duration::from_secs(10)));
+    while !asking.is_finished() {
+        scenes.tick(&mut *desk.server()?);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(asking.join().map_err(|_| "the command panicked")?)
+}
+
+/// `(app id, tags)` of all windows in tiling order.
+fn windows(desk: &Scene) -> Result<Vec<(String, u16)>, String> {
+    let wm = desk.server()?.wm_state();
+    Ok(wm
+        .windows
+        .iter()
+        .map(|win| (win.app_id.clone(), win.tag_mask))
+        .collect())
+}
+
+fn wait_until(
+    what: &str,
+    mut done: impl FnMut() -> Result<bool, Box<dyn std::error::Error>>,
+) -> TestResult {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !done()? {
+        check(Instant::now() < deadline, format!("waited for {what}"))?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+fn check_focus_and_layout(desk: &Scene) -> TestResult {
+    let server = desk.server()?;
+    let core = &server.state().core;
+    let focused = core
+        .focused_window_id()
+        .and_then(|id| core.window_app_id(id))
+        .map(str::to_owned);
+    let layout = core.primary_output_view().1;
+    drop(server);
+    check(
+        focused.as_deref() == Some("mine"),
+        format!("the focus went to {focused:?}"),
+    )?;
+    check(
+        layout == LayoutId::TILE,
+        "the layout of workspace 2 is on 1",
+    )
+}
+
+#[test]
+#[ignore = "started by the test above, in an environment of its own"]
+fn inside() -> TestResult {
+    let dir = PathBuf::from(std::env::var_os(DIR).ok_or("not started by the test above")?);
+    let log = dir.join("started");
+    let starts = || std::fs::read_to_string(&log).unwrap_or_default();
+    for app in ["slicer", "web", "cad"] {
+        let program = dir.join(app);
+        let script = format!("#!/bin/sh\necho {app} >> {}\n", log.display());
+        install_executable(&program, script.as_bytes())?;
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName={app}\nExec={}\n",
+            program.display()
+        );
+        std::fs::write(dir.join(format!("applications/{app}.desktop")), entry)?;
+    }
+    std::fs::write(
+        dir.join("scenes/print.toml"),
+        "name = \"Print\"\nshow = 1\n\
+         [[workspace]]\nnumber = 1\napps = [\"slicer\"]\n\
+         [[workspace]]\nnumber = 2\napps = [\"web\", \"nonesuch\"]\nlayout = \"monocle\"\n\
+         [[workspace]]\nnumber = 3\napps = [\"cad\"]\n\
+         [[workspace]]\nnumber = 4\nterminals = [\"~\"]\n",
+    )?;
+
+    let mut desk = Scene::start("scenes", TrellisConfig::default())?;
+    let mut scenes = SceneServer::isolated(
+        dir.join("scenes"),
+        vec![dir.join("applications")],
+        dir.join("home"),
+    );
+    let list = command(&desk, &mut scenes, &dir, &["list"])??;
+    check(list == "print  Print\n", list)?;
+    let none = command(&desk, &mut scenes, &dir, &["start", "nonesuch"])?;
+    check(none.is_err(), "a scene that does not exist")?;
+
+    // One program runs already, on the wrong workspace, and has the focus.
+    let _cad = desk.open("cad")?;
+    let mine = desk.open("mine")?;
+    let told = command(&desk, &mut scenes, &dir, &["start", "print"])??;
+    check(
+        told == "Print\nStarting: slicer on 1, web on 2, a terminal on 4\n\
+                 Already there: cad on 3\nDid not work: nonesuch is not installed\n",
+        told,
+    )?;
+    wait_until("the programs", || Ok(starts().lines().count() == 2))?;
+    wait_until("foot", || {
+        Ok(windows(&desk)?.contains(&("foot".to_owned(), 0b1000)))
+    })?;
+
+    // Asked again while they are starting: nothing is started twice.
+    let again = command(&desk, &mut scenes, &dir, &["start", "print"])??;
+    check(!again.contains("Starting:"), again)?;
+
+    let _web = desk.open("web")?;
+    let slicer = desk.open("slicer")?;
+    let now = windows(&desk)?;
+    for (app, tag) in [("slicer", 1), ("web", 2), ("cad", 4), ("mine", 1)] {
+        check(
+            now.contains(&(app.to_owned(), tag)),
+            format!("{app} is not on {tag}: {now:?}"),
+        )?;
+    }
+    check_focus_and_layout(&desk)?;
+    // The master: on the left, also after another window opened.
+    let _later = desk.open("later")?;
+    let left = desk.geometry("slicer")?.x;
+    for app in ["mine", "later"] {
+        check(desk.geometry(app)?.x > left, format!("{app} is the master"))?;
+    }
+
+    // And again with everything open.
+    let again = command(&desk, &mut scenes, &dir, &["start", "print"])??;
+    check(!again.contains("Starting:"), again)?;
+    // A named pipe under the name of a scene is refused, not waited for.
+    let made = Command::new("mkfifo")
+        .arg(dir.join("scenes/pipe.toml"))
+        .status()?;
+    check(made.success(), "mkfifo")?;
+    let refused = scenes.start(&mut *desk.server()?, "pipe", May::ALL);
+    check(refused.is_err(), "a pipe was read")?;
+    check(starts().lines().count() == 2, starts())?;
+    desk.close(&slicer)?;
+    desk.close(&mine)?;
+    Ok(())
+}

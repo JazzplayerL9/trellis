@@ -76,6 +76,9 @@ impl SupervisorBroker {
                     "you can only start applications that are installed for the whole system.",
                 );
             }
+            DesktopAction::StartScene { .. } => {
+                return refuse(ActionErrorCode::NotAllowed, "you cannot start scenes.");
+            }
             DesktopAction::Arrange(to)
                 if !undo && to.master_pct.is_some_and(|pct| pct % WIDTH_STEP != 0) =>
             {

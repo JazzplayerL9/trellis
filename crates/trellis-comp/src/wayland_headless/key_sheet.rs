@@ -91,6 +91,23 @@ pub(super) fn terminal_programs() -> Vec<String> {
         .collect()
 }
 
+/// What the windows of [`terminal_programs`] are called, in lower case.
+pub fn terminal_names() -> Vec<String> {
+    let name = |program: String| {
+        let name = std::path::Path::new(&program).file_name()?;
+        Some(name.to_str()?.to_lowercase())
+    };
+    let other = [
+        "footclient",
+        "org.kde.konsole",
+        "org.wezfurlong.wezterm",
+        "com.mitchellh.ghostty",
+    ];
+    let mut names: Vec<String> = terminal_programs().into_iter().filter_map(name).collect();
+    names.extend(other.map(str::to_owned));
+    names
+}
+
 impl HeadlessWaylandServer {
     /// Overrides the program started for the shortcut list (default: `trellis-shell` from
     /// `PATH`). Tests use it to run the binary under test.

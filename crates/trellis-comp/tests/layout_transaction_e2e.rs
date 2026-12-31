@@ -357,3 +357,27 @@ fn floating_note_never_starts_a_transaction() -> TestResult {
     expect_absent(&scene.frame()?, BLUE, "the closed note")?;
     Ok(())
 }
+
+/// `wl-paste` opens a window that never draws; the bar must not show its title.
+#[test]
+fn the_bar_does_not_name_a_window_before_it_has_drawn() -> TestResult {
+    let mut desk = Scene::start("bar-focus", TrellisConfig::default())?;
+    let editor = desk.open("editor")?;
+    desk.answer(&editor, 0xff20_4060)?;
+    let named = |desk: &Scene| -> Result<Option<String>, String> {
+        let wm = desk.server()?.wm_state_for_bar();
+        let mut windows = wm.windows.into_iter();
+        Ok(windows
+            .find(|win| Some(win.id) == wm.focused_window_id)
+            .map(|win| win.app_id))
+    };
+    assert_eq!(named(&desk)?.as_deref(), Some("editor"));
+    let paste = desk.open("wl-paste")?;
+    assert_eq!(named(&desk)?.as_deref(), Some("editor"));
+    desk.close(&paste)?;
+    assert_eq!(named(&desk)?.as_deref(), Some("editor"));
+    let real = desk.open("viewer")?;
+    desk.answer(&real, 0xff60_4020)?;
+    assert_eq!(named(&desk)?.as_deref(), Some("viewer"));
+    Ok(())
+}

@@ -357,6 +357,11 @@ pub enum DesktopAction {
         /// Desktop-file id without `.desktop` (`firefox`, `org.kde.dolphin`).
         app_id: String,
     },
+    /// Start one of the user's scenes ([`crate::scene`]).
+    StartScene {
+        /// Its file's name without `.toml`.
+        scene: String,
+    },
     /// Open a document in the user's default application for it. The compositor decides whether
     /// it is one, and whether it is in a trusted folder; the user may be asked first. So this is
     /// not handed to the compositor as it is, but as [`crate::documents::DocumentStep`]s.
@@ -412,7 +417,7 @@ impl DesktopAction {
             Self::MoveWindow(_) => ActionGroup::Move,
             Self::SwitchTag(_) => ActionGroup::Tags,
             Self::Arrange(_) => ActionGroup::Arrange,
-            Self::LaunchApp { .. } => ActionGroup::Launch,
+            Self::LaunchApp { .. } | Self::StartScene { .. } => ActionGroup::Launch,
             Self::OpenDocument { .. } | Self::OpenWith { .. } => ActionGroup::Open,
             Self::CloseWindow { .. } => ActionGroup::Close,
             Self::SetVolume { .. } => ActionGroup::Volume,
@@ -434,6 +439,9 @@ impl DesktopAction {
             Self::LaunchApp { app_id } if !crate::desktop_apps::is_app_id(app_id) => invalid(
                 "That is not an application id. Call list_apps and use one of its ids; commands \
                  and paths cannot be launched.",
+            ),
+            Self::StartScene { scene } if !crate::scene::is_scene_id(scene) => invalid(
+                "A scene's name is lower-case letters, digits and dashes, as in 3d-printing.",
             ),
             Self::OpenDocument { path } | Self::OpenWith { path, .. }
                 if !is_document_path(path) =>
@@ -459,6 +467,7 @@ impl DesktopAction {
             Self::FocusWindow { .. }
             | Self::CloseWindow { .. }
             | Self::LaunchApp { .. }
+            | Self::StartScene { .. }
             | Self::OpenDocument { .. }
             | Self::SetVolume { .. }
             | Self::SetBrightness { .. }
@@ -481,7 +490,7 @@ impl DesktopAction {
     /// This action as the audit log records it. The application id, the output name and a
     /// document's path are the only text in an action, and could be anything the model has read,
     /// so each is replaced by `(unknown)` unless `is_app` or `is_output` knows it, or, for a
-    /// path, unless it was opened (`done`). ([`Self::validate`] lets only known names and options
+    /// path or a scene, unless it was opened (`done`). ([`Self::validate`] lets only known names and options
     /// into [`Self::OpenWith`].)
     #[must_use]
     pub fn for_log(
@@ -493,7 +502,11 @@ impl DesktopAction {
         let mut action = self.clone();
         match &mut action {
             Self::LaunchApp { app_id } if !is_app(app_id) => UNKNOWN_NAME.clone_into(app_id),
-            Self::OpenDocument { path } | Self::OpenWith { path, .. } if !done => {
+            Self::OpenDocument { path }
+            | Self::OpenWith { path, .. }
+            | Self::StartScene { scene: path }
+                if !done =>
+            {
                 UNKNOWN_NAME.clone_into(path);
             }
             Self::SwitchTag(TagView {

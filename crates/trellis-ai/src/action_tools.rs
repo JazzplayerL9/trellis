@@ -39,6 +39,7 @@ const TOOLS: &[(&str, ActionGroup)] = &[
     ("arrange", ActionGroup::Arrange),
     ("list_apps", ActionGroup::Launch),
     ("launch_app", ActionGroup::Launch),
+    ("start_scene", ActionGroup::Launch),
     ("open_document", ActionGroup::Open),
     ("open_with", ActionGroup::Open),
     ("set_volume", ActionGroup::Volume),
@@ -197,6 +198,16 @@ fn system_spec(name: &str) -> Option<Spec> {
                 "description": "An id from list_apps, such as org.kde.dolphin." } }),
             json!(["app_id"]),
         ),
+        "start_scene" => (
+            "Start a scene",
+            "Set the desktop up for a kind of work: the programs and terminals the user wrote \
+             down for it, each on its tag. What runs already is moved there, nothing is closed. If \
+             the name is wrong the answer lists the scenes there are, so just try the likely one. \
+             You cannot make or change scenes. Start one only when the user asked for it.",
+            json!({ "scene": { "type": "string", "maxLength": 64,
+                "description": "The scene's name, such as 3d-printing." } }),
+            json!(["scene"]),
+        ),
         "open_document" => (
             "Open a document",
             "Open a document in the user's default application for it: plain text, Markdown, CSV, \
@@ -322,6 +333,12 @@ struct LaunchArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SceneArgs {
+    scene: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PercentArgs {
     percent: u8,
 }
@@ -396,6 +413,10 @@ pub fn action(tool: &str, args: &Value) -> Result<DesktopAction, String> {
         "launch_app" => {
             let LaunchArgs { app_id } = parse(args)?;
             DesktopAction::LaunchApp { app_id }
+        }
+        "start_scene" => {
+            let SceneArgs { scene } = parse(args)?;
+            DesktopAction::StartScene { scene }
         }
         "open_document" => {
             let OpenArgs { path } = parse(args)?;
@@ -513,9 +534,12 @@ mod tests {
     fn only_allowed_groups_are_offered() {
         let names = |groups: &[ActionGroup]| tool_names(groups).collect::<Vec<_>>();
         assert_eq!(names(&[]), Vec::<&str>::new());
-        assert_eq!(names(&[ActionGroup::Launch]), ["list_apps", "launch_app"]);
+        assert_eq!(
+            names(&[ActionGroup::Launch]),
+            ["list_apps", "launch_app", "start_scene"]
+        );
         let default = names(&ActionGroup::DEFAULT);
-        assert_eq!(default.len(), 17);
+        assert_eq!(default.len(), 18);
         assert!(!default.contains(&"close_window"));
         assert!(!default.contains(&"run_in_terminal"));
     }
@@ -561,6 +585,7 @@ mod tests {
             ("switch_tag", json!({ "tag": 1 })),
             ("arrange", json!({ "master_count": 2 })),
             ("launch_app", json!({ "app_id": "foot" })),
+            ("start_scene", json!({ "scene": "3d-printing" })),
             ("open_document", json!({ "path": "~/Projects/a.md" })),
             ("open_with", json!({ "app_id": "foot", "path": "~/a" })),
             ("set_volume", json!({ "percent": 0 })),
@@ -599,6 +624,8 @@ mod tests {
             ),
             ("launch_app", json!({ "app_id": "/bin/sh" })),
             ("launch_app", json!({ "app_id": "../sh" })),
+            ("start_scene", json!({ "scene": "../sh" })),
+            ("start_scene", json!({ "scene": "" })),
             ("launch_app", json!({ "app_id": "" })),
             (
                 "launch_app",

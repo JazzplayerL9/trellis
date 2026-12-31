@@ -68,6 +68,7 @@ use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component
 use crate::launcher::program_on_path;
 use crate::open_document::handler::Handlers;
 use crate::open_document::{self, Opening, create_workspace};
+use crate::scenes::SceneServer;
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::tags::TagMask;
 use crate::terminal_app::{RUN_IN_TERMINAL_FLAG, RUNNER_PROGRAM};
@@ -102,6 +103,8 @@ pub struct ActionServer {
     running: Vec<LevelChange>,
     /// The user's home and default applications, when documents may be opened.
     documents: Option<(PathBuf, Handlers)>,
+    /// The user's scenes.
+    scenes: Option<SceneServer>,
 }
 
 /// A volume or brightness change whose tool is still running.
@@ -133,6 +136,7 @@ impl ActionServer {
             brightness_tool: None,
             running: Vec::new(),
             documents: None,
+            scenes: None,
         }
     }
 
@@ -157,6 +161,7 @@ impl ActionServer {
                 .map(PathBuf::from)
                 .filter(|home| home.is_absolute())
                 .map(|home| (home, Handlers::live(application_dirs()))),
+            scenes: SceneServer::live(),
         }
     }
 
@@ -172,6 +177,13 @@ impl ActionServer {
     #[must_use]
     pub fn with_documents(mut self, home: PathBuf, handlers: Handlers) -> Self {
         self.documents = Some((home, handlers));
+        self
+    }
+
+    /// Starts scenes with `scenes` (tests: from a temporary folder).
+    #[must_use]
+    pub fn with_scenes(mut self, scenes: SceneServer) -> Self {
+        self.scenes = Some(scenes);
         self
     }
 
@@ -191,12 +203,15 @@ impl ActionServer {
         !self.running.is_empty()
     }
 
-    /// Carries out the actions waiting on `bridge` and answers the finished ones. Call it once
-    /// per frame.
+    /// Carries out the actions waiting on `bridge` and answers the finished ones, and starts the
+    /// scene `trellis-scene` asked for. Call it once per frame.
     ///
     /// The new window state is published before the answer, so whoever asked sees it in the
     /// next snapshot.
     pub fn tick(&mut self, server: &mut HeadlessWaylandServer, bridge: &mut SupervisorBridge) {
+        if let Some(scenes) = &mut self.scenes {
+            scenes.tick(server);
+        }
         let mut answers: Vec<(u64, ActionResult)> = Vec::new();
         for request in bridge.take_actions() {
             let request = match request {
@@ -233,7 +248,7 @@ impl ActionServer {
             tracing::warn!(error = %err, "flushing clients after an AI action failed");
         }
         let privacy = server.state().core.privacy_gate().state();
-        bridge.publish_if_changed(&server.wm_state(), &privacy);
+        bridge.publish_if_changed(&server.wm_state_for_bar(), &privacy);
         for (id, result) in answers {
             bridge.answer(id, result);
         }
@@ -255,6 +270,7 @@ impl ActionServer {
         }
         match action {
             DesktopAction::LaunchApp { app_id } => Step::Done(self.launch(server, app_id)),
+            DesktopAction::StartScene { scene } => Step::Done(self.start_scene(server, scene)),
             DesktopAction::CloseWindow { window_id }
                 if server.state().core.has_window(*window_id)
                     && !server.state().core.is_on_display(*window_id) =>
@@ -308,6 +324,17 @@ impl ActionServer {
                 Step::Done(result)
             }
         }
+    }
+
+    fn start_scene(&mut self, server: &mut HeadlessWaylandServer, id: &str) -> ActionResult {
+        let started = self
+            .scenes
+            .as_mut()
+            .ok_or_else(|| "There are no scenes here.".to_owned())
+            .and_then(|scenes| scenes.start_or_list(server, id));
+        started
+            .map(|text| done(text, None))
+            .map_err(|text| ActionError::new(ActionErrorCode::NotFound, text))
     }
 
     fn launch(&mut self, server: &mut HeadlessWaylandServer, app_id: &str) -> ActionResult {
@@ -451,11 +478,11 @@ enum Launch<'a> {
 }
 
 /// The terminal `Terminal=true` applications run in, as for `Super+R`'s fallback launcher.
-const TERMINAL: &str = "foot";
+pub(crate) const TERMINAL: &str = "foot";
 
 /// The full command line for `app`. With `sessions`, a terminal program runs in a shpool session
 /// ([`crate::terminal_app`]).
-fn app_command(app: &InstalledApp, wrapper: &[String], sessions: bool) -> Vec<String> {
+pub(crate) fn app_command(app: &InstalledApp, wrapper: &[String], sessions: bool) -> Vec<String> {
     let mut argv = wrapper.to_vec();
     if app.terminal && sessions {
         argv.extend([
@@ -477,18 +504,24 @@ const SCOPE_PREFIX: &str = "app-trellisai-";
 /// The AI scope process `pid` runs in, if it does.
 #[must_use]
 pub fn scope_of_process(pid: i32) -> Option<String> {
-    scope_in_cgroup(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
+    scope_of_process_named(pid, SCOPE_PREFIX)
 }
 
-/// The AI scope in the contents of a `/proc/PID/cgroup` (cgroup v2, the `0::` line).
-fn scope_in_cgroup(contents: &str) -> Option<String> {
+/// The scope whose name begins with `prefix` that process `pid` runs in, if it does.
+pub(crate) fn scope_of_process_named(pid: i32, prefix: &str) -> Option<String> {
+    let contents = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    scope_in_cgroup(&contents, prefix)
+}
+
+/// The scope in the contents of a `/proc/PID/cgroup` (cgroup v2, the `0::` line).
+fn scope_in_cgroup(contents: &str, prefix: &str) -> Option<String> {
     contents
         .lines()
         .find_map(|line| line.strip_prefix("0::"))?
         .split('/')
         .find(|part| {
             part.strip_suffix(".scope")
-                .is_some_and(|name| name.starts_with(SCOPE_PREFIX))
+                .is_some_and(|name| name.starts_with(prefix))
         })
         .map(str::to_owned)
 }
@@ -500,7 +533,7 @@ fn scope_name(app_id: &str, random: u64) -> String {
     )
 }
 
-fn app_env(server: &HeadlessWaylandServer) -> BTreeMap<String, String> {
+pub(crate) fn app_env(server: &HeadlessWaylandServer) -> BTreeMap<String, String> {
     let mut env = session_env(
         std::env::vars_os(),
         server.socket_name(),
@@ -603,6 +636,7 @@ fn change_windows(core: &mut CompositorCore, action: &DesktopAction) -> ActionRe
         DesktopAction::SwitchTag(view) => switch_tag(core, view),
         DesktopAction::Arrange(arrangement) => arrange(core, arrangement),
         DesktopAction::LaunchApp { .. }
+        | DesktopAction::StartScene { .. }
         | DesktopAction::OpenDocument { .. }
         | DesktopAction::OpenWith { .. }
         | DesktopAction::CloseWindow { .. }

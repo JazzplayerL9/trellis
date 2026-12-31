@@ -75,7 +75,7 @@ place of `Super`:
 
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
-    trellis-clip trellis-night \
+    trellis-clip trellis-night trellis-scene \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
     trellis-workbench-mcp trellis-printer-link trellis-settings \
     trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
@@ -235,6 +235,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Startup programs, polkit agent | Tested; not confirmed on hardware |
 | Day and night wallpaper | Night picture and colours seen on hardware; the change at sunrise and sunset only tested |
 | Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`) | Warm and neutral by command seen on hardware; the change at sunset and sunrise only tested; off by default; new |
+| Scenes: programs for one kind of work, each on its workspace (`trellis-scene`, or ask the AI) | Tested, not yet used on hardware; new |
 | Rounded corners, shadows, animations | Run on hardware; windows drawn by the GPU not checked separately |
 | Partial redraws (only changed parts are copied to the GPU) | Runs on hardware, just merged |
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
@@ -399,7 +400,7 @@ repository offers it, or by asking for a private contact in an issue without det
 
 | Crate | What it is |
 | :-- | :-- |
-| `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake` and `trellis-night`. |
+| `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake`, `trellis-night` and `trellis-scene`. |
 | `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, reads battery and audio. |
 | `trellis-shell` | Everything you see besides windows: bar, chat panel, note popup, drawer, widgets, and what the crates in the next row draw or do. Also `trellis-safe-shell`. |
 | `trellis-lock`, `trellis-tray`, `trellis-notify`, `trellis-draw` | The lock screen (also a program), the system tray, the notification service, and the drawing of text and shapes. Each works without the rest and has an example. |

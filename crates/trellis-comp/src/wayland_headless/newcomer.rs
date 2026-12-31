@@ -60,6 +60,14 @@ impl HeadlessWaylandState {
         self.toplevels.values().find_map(|t| t.newcomer)
     }
 
+    /// `focused`, or the window that had the focus before it if it is a newcomer.
+    pub(super) fn focus_to_show(&self, focused: Option<u64>) -> Option<u64> {
+        let mut all = self.toplevels.values();
+        all.find(|t| Some(t.window_id) == focused)
+            .and_then(|t| t.newcomer)
+            .map_or(focused, |wait| wait.focused_before)
+    }
+
     /// Whether window `id` is not to be told a new size yet: it is in the tiled layout on
     /// screen, and a newcomer beside it has not drawn.
     pub(super) fn holds_neighbour(&self, id: u64) -> bool {

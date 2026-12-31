@@ -1,0 +1,382 @@
+//! Scenes: a named set of programs, each on its workspace.
+//!
+//! A scene is a plain file, `~/.config/trellis/scenes/<id>.toml`, which works without the AI:
+//!
+//! ```toml
+//! name = "3D printing"
+//! show = 1                                     # the workspace to look at afterwards
+//!
+//! [[workspace]]
+//! number = 1
+//! layout = "monocle"                           # optional
+//! apps = ["com.orcaslicer.OrcaSlicer", "org.gnome.Calculator"]
+//! master = "com.orcaslicer.OrcaSlicer"         # the first one if left out
+//!
+//! [[workspace]]
+//! number = 4
+//! terminals = ["~/Projects"]                   # one terminal in each folder
+//! ```
+//!
+//! It names installed applications (by desktop-file id) and folders, never a command line, so
+//! starting one can do no more than the launcher.
+//!
+//! # Research (Rule #5; behaviour only)
+//! - **i3/sway** `append_layout` and **Hyprland** `exec [workspace 2 silent]`: a program belongs
+//!   to a workspace, whatever is shown when its window comes. i3 matches the window by its
+//!   properties, Hyprland by the process it started; Trellis knows it by its systemd scope.
+//! - **tmuxinator** (MIT): one readable file for each project, started by its name.
+//! - **KDE Activities**: separate worlds that have to be set up by hand. A scene uses the
+//!   workspaces there are.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::desktop_apps::is_app_id;
+use crate::error::ProtoError;
+use crate::layout_id::LayoutId;
+use crate::runtime_paths::read_capped;
+
+/// The most programs and terminals one scene starts.
+pub const MAX_SCENE_STARTS: usize = 24;
+/// The largest scene file read.
+const MAX_FILE_BYTES: u64 = 64 * 1024;
+/// The most scene files listed.
+const MAX_SCENES: usize = 100;
+const MAX_NAME_CHARS: usize = 60;
+const MAX_ID_BYTES: usize = 64;
+
+/// A scene, as its file has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scene {
+    /// What the user calls it.
+    pub name: String,
+    /// The workspace shown when it has started; the one shown before if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<u8>,
+    /// What belongs where.
+    #[serde(rename = "workspace")]
+    pub workspaces: Vec<SceneWorkspace>,
+}
+
+/// One workspace of a [`Scene`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneWorkspace {
+    /// `1..=9`.
+    pub number: u8,
+    /// Its layout; unchanged if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<LayoutId>,
+    /// Desktop-file ids of applications.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
+    /// Folders to open a terminal in: absolute, or below the home folder (`~`, `~/…`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminals: Vec<String>,
+    /// Which of them has the master area: one of [`Self::apps`], or [`TERMINAL`] for the first
+    /// terminal. The first application if absent, or else the first terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master: Option<String>,
+}
+
+/// What [`SceneWorkspace::master`] calls a terminal.
+pub const TERMINAL: &str = "terminal";
+
+impl SceneWorkspace {
+    /// What has the master area: an application id or [`TERMINAL`]. `None` if nothing opens here.
+    #[must_use]
+    pub fn master(&self) -> Option<&str> {
+        let terminal = || (!self.terminals.is_empty()).then_some(TERMINAL);
+        self.master
+            .as_deref()
+            .or_else(|| self.apps.first().map(String::as_str))
+            .or_else(terminal)
+    }
+}
+
+fn wrong(field: impl Into<String>, reason: impl Into<String>) -> ProtoError {
+    ProtoError::Validation {
+        field: field.into(),
+        reason: reason.into(),
+    }
+}
+
+impl Scene {
+    /// Reads a scene from the text of its file.
+    ///
+    /// # Errors
+    /// [`ProtoError`] naming what is wrong and where.
+    pub fn parse(text: &str) -> Result<Self, ProtoError> {
+        let scene: Self = toml::from_str(text)?;
+        scene.validate()?;
+        Ok(scene)
+    }
+
+    /// Checks everything that can be checked without looking at the computer.
+    ///
+    /// # Errors
+    /// [`ProtoError::Validation`] naming the first field that is wrong.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        let name = self.name.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_NAME_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err(wrong(
+                "name",
+                format!("a name of 1 to {MAX_NAME_CHARS} characters in one line is needed"),
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for (index, place) in self.workspaces.iter().enumerate() {
+            let field = |of: &str| format!("workspace[{index}].{of}");
+            if !(1..=9).contains(&place.number) {
+                return Err(wrong(field("number"), "workspaces are numbered 1 to 9"));
+            }
+            if !seen.insert(place.number) {
+                let reason = format!("workspace {} is there twice", place.number);
+                return Err(wrong(field("number"), reason));
+            }
+            if let Some(app) = place.apps.iter().find(|app| !is_app_id(app)) {
+                let reason = format!(
+                    "{app:?} is no application id, the name of its .desktop file without the ending"
+                );
+                return Err(wrong(field("apps"), reason));
+            }
+            if let Some(folder) = place.terminals.iter().find(|f| !is_folder_text(f)) {
+                let reason = format!("{folder:?} must begin with / or ~/ and have no .. in it");
+                return Err(wrong(field("terminals"), reason));
+            }
+            if let Some(master) = &place.master
+                && !place.apps.contains(master)
+                && (master != TERMINAL || place.terminals.is_empty())
+            {
+                let reason = format!("{master:?} is not among what opens on this workspace");
+                return Err(wrong(field("master"), reason));
+            }
+        }
+        if self.starts() == 0 || self.starts() > MAX_SCENE_STARTS {
+            return Err(wrong(
+                "workspace",
+                format!("a scene starts 1 to {MAX_SCENE_STARTS} programs and terminals"),
+            ));
+        }
+        if self.show.is_some_and(|number| !(1..=9).contains(&number)) {
+            return Err(wrong("show", "workspaces are numbered 1 to 9"));
+        }
+        Ok(())
+    }
+
+    /// How many programs and terminals it has.
+    #[must_use]
+    pub fn starts(&self) -> usize {
+        let each = |place: &SceneWorkspace| place.apps.len().saturating_add(place.terminals.len());
+        self.workspaces.iter().map(each).sum()
+    }
+}
+
+fn is_folder_text(text: &str) -> bool {
+    let below_home = text == "~" || text.starts_with("~/");
+    (below_home || text.starts_with('/'))
+        && !text.chars().any(char::is_control)
+        && !Path::new(text)
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+}
+
+/// The folder that `text` in [`SceneWorkspace::terminals`] means.
+#[must_use]
+pub fn folder_path(text: &str, home: &Path) -> PathBuf {
+    text.strip_prefix('~').map_or_else(
+        || PathBuf::from(text),
+        |rest| home.join(rest.trim_start_matches('/')),
+    )
+}
+
+/// Whether `id` can name a scene: the name of its file without `.toml`.
+#[must_use]
+pub fn is_scene_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_BYTES
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// Where scene files are, below the configuration folder (`~/.config/trellis`).
+#[must_use]
+pub fn scenes_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("scenes")
+}
+
+/// Reads the scene `id` from `dir`.
+///
+/// # Errors
+/// [`ProtoError`] if there is none, it cannot be read, or it is not valid.
+pub fn load(dir: &Path, id: &str) -> Result<Scene, ProtoError> {
+    if !is_scene_id(id) {
+        return Err(wrong("scene", format!("{id:?} is no name of a scene")));
+    }
+    let path = dir.join(format!("{id}.toml"));
+    let text = read_capped(&path, MAX_FILE_BYTES)
+        .map_err(|err| wrong("scene", format!("{}: {err}", path.display())))?;
+    Scene::parse(&text)
+}
+
+/// The ids of the scene files in `dir`, sorted. None if there is no such folder.
+#[must_use]
+pub fn list(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let ids: BTreeSet<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter_map(|name| Some(name.strip_suffix(".toml")?.to_owned()))
+        .filter(|id| is_scene_id(id))
+        .collect();
+    ids.into_iter().take(MAX_SCENES).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const PRINTING: &str = r#"
+name = "3D printing"
+show = 1
+[[workspace]]
+number = 1
+layout = "monocle"
+apps = ["com.orcaslicer.OrcaSlicer"]
+[[workspace]]
+number = 2
+apps = ["brave-browser"]
+[[workspace]]
+number = 4
+terminals = ["~", "/srv/prints"]
+"#;
+
+    #[test]
+    fn a_scene_reads_and_writes() -> TestResult {
+        let scene = Scene::parse(PRINTING)?;
+        assert_eq!((scene.starts(), scene.show), (4, Some(1)));
+        let first = scene.workspaces.first().ok_or("no workspace")?;
+        assert_eq!(first.layout, Some(LayoutId::MONOCLE));
+        let masters: Vec<_> = scene
+            .workspaces
+            .iter()
+            .map(SceneWorkspace::master)
+            .collect();
+        let expected = ["com.orcaslicer.OrcaSlicer", "brave-browser", TERMINAL];
+        assert_eq!(masters, expected.map(Some));
+        let named = PRINTING.replace("[\"brave-browser\"]", "[\"a\", \"b\"]\nmaster = \"b\"");
+        let named = Scene::parse(&named)?;
+        let second = named.workspaces.get(1).ok_or("no second")?;
+        assert_eq!(second.master(), Some("b"));
+        assert_eq!(Scene::parse(&toml::to_string(&scene)?)?, scene);
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_wrong_is_named() {
+        let with = |place: &str| format!("name = \"x\"\n[[workspace]]\n{place}\n");
+        for (text, field) in [
+            (PRINTING.replace("3D printing", " "), "name"),
+            (
+                with("number = 1\napps = [\"a\"]\nmaster = \"b\""),
+                "workspace[0].master",
+            ),
+            (
+                with("number = 1\napps = [\"a\"]\nmaster = \"terminal\""),
+                "workspace[0].master",
+            ),
+            (PRINTING.replace("3D printing", "a\\nb"), "name"),
+            (PRINTING.replace("show = 1", "show = 10"), "show"),
+            (
+                PRINTING.replace("number = 2", "number = 1"),
+                "workspace[1].number",
+            ),
+            (
+                with("number = 0\nterminals = [\"~\"]"),
+                "workspace[0].number",
+            ),
+            (with("number = 1"), "workspace"),
+            (
+                with("number = 1\napps = [\"../evil\"]"),
+                "workspace[0].apps",
+            ),
+            (with("number = 1\napps = [\"-x\"]"), "workspace[0].apps"),
+            (
+                with("number = 1\nterminals = [\"prints\"]"),
+                "workspace[0].terminals",
+            ),
+            (
+                with("number = 1\nterminals = [\"~other\"]"),
+                "workspace[0].terminals",
+            ),
+            (
+                with("number = 1\nterminals = [\"~/../x\"]"),
+                "workspace[0].terminals",
+            ),
+            (
+                with(&format!(
+                    "number = 1\nterminals = [{}]",
+                    "\"~\",".repeat(25)
+                )),
+                "workspace",
+            ),
+        ] {
+            let named = match Scene::parse(&text) {
+                Err(ProtoError::Validation { field, .. }) => field,
+                other => format!("{other:?}"),
+            };
+            assert_eq!(named, field, "{text}");
+        }
+        // No command can be smuggled in.
+        assert!(Scene::parse(&with("number = 1\ncommands = [\"rm\"]")).is_err());
+    }
+
+    #[test]
+    fn folders_and_ids() {
+        let home = Path::new("/home/someone");
+        assert_eq!(folder_path("~", home), home);
+        assert_eq!(folder_path("~/a b", home), home.join("a b"));
+        assert_eq!(folder_path("/srv", home), Path::new("/srv"));
+        for (id, valid) in [
+            ("3d-printing", true),
+            ("a_1", true),
+            ("", false),
+            ("-x", false),
+            ("../x", false),
+            ("A", false),
+            ("a.b", false),
+        ] {
+            assert_eq!(is_scene_id(id), valid, "{id}");
+        }
+        assert!(!is_scene_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn files_are_listed_and_loaded() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("trellis-scenes-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder.toml"))?;
+        std::fs::write(dir.join("printing.toml"), PRINTING)?;
+        std::fs::write(dir.join("Not One.toml"), "")?;
+        std::fs::write(dir.join("notes.txt"), "")?;
+        std::fs::write(dir.join("large.toml"), "#".repeat(70_000))?;
+        assert_eq!(list(&dir), ["folder", "large", "printing"]);
+        assert_eq!(load(&dir, "printing")?.name, "3D printing");
+        for id in ["folder", "large", "missing", "../printing"] {
+            assert!(load(&dir, id).is_err(), "{id}");
+        }
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(list(&dir), [""; 0]);
+        Ok(())
+    }
+}

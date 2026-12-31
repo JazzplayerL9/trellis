@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use trellis_comp::ai_actions::ActionServer;
 use trellis_comp::open_document::handler::Handlers;
+use trellis_comp::scenes::SceneServer;
 use trellis_comp::supervisor_bridge::SupervisorBridge;
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::{ActionGroup, ClientRole, TrellisConfig, WmState};
@@ -97,6 +98,11 @@ impl Desktop {
                 dir.join("home"),
                 Handlers::new(&[], vec![dir.join("data/applications")]),
             )
+            .with_scenes(SceneServer::isolated(
+                dir.join("scenes"),
+                vec![dir.join("data/applications")],
+                dir.join("home"),
+            ))
             .with_level_tools(levels.clone(), levels);
         let mut bridge = SupervisorBridge::spawn(socket.clone());
         let srv = Arc::new(Mutex::new(server));
@@ -666,6 +672,8 @@ fn hostile_calls_change_nothing() -> TestResult {
         ("launch_app", json!({ "app_id": "term; touch x" })),
         ("launch_app", json!({ "app_id": "unknown" })),
         ("launch_app", json!({ "app_id": "term", "args": ["x"] })),
+        ("start_scene", json!({ "scene": "../scenes/work" })),
+        ("start_scene", json!({ "scene": "work", "apps": ["term"] })),
         ("focus_window", json!({ "window_id": 4242 })),
         ("focus_window", json!({ "window_id": "1 OR 1" })),
         ("move_window", json!({ "window_id": browser, "tag": 99 })),
@@ -680,6 +688,56 @@ fn hostile_calls_change_nothing() -> TestResult {
     assert!(reason.contains("[ai.actions]"), "{reason}");
     assert_eq!(desktop.wm()?, before);
     assert!(!launched.exists());
+    Ok(())
+}
+
+#[test]
+fn a_scene_starts_by_its_name_and_a_wrong_name_lists_them() -> TestResult {
+    let desktop = Desktop::start("scene", &TrellisConfig::default())?;
+    let launched = install_app(&desktop.dir, "term")?;
+    let _windows = Windows::open(&desktop, &["browser", "term"])?;
+    let mut mcp = Mcp::start(&desktop, Some("launch"))?;
+    connected(&mut mcp)?;
+    let none = mcp.refusal("start_scene", &json!({ "scene": "work" }))?;
+    assert!(none.contains("not made any scenes"), "{none}");
+
+    std::fs::create_dir_all(desktop.dir.join("scenes"))?;
+    let scene = "name = \"Work\"\nshow = 3\n[[workspace]]\nnumber = 3\napps = [\"term\"]\n";
+    std::fs::write(desktop.dir.join("scenes/work.toml"), scene)?;
+    let wrong = mcp.refusal("start_scene", &json!({ "scene": "job" }))?;
+    assert!(wrong.contains("There are: work."), "{wrong}");
+    let told = mcp.call("start_scene", &json!({ "scene": "work" }))??;
+    assert!(told.contains("Already there"), "{told}");
+    assert_eq!(desktop.window("term")?.tag_mask, 0b100);
+    assert_eq!(desktop.window("browser")?.tag_mask, 0b1);
+    assert_eq!(desktop.selected_tags()?, 0b100);
+    assert!(!launched.exists(), "it was open already");
+
+    let log = String::from_utf8(desktop.trellis_ai(&["log"])?.stdout)?;
+    assert!(log.contains("start_scene") && !log.contains("job"), "{log}");
+    Ok(())
+}
+
+#[test]
+fn a_scene_goes_only_as_far_as_the_user_allows() -> TestResult {
+    let mut config = TrellisConfig::default();
+    config.ai.actions.allow = vec![ActionGroup::Launch];
+    let desktop = Desktop::start("scenemay", &config)?;
+    install_app(&desktop.dir, "term")?;
+    let _windows = Windows::open(&desktop, &["browser", "term"])?;
+    let mut mcp = Mcp::start(&desktop, Some("launch"))?;
+    connected(&mut mcp)?;
+    std::fs::create_dir_all(desktop.dir.join("scenes"))?;
+    let scene = "name = \"Work\"\nshow = 3\n[[workspace]]\nnumber = 3\napps = [\"term\"]\n";
+    std::fs::write(desktop.dir.join("scenes/work.toml"), scene)?;
+    std::fs::write(desktop.dir.join("scenes/broken.toml"), "secret line")?;
+    let told = mcp.call("start_scene", &json!({ "scene": "work" }))??;
+    assert!(told.contains("not moved"), "{told}");
+    assert_eq!(desktop.window("term")?.tag_mask, 0b1);
+    assert_eq!(desktop.selected_tags()?, 0b1);
+    let broken = mcp.refusal("start_scene", &json!({ "scene": "broken" }))?;
+    assert!(broken.contains("a mistake in the file"), "{broken}");
+    assert!(!broken.contains("secret"), "{broken}");
     Ok(())
 }
 
@@ -720,6 +778,7 @@ fn blackout_and_the_lock_refuse_everything() -> TestResult {
         ("switch_tag", json!({ "tag": 2 })),
         ("move_window", json!({ "window_id": browser, "tag": 2 })),
         ("launch_app", json!({ "app_id": "term" })),
+        ("start_scene", json!({ "scene": "work" })),
         ("open_document", json!({ "path": "~/Projects/a.md" })),
         ("set_volume", json!({ "percent": 5 })),
     ];

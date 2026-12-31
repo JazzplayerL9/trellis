@@ -99,6 +99,7 @@ pub mod power;
 pub mod power_menu;
 pub mod printer_call;
 pub mod runtime_paths;
+pub mod scene;
 pub mod session_config;
 pub mod settings_field;
 pub mod speech;

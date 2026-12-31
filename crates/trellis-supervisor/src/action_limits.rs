@@ -103,6 +103,7 @@ impl ActionLimits {
             .and_then(|()| match action {
                 Some(
                     DesktopAction::LaunchApp { .. }
+                    | DesktopAction::StartScene { .. }
                     | DesktopAction::OpenDocument { .. }
                     | DesktopAction::OpenWith { .. },
                 ) => self

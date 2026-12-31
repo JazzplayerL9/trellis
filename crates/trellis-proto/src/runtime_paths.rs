@@ -14,6 +14,8 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{Mode, OFlags};
+
 /// Returns the effective UID of this process (owner of `/proc/self`).
 ///
 /// # Errors
@@ -67,6 +69,33 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
     verify_private_dir(dir)
+}
+
+/// Reads the regular file `path` of at most `limit` bytes.
+///
+/// It never waits: a named pipe or a device planted under that name is an error, not a program
+/// that hangs until somebody writes to it.
+///
+/// # Errors
+/// If it cannot be read, is longer, is no regular file or no UTF-8.
+pub fn read_capped(path: &Path, limit: u64) -> io::Result<String> {
+    use std::io::Read as _;
+    let bad = |what: String| {
+        let reason = format!("{} is {what}", path.display());
+        io::Error::new(io::ErrorKind::InvalidData, reason)
+    };
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = std::fs::File::from(rustix::fs::open(path, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(bad("no regular file".to_owned()));
+    }
+    let mut text = String::new();
+    file.take(limit.saturating_add(1))
+        .read_to_string(&mut text)?;
+    if u64::try_from(text.len()).map_or(true, |len| len > limit) {
+        return Err(bad(format!("longer than {limit} bytes")));
+    }
+    Ok(text)
 }
 
 /// Writes `contents` to `dest` atomically with mode `0600`, creating the private parent

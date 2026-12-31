@@ -112,6 +112,8 @@ For the AI, in this order:
 - [x] The stay-awake cup always on the bar, with clicks and a menu, and levels that end by themselves (`trellis-awake on --for 1h`) (headless-tested; hardware check pending)
 - [x] Dark screen while awake (`privacy.screen_off_awake_secs`, `trellis-awake blank`, `Super+Shift+B`; wakes unlocked with stay-awake on, locked with it off) and the battery valve that turns the `sleep` level off (headless-tested; hardware check pending)
 - [x] Night light: `[night_light]`, `trellis-night`, `Super+Shift+N`; the display's gamma table with a drawn fallback, on the clock of the day and night wallpaper (tested without a screen; hardware check pending)
+- [x] Scenes: `~/.config/trellis/scenes/NAME.toml`, `trellis-scene start NAME`, the AI's `start_scene` (tested without a screen; hardware check pending)
+- [ ] Scenes, the rest: a launcher entry, a shortcut, saving what is open as a scene
 - [x] Privacy Blackout, what exists today: AI connections cut, running replies and Workshop batches stopped, screen capture and window list refused, note popup refused, automatic while locked
 - [ ] Privacy Blackout, the rest: PipeWire microphone teardown, cgroup v2 freezer, AT-SPI cutoff and clipboard masking (once the AI can use either)
 - [x] Launcher (`Super+R`, bemenu), system tray, notifications, volume and brightness overlay, bar icons with tooltips, startup programs in `systemd --user` scopes with a polkit agent, `trellis-shot` screenshots

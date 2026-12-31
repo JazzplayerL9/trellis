@@ -373,7 +373,7 @@ impl DrmRuntime {
         }
         // Publish every tick, not only on redraw: a privacy change that couldn't be queued
         // last time keeps the fast tick and is retried within 16 ms.
-        let wm = self.server.wm_state();
+        let wm = self.server.wm_state_for_bar();
         let privacy = self.server.state().core.privacy_gate().state();
         self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
         self.ai_actions.tick(&mut self.server, &mut self.supervisor);
@@ -658,7 +658,7 @@ impl DrmRuntime {
             return;
         }
         let privacy = self.server.state().core.privacy_gate().state();
-        let wm = self.server.wm_state();
+        let wm = self.server.wm_state_for_bar();
         self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
         // Animations are drawn for the moment of this frame, not of the last pump.
         self.server.state_mut().tick_look();
@@ -1536,7 +1536,6 @@ pub fn run_drm_session(
     let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
     let udev_backend = open_udev_hotplug_monitor(&seat_name);
-    let drm_dev_id = drm.device_fd().dev_id().ok();
 
     let mut event_loop: EventLoop<'_, DrmRuntime> =
         EventLoop::try_new().map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
@@ -1552,9 +1551,9 @@ pub fn run_drm_session(
     let waker = wake.waker();
     let mut runtime = DrmRuntime {
         session,
+        drm_dev_id: drm.device_fd().dev_id().ok(),
         drm,
         gbm,
-        drm_dev_id,
         scale_override,
         renderer,
         libinput,

@@ -23,6 +23,7 @@ mod drag_ops;
 mod floating;
 mod fullscreen;
 mod layouts;
+mod scene_place;
 mod show_desktop;
 mod window_keys;
 mod window_ops;
@@ -157,6 +158,8 @@ struct ManagedWindow {
     above_fullscreen: bool,
     /// Whether there is anything to see of it. Some windows only want the keyboard.
     has_drawn: bool,
+    /// The scene it came with gave it the master area; see [`scene_place`].
+    scene_master: bool,
     scratchpad: Option<ScratchpadSlot>,
     /// If `Some(child_id)`, this terminal is currently swallowed by `child_id`.
     swallowed_by: Option<u64>,
@@ -443,6 +446,7 @@ impl CompositorCore {
             windowed: None,
             above_fullscreen: false,
             has_drawn,
+            scene_master: false,
             scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
                 name,
                 visible: true,

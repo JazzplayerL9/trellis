@@ -65,6 +65,7 @@ _programs=(
     trellis-rescue-tui
     trellis-safe-shell
     trellis-sandbox-exec
+    trellis-scene
     trellis-settings
     trellis-shell
     trellis-shot

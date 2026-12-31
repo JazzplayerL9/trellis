@@ -675,14 +675,14 @@ fn launched_apps_get_their_own_kind_of_scope() {
     )));
     // But one the compositor recognizes a window's process by.
     let ours = format!("0::/user.slice/user-1000.slice/app.slice/{scope}\n");
-    assert_eq!(scope_in_cgroup(&ours), Some(scope.clone()));
+    assert_eq!(scope_in_cgroup(&ours, SCOPE_PREFIX), Some(scope.clone()));
     for other in [
         "",
         "0::/user.slice/app.slice/app-trellis-foot-0000000000000007.scope\n",
         "0::/user.slice/app.slice/app-trellisai-foot-1.service\n",
         &format!("1:name=systemd:/{scope}\n"),
     ] {
-        assert_eq!(scope_in_cgroup(other), None, "{other}");
+        assert_eq!(scope_in_cgroup(other, SCOPE_PREFIX), None, "{other}");
     }
     let app = InstalledApp {
         id: "btop".to_owned(),
