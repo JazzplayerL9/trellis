@@ -158,6 +158,7 @@ mod popup_place;
 mod power_menu;
 mod power_press;
 mod scene;
+pub mod scene_windows;
 mod screen_power;
 mod selection_policy;
 mod selections;
@@ -175,6 +176,7 @@ pub use capture_protocol::{
 };
 pub(crate) use content::x11_rect;
 pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
+pub(crate) use key_sheet::terminal_names;
 pub use keyboard_focus::KeyboardFocus;
 pub use pointer_constraint::PointerMotion;
 pub(crate) use pointer_drag::DragRequest;
@@ -485,6 +487,7 @@ pub struct HeadlessWaylandState {
     pending_app_restores: Vec<PendingAppRestore>,
     /// Windows of applications the AI started; they never take the keyboard from the user.
     ai_windows: ai_windows::AiWindows,
+    scene_windows: scene_windows::SceneWindows,
     /// Screen-capture sessions, frames and the published window list.
     capture: capture_protocol::CaptureProtocolState,
     /// Layout transactions: tiled geometry changes reach the screen together (see
@@ -538,7 +541,6 @@ impl HeadlessWaylandState {
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
-        let capture = capture_protocol::CaptureProtocolState::new(dh);
 
         let output = create_headless_output(dh, phys_width, phys_height, scale);
 
@@ -613,7 +615,8 @@ impl HeadlessWaylandState {
             pending_restores: HashMap::new(),
             pending_app_restores: Vec::new(),
             ai_windows: ai_windows::AiWindows::default(),
-            capture,
+            scene_windows: scene_windows::SceneWindows::default(),
+            capture: capture_protocol::CaptureProtocolState::new(dh),
             layout_txn: LayoutTransactions::new(),
             saved_buffers: HashMap::new(),
             motions: crate::look::motion::Motions::default(),
@@ -2045,6 +2048,10 @@ impl HeadlessWaylandState {
                 .and_then(|aid| self.take_pending_app_restore(aid))
         });
         let restored_now = pending_restore.is_some();
+        let in_scene = (!restored_now)
+            .then(|| self.scene_place_on_map(pid, app_id.as_deref().unwrap_or_default()))
+            .flatten();
+        let may_focus = may_focus && in_scene.is_none();
         if may_focus && !restored_now && owner.is_none() {
             // The user's own new window; one the AI opened leaves the chat panel the keyboard.
             self.release_on_demand_layer();
@@ -2087,6 +2094,10 @@ impl HeadlessWaylandState {
         } else {
             let _ = self.core.center_rule_floated_window(window_id);
             self.core.place_new_window(window_id);
+            if let Some(place) = in_scene {
+                self.core
+                    .settle_in_scene(window_id, place.tags, place.master);
+            }
             if may_focus {
                 self.core.focus_window(Some(window_id));
             }
@@ -2205,8 +2216,8 @@ impl HeadlessWaylandState {
     /// restore matched by client `pid` (exact) or `app_id` (fallback), and placing the window
     /// back into its saved slot/tags. Used by the `XWayland` map path.
     ///
-    /// Returns `(window_id, restored)`. When `restored` is `true` the saved focus has already
-    /// been applied and callers must not steal focus.
+    /// Returns `(window_id, placed)`. When `placed` is `true` the saved focus has already been
+    /// applied, or a scene put the window on its workspace; callers must not steal focus.
     pub(crate) fn map_window_with_pending_restore(
         &mut self,
         spec: NewWindowSpec,
@@ -2216,13 +2227,20 @@ impl HeadlessWaylandState {
         let by_pid = pid.and_then(|p| self.pending_restores.remove(&p));
         let restore = by_pid.or_else(|| self.take_pending_app_restore(&spec.app_id));
         let restored = restore.is_some();
+        let in_scene = (!restored)
+            .then(|| self.scene_place_on_map(pid, &spec.app_id))
+            .flatten();
         let window_id = self
             .core
-            .map_window_with_focus(spec, auto_focus && !restored);
+            .map_window_with_focus(spec, auto_focus && !restored && in_scene.is_none());
         if let Some(restore) = restore {
             self.restore_placement(window_id, &restore);
         }
-        (window_id, restored)
+        if let Some(place) = in_scene {
+            self.core
+                .settle_in_scene(window_id, place.tags, place.master);
+        }
+        (window_id, restored || in_scene.is_some())
     }
 
     /// Puts a window back where it was before the reload.

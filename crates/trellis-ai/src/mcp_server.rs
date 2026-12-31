@@ -805,7 +805,8 @@ mod tests {
                 "screenshot",
                 "switch_tag",
                 "list_apps",
-                "launch_app"
+                "launch_app",
+                "start_scene"
             ]
         );
         let mut tool = |desk: &mut Fake, name: &str, args: Value| {

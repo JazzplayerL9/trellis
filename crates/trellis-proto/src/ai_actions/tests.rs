@@ -26,6 +26,9 @@ fn every_action() -> Vec<DesktopAction> {
         DesktopAction::LaunchApp {
             app_id: "org.kde.dolphin".to_owned(),
         },
+        DesktopAction::StartScene {
+            scene: "3d-printing".to_owned(),
+        },
         DesktopAction::OpenDocument {
             path: "~/Projects/report.pdf".to_owned(),
         },
@@ -306,6 +309,12 @@ fn the_log_names_only_what_exists() {
         assert!(!logged.contains("Bank"), "{logged}");
         assert!(logged.contains(UNKNOWN_NAME), "{logged}");
     }
+    let scene = DesktopAction::StartScene {
+        scene: "bank-robbery".to_owned(),
+    };
+    assert_eq!(scene.validate(), Ok(()));
+    let logged = format!("{:?}", scene.for_log(|_| true, |_| true, false));
+    assert!(!logged.contains("bank"), "{logged}");
     let refused: ActionResult = Err(ActionError::new(ActionErrorCode::Failed, secret));
     assert_eq!(
         LoggedResult::from(&refused),

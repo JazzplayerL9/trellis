@@ -46,6 +46,7 @@
 //!   session [`autostart`] (XDG autostart, `[[autostart]]`, the polkit agent) in
 //!   `systemd --user` scopes that survive reloads.
 //! - [`ai_actions`]: carrying out the AI's desktop actions handed over by the supervisor.
+//! - [`scenes`]: starting a named set of programs, each on its workspace (`trellis-scene`).
 //! - [`stay_awake`]: app idle inhibitors, the manual stay-awake toggle (`trellis-awake`,
 //!   `Super+Shift+A` / `Super+Ctrl+A`) and the logind sleep block behind its `sleep` level.
 //! - [`night_light`]: a warmer screen at night (`[night_light]`, `trellis-night`,
@@ -117,6 +118,7 @@ pub mod reload;
 pub mod reload_guard;
 pub mod rules;
 pub mod runtime_config;
+pub mod scenes;
 pub mod screen_power;
 pub mod screensaver_bus;
 pub mod scroll;

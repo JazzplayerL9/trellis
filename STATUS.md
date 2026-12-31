@@ -114,6 +114,7 @@ Later on 2026-12-30, the packages of `66ab0f8` and `939da62`:
 - Layout transactions with dmabuf windows
 - The wallpaper and accent change at sunrise and sunset
 - Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`): a screenshot staying neutral, the change at sunset and sunrise, the lock screen, sleep and resume, a VT switch, a second screen plugged in, reload, logout, and the drawn way with `TRELLIS_NIGHT_LIGHT_SHADER=1`
+- Scenes (`trellis-scene start`, "start my 3D printing scene"): real programs, one that runs in the background already, an X11 program, the master
 - Notification buttons and clicks in the history; volume and brightness overlay
 - Tray menus and clicks
 - A real `llama-server`

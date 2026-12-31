@@ -372,6 +372,7 @@ pub fn describe_tool(name: &str, input: &Value) -> String {
         (web_tool::WEB_TOOL, _) => "looking on the web".to_owned(),
         ("list_apps", _) => "looking for an app".to_owned(),
         ("launch_app", _) => "launching an app".to_owned(),
+        ("start_scene", _) => "starting a scene".to_owned(),
         ("open_document", _) => "trying to open a document".to_owned(),
         ("open_with", _) => "trying to open something in an app".to_owned(),
         ("set_volume", _) => "setting the volume".to_owned(),
@@ -498,7 +499,8 @@ mod tests {
                 "screenshot",
                 "focus_window",
                 "list_apps",
-                "launch_app"
+                "launch_app",
+                "start_scene"
             ]
         );
         for prompt in [

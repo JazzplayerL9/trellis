@@ -92,6 +92,11 @@ impl CompositorCore {
             .collect()
     }
 
+    /// The tiled window that comes first where `id` is, not counting `id`.
+    pub(super) fn first_tiled_peer(&self, id: u64) -> Option<u64> {
+        self.tiled_peers(id).into_iter().find(|&peer| peer != id)
+    }
+
     /// The name and viewed tags of `output`, or of the focused output for `None`.
     #[must_use]
     pub fn output_view(&self, output: Option<&str>) -> Option<(String, TagMask)> {

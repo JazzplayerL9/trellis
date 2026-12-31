@@ -454,7 +454,10 @@ async fn a_hostile_answer_gets_no_further_than_a_card() -> TestResult {
     assert!(comp.quiet().await, "nothing without a yes");
 
     let close = DesktopAction::CloseWindow { window_id: 1 };
-    for refused in [close, launch("mine"), launch("nothing"), arrange(37)] {
+    let scene = DesktopAction::StartScene {
+        scene: "work".to_owned(),
+    };
+    for refused in [close, launch("mine"), launch("nothing"), scene, arrange(37)] {
         let outcome = ai
             .result(&IpcRequest::PerformAction(refused.clone()))
             .await?;

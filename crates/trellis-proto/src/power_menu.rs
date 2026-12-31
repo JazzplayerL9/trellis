@@ -163,6 +163,7 @@ mod tests {
             | A::SwitchTag(_)
             | A::Arrange(_)
             | A::LaunchApp { .. }
+            | A::StartScene { .. }
             | A::OpenDocument { .. }
             | A::OpenWith { .. }
             | A::CloseWindow { .. }
