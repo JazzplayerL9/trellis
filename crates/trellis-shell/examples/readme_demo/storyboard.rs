@@ -28,6 +28,12 @@ pub enum Clip {
     Desktop,
     /// The list of shortcuts, and a search in it.
     Keys,
+    /// Something copied earlier is pasted.
+    Clipboard,
+    /// The screen gets warm for the night.
+    Night,
+    /// The power menu, and Privacy Blackout.
+    Session,
 }
 
 impl Clip {
@@ -60,6 +66,9 @@ impl Clip {
             Self::Sizes => sizes(desk),
             Self::Desktop => desktop(desk),
             Self::Keys => keys(desk),
+            Self::Clipboard => clipboard(desk),
+            Self::Night => night(desk),
+            Self::Session => session(desk),
         }
     }
 }
@@ -227,6 +236,89 @@ fn keys(desk: &mut Desk) -> Result<(), AnyError> {
     desk.rest(300);
     desk.escape()?;
     desk.rest(900);
+    Ok(())
+}
+
+fn clipboard(desk: &mut Desk) -> Result<(), AnyError> {
+    desk.point_at(330, 200)?;
+    desk.open_app("browser")?;
+    desk.open_shell()?;
+    for text in [
+        "12 x M3 screws, 20 mm",
+        "https://example.org/walks/three-lakes",
+        "Lamp drawing, due at 5 PM",
+    ] {
+        desk.copy(text)?;
+    }
+    desk.write("echo ", 0)?;
+    desk.reel.start()?;
+    desk.rest(900);
+    desk.shortcut(
+        "Super + V   what was copied before",
+        KeyModifiers::SUPER,
+        KeySymbol::Letter('v'),
+    )?;
+    desk.see_clipboard_list()?;
+    desk.rest(1500);
+    desk.down()?;
+    desk.rest(900);
+    desk.reel.caption("Enter   takes it")?;
+    desk.enter()?;
+    desk.rest(900);
+    desk.reel.caption("Ctrl + Shift + V   pastes it as usual")?;
+    desk.paste()?;
+    desk.rest(1500);
+    desk.reel.caption("")?;
+    desk.rest(800);
+    Ok(())
+}
+
+fn night(desk: &mut Desk) -> Result<(), AnyError> {
+    desk.point_at(330, 200)?;
+    desk.open_app("browser")?;
+    desk.open_app("slicer")?;
+    desk.open_shell()?;
+    desk.reel.start()?;
+    desk.rest(900);
+    for (words, command) in [
+        (
+            "warm light, by itself at sunset or when you say so",
+            "trellis-night warm",
+        ),
+        ("and back", "trellis-night off"),
+    ] {
+        desk.reel.caption(words)?;
+        desk.write(command, 50)?;
+        desk.rest(300);
+        desk.enter()?;
+        desk.rest(3200);
+    }
+    desk.reel.caption("")?;
+    desk.rest(700);
+    Ok(())
+}
+
+fn session(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["browser", "slicer"])?;
+    desk.rest(900);
+    desk.shortcut(
+        "Super + Esc   power menu",
+        KeyModifiers::SUPER,
+        KeySymbol::Escape,
+    )?;
+    desk.see_power_menu()?;
+    desk.rest(1800);
+    desk.escape()?;
+    desk.rest(600);
+    for words in [
+        "Super + Shift + P   Privacy Blackout: no AI, no screen capture",
+        "Super + Shift + P   and off again",
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
+        desk.rest(1800);
+    }
+    desk.reel.caption("")?;
+    desk.rest(700);
     Ok(())
 }
 

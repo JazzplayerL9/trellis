@@ -52,7 +52,7 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 ![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
 
 <details>
-<summary><b>More clips:</b> moving and resizing tiles, switching windows, showing the desktop, the list of shortcuts</summary>
+<summary><b>More clips:</b> moving and resizing tiles, switching windows, showing the desktop, shortcuts, clipboard, night light, Privacy Blackout</summary>
 
 Tiles change places by keyboard and by mouse:
 
@@ -73,6 +73,18 @@ Show the desktop, and get everything back:
 All shortcuts, with a search:
 
 ![Super+S opens the list of shortcuts; typing "layout" leaves the four that are about layouts.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/keys.webp)
+
+Something copied earlier, from the list:
+
+![Super+V opens a list of what was copied. The arrow key goes to an older entry, Enter takes it, and Ctrl+Shift+V pastes it in the terminal.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/clipboard.webp)
+
+Warm light for the night:
+
+![In a terminal, "trellis-night warm" makes the colours of the whole screen slowly warmer, and "trellis-night off" brings them back.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/night.webp)
+
+Power menu and Privacy Blackout:
+
+![Super+Esc opens a menu with Lock, Sleep, Restart, Shut down and Log out. Then Super+Shift+P puts a red "Privacy Blackout" in the bar, and pressed again takes it away.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/session.webp)
 
 </details>
 
