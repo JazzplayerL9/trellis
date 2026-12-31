@@ -183,9 +183,7 @@ pub fn forget(dir: &Path) -> io::Result<()> {
 /// # Errors
 /// The I/O error if something cannot be locked or removed.
 pub fn forget_old(dir: &Path, limit: Option<Duration>, now: SystemTime) -> io::Result<()> {
-    let old = |last: Option<SystemTime>| last.is_some_and(|last| !can_go_back(last, limit, now));
-    let kept = Kept::read(dir);
-    if !old(kept.previous) && (limit.is_none() || !old(kept.current)) {
+    if !any_old(&Kept::read(dir), limit, now) {
         return Ok(());
     }
     let lock = open_lock(dir)?;
@@ -194,7 +192,23 @@ pub fn forget_old(dir: &Path, limit: Option<Duration>, now: SystemTime) -> io::R
         Err(TryLockError::WouldBlock) => return Ok(()),
         Err(TryLockError::Error(e)) => return Err(e),
     }
-    // Again, now that nobody else moves them.
+    forget_old_alone(dir, limit, now)
+}
+
+fn is_old(last: Option<SystemTime>, limit: Option<Duration>, now: SystemTime) -> bool {
+    last.is_some_and(|last| !can_go_back(last, limit, now))
+}
+
+fn any_old(kept: &Kept, limit: Option<Duration>, now: SystemTime) -> bool {
+    is_old(kept.previous, limit, now) || (limit.is_some() && is_old(kept.current, limit, now))
+}
+
+/// [`forget_old`] for who has the lock alone, so that nobody else moves the files.
+///
+/// # Errors
+/// The I/O error if something cannot be removed.
+pub fn forget_old_alone(dir: &Path, limit: Option<Duration>, now: SystemTime) -> io::Result<()> {
+    let old = |last| is_old(last, limit, now);
     let kept = Kept::read(dir);
     if old(kept.previous) {
         forget(&dir.join(PREVIOUS_DIR))?;

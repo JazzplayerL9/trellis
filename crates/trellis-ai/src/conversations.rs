@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use trellis_proto::ai_conversation::{
     CONVERSATION_FILES, Kept, LABELS_FILE, LAST_USED_FILE, PREVIOUS_DIR, can_go_back, forget,
-    forget_old, has_ended, id, last_used, open_lock, since, stamp,
+    forget_old_alone, has_ended, id, last_used, open_lock, since, stamp,
 };
 
 use crate::chain::ChainObserver;
@@ -177,12 +177,6 @@ pub fn begin(
     now: SystemTime,
 ) -> Result<InUse, BeginError> {
     private_dir(dir)?;
-    if which != Which::Continue {
-        // Best effort: what is too old is not used below either.
-        if let Err(error) = forget_old(dir, limit, now) {
-            tracing::warn!(%error, "cannot delete an old conversation");
-        }
-    }
     let lock = open_lock(dir)?;
     let ended = |kept: &Kept| {
         let last = kept.current;
@@ -200,6 +194,12 @@ pub fn begin(
     if alone {
         // Left by a run that was cut off while it moved them.
         forget(&dir.join(SWAP_DIR))?;
+        // Best effort: what is too old is not used below either.
+        if which != Which::Continue
+            && let Err(error) = forget_old_alone(dir, limit, now)
+        {
+            tracing::warn!(%error, "cannot delete an old conversation");
+        }
     }
     // Only now does nobody else move them.
     let kept = Kept::read(dir);
@@ -397,6 +397,23 @@ mod tests {
         talk(dir, "two")?;
         drop(begin(dir, Which::Continue, HALF, start + HOUR * 25)?);
         assert_eq!(both(dir), pair("two", ""));
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_too_old_is_gone_also_after_waiting() -> TestResult {
+        let temp = Temp::new("conv-old-wait")?;
+        let dir = temp.0.as_path();
+        let start = SystemTime::now();
+        let ending = begin(dir, Which::Auto, HALF, start)?;
+        talk(dir, "one")?;
+        let last = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(ending);
+        });
+        assert!(!begin(dir, Which::Auto, HALF, start + HOUR * 25)?.put_away);
+        assert_eq!(both(dir), pair("", ""));
+        last.join().map_err(|_| "the other one failed")?;
         Ok(())
     }
 
