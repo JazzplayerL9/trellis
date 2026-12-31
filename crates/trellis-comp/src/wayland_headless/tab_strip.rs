@@ -194,6 +194,7 @@ impl HeadlessWaylandState {
                 let _ = self.release_on_demand_layer();
                 self.core.focus_window(Some(tab));
                 self.after_tab_change();
+                self.begin_tab_drag(tab);
             }
             MIDDLE => self.tab_strips.closing = Some(tab),
             _ => return false,

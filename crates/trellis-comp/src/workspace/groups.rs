@@ -404,6 +404,49 @@ impl CompositorCore {
         true
     }
 
+    /// Makes window `id` tab number `index` of its group, from 0. `false` if it is that already,
+    /// or in none.
+    pub fn move_tab(&mut self, id: u64, index: usize) -> bool {
+        let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|group| group.tabs.contains(&id))
+        else {
+            return false;
+        };
+        let index = index.min(group.tabs.len().saturating_sub(1));
+        if group.tabs.get(index) == Some(&id) {
+            return false;
+        }
+        group.tabs.retain(|&tab| tab != id);
+        group.tabs.insert(index, id);
+        true
+    }
+
+    /// Takes tab `id` out of its group; it comes after it. `false` if it is alone there.
+    pub fn lift_tab(&mut self, id: u64) -> bool {
+        let lifted = self.take_out(id, true);
+        if lifted {
+            self.relayout_all();
+        }
+        lifted
+    }
+
+    /// Window `id`, which is in no group, becomes tab number `slot` of the group of `member`
+    /// and is shown. `false`, changing nothing, if that cannot be.
+    pub fn drop_on_tabs(&mut self, id: u64, member: u64, slot: usize) -> bool {
+        if self.group_index(id).is_some()
+            || self.group_index(member).is_none()
+            || !self.may_be_grouped(id)
+        {
+            return false;
+        }
+        self.join(id, member);
+        let _ = self.move_tab(id, slot);
+        self.relayout_all();
+        true
+    }
+
     /// [`Self::take_out`] for a dialog that joined a group by mistake: a group that waits for
     /// its second window goes on waiting.
     pub(super) fn take_out_dialog(&mut self, id: u64) {

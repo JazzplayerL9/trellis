@@ -504,3 +504,23 @@ fn windows_of_a_scene_gather_in_any_order() -> Result<(), ProtoError> {
     assert_eq!(tabs(&core, away), None);
     Ok(())
 }
+
+#[test]
+fn tabs_change_places_and_windows_drop_between_them() -> Result<(), ProtoError> {
+    let mut core = core()?;
+    let (a, [b, c, d]) = one_and_three(&mut core);
+    assert!(core.move_tab(d, 0));
+    assert!(!core.move_tab(d, 0), "it is there already");
+    assert!(!core.move_tab(a, 0), "in no group");
+    assert_eq!(tabs(&core, d), Some((vec![d, b, c], d)));
+    assert!(core.move_tab(d, 9));
+    assert_eq!(tabs(&core, d), Some((vec![b, c, d], d)));
+    assert!(!core.drop_on_tabs(b, d, 0), "a tab already");
+    assert!(core.drop_on_tabs(a, d, 1));
+    assert_eq!(tabs(&core, d), Some((vec![b, a, c, d], a)));
+    assert_eq!(listed(&core), [a]);
+    assert!(core.lift_tab(a));
+    assert_eq!(tabs(&core, d), Some((vec![b, c, d], b)));
+    assert_eq!(listed(&core), [b, a]);
+    Ok(())
+}

@@ -389,3 +389,96 @@ fn a_group_comes_back_after_a_reload() -> TestResult {
         "the other tab is lost",
     )
 }
+
+fn pointer(scene: &mut Scene, (x, y): (i32, i32)) -> TestResult {
+    scene
+        .server()?
+        .handle_pointer_absolute(f64::from(x), f64::from(y))?;
+    scene.roundtrip()
+}
+
+fn left(scene: &mut Scene, state: ButtonState) -> TestResult {
+    scene.server()?.handle_pointer_button(LEFT, state)?;
+    scene.roundtrip()
+}
+
+/// The names of the tabs in the group of the window `name`.
+fn tab_names(scene: &Scene, name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let server = scene.server()?;
+    let wm = server.wm_state();
+    let core = &server.state().core;
+    let id = wm.windows.iter().find(|w| w.app_id == name).map(|w| w.id);
+    let names = id.and_then(|id| core.tabs_of(id)).map(|(all, _)| {
+        let name = |&tab: &u64| core.window_app_id(tab).unwrap_or_default().to_owned();
+        all.iter().map(name).collect()
+    });
+    drop(server);
+    Ok(names.unwrap_or_default())
+}
+
+#[test]
+fn a_tab_is_dragged_along_its_strip_and_off_it() -> TestResult {
+    let mut scene = start("group-drag-tab")?;
+    let (_left, _right, _third, tile) = tabbed(&mut scene)?;
+    let [first, second] = two_tabs(tile)?;
+    // A click that shakes moves nothing.
+    pointer(&mut scene, second)?;
+    left(&mut scene, ButtonState::Pressed)?;
+    pointer(&mut scene, (second.0 - 5, second.1 + 5))?;
+    left(&mut scene, ButtonState::Released)?;
+    check(tab_names(&scene, "third")? == ["right", "third"], "moved")?;
+
+    pointer(&mut scene, second)?;
+    left(&mut scene, ButtonState::Pressed)?;
+    pointer(&mut scene, first)?;
+    let now = tab_names(&scene, "third")?;
+    check(now == ["third", "right"], format!("{now:?}"))?;
+    // Off the strip: the window is a tile of its own, still held.
+    pointer(&mut scene, (first.0, tile.y + 200))?;
+    check(tab_names(&scene, "third")?.is_empty(), "still a tab")?;
+    let mut all = listed(&scene)?;
+    all.sort();
+    check(all == ["left", "right", "third"], format!("{all:?}"))?;
+    check(scene.server()?.state().is_dragging(), "it was let go of")?;
+    left(&mut scene, ButtonState::Released)?;
+    check(!scene.server()?.state().is_dragging(), "it is still held")
+}
+
+#[test]
+fn a_tile_dropped_on_the_tabs_becomes_one() -> TestResult {
+    let mut scene = start("group-drop")?;
+    let (_left, _right, _third, tile) = tabbed(&mut scene)?;
+    let beside = scene.geometry("left")?;
+    let [first, _] = two_tabs(tile)?;
+    let from = (beside.x + 100, beside.y + 300);
+    let lift = |scene: &mut Scene| -> TestResult {
+        pointer(scene, from)?;
+        scene.server()?.inject_evdev_key(125, true)?;
+        left(scene, ButtonState::Pressed)?;
+        pointer(scene, (from.0 + 20, from.1))
+    };
+    // Over the window of the group nothing moves until the button is let go of.
+    lift(&mut scene)?;
+    pointer(&mut scene, (tile.x + 100, tile.y + 200))?;
+    check(scene.geometry("left")? == beside, "swapped too early")?;
+    left(&mut scene, ButtonState::Released)?;
+    let swapped = scene.geometry("left")?;
+    check(swapped.x > beside.x, "not swapped")?;
+    // Back again, for the other half.
+    scene.server()?.inject_evdev_key(125, false)?;
+    pointer(&mut scene, (swapped.x + 100, swapped.y + 300))?;
+    scene.server()?.inject_evdev_key(125, true)?;
+    left(&mut scene, ButtonState::Pressed)?;
+    pointer(&mut scene, (beside.x + 100, beside.y + 300))?;
+    left(&mut scene, ButtonState::Released)?;
+    check(scene.geometry("left")? == beside, "not back")?;
+
+    lift(&mut scene)?;
+    pointer(&mut scene, (tile.x + 100, tile.y + 200))?;
+    pointer(&mut scene, (first.0 + 200, first.1))?;
+    left(&mut scene, ButtonState::Released)?;
+    scene.server()?.inject_evdev_key(125, false)?;
+    let now = tab_names(&scene, "left")?;
+    check(now == ["right", "left", "third"], format!("{now:?}"))?;
+    check(listed(&scene)? == ["left"], "not one tile")
+}
