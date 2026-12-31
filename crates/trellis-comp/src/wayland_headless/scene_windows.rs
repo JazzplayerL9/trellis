@@ -297,8 +297,6 @@ impl HeadlessWaylandState {
     /// Puts window `id`, which just mapped, where its program belongs.
     pub(super) fn settle_scene_window(&mut self, id: u64, came: Arrival) {
         if let Some(one) = self.scene_windows.programs.get_mut(came.program) {
-            // The master is the program's first window, not each one after it.
-            let is_first = !one.windows.iter().any(|&other| self.core.has_window(other));
             one.windows.push(id);
             one.first_window.get_or_insert_with(Instant::now);
             let ScenePlace { tags, master } = one.place;
@@ -307,7 +305,7 @@ impl HeadlessWaylandState {
                 self.core.keep_as_master(id, master);
                 return;
             }
-            self.core.settle_in_scene(id, tags, master && is_first);
+            self.core.settle_in_scene(id, tags, master, &one.windows);
         }
     }
 }

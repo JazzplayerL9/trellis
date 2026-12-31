@@ -258,7 +258,9 @@ impl SceneServer {
         let state = server.state_mut();
         if let Some(window) = state.window_for_scene(&what, tags) {
             if told.may.move_windows {
-                state.core.settle_in_scene(window, here.tags, here.master);
+                state
+                    .core
+                    .settle_in_scene(window, here.tags, here.master, &[]);
                 told.there.push(format!("{name} on {}", place.number));
             } else {
                 told.there.push(format!("{name} (not moved)"));

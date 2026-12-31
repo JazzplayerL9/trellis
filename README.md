@@ -235,7 +235,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Startup programs, polkit agent | Tested; not confirmed on hardware |
 | Day and night wallpaper | Night picture and colours seen on hardware; the change at sunrise and sunset only tested |
 | Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`) | Warm and neutral by command seen on hardware; the change at sunset and sunrise only tested; off by default; new |
-| Scenes: programs for one kind of work, each on its workspace (`trellis-scene`, or ask the AI) | Tested, not yet used on hardware; new |
+| Scenes: programs for one kind of work, each on its workspace (`trellis-scene`, or ask the AI) | Works with real programs; asking the AI only tested; new |
 | Rounded corners, shadows, animations | Run on hardware; windows drawn by the GPU not checked separately |
 | Partial redraws (only changed parts are copied to the GPU) | Runs on hardware, just merged |
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |

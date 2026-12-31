@@ -160,7 +160,10 @@ fn inside() -> TestResult {
     check(!again.contains("Starting:"), again)?;
 
     let _web = desk.open("web")?;
+    // A splash screen first, as OrcaSlicer does; the master is the window after it.
+    let splash = desk.open("slicer")?;
     let slicer = desk.open("slicer")?;
+    desk.close(&splash)?;
     let now = windows(&desk)?;
     for (app, tag) in [("slicer", 1), ("web", 2), ("cad", 4), ("mine", 1)] {
         check(
