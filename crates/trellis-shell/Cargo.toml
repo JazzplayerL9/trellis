@@ -54,6 +54,8 @@ notify.workspace = true
 xkbcommon.workspace = true
 
 [dev-dependencies]
+# The size of a terminal, for the made-up windows of `readme_demo`.
+rustix = { workspace = true, features = ["termios"] }
 futures-util.workspace = true
 zbus.workspace = true
 trellis-tray = { workspace = true, features = ["testing"] }

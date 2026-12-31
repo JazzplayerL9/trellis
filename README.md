@@ -42,6 +42,33 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
   lock screen with fingerprint, idle lock, stay-awake, startup programs, X11 apps, and a
   wallpaper that changes at sunset.
 
+**A scene opens all programs of a job, each on its workspace.** Here from the launcher:
+
+![Super+R opens the launcher, "scene" is typed, and Enter starts the scene "3D printing": a slicer with a terminal on workspace 1, a browser on 2 and a CAD program on 3, looked at one after the other.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/scenes.webp)
+
+**Layouts**, one after the other by keyboard, or chosen in the bar:
+
+![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
+
+<details>
+<summary><b>More clips:</b> moving tiles, showing the desktop, the list of shortcuts</summary>
+
+Tiles change places by keyboard and by mouse:
+
+![Super and an arrow key moves the focus, with Shift the window changes places, Super+L makes the master area wider, and dragging with Super held puts a window in the place of another.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/tiles.webp)
+
+Show the desktop, and get everything back:
+
+![Super+Ctrl+D hides all windows, and pressed again brings them back where they were.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/desktop.webp)
+
+All shortcuts, with a search:
+
+![Super+S opens the list of shortcuts; typing "layout" leaves the four that are about layouts.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/keys.webp)
+
+</details>
+
+*Recorded from Trellis itself by [a script](./scripts/record-demo.sh), in a desktop of its own. The slicer, the browser and the CAD program are made up.*
+
 ![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
 
 ![The chat panel answering a question](./docs/screenshots/trellis-chat-panel.png)

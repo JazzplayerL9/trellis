@@ -1,10 +1,11 @@
-//! Records the GIF at the top of the README: the AI making desktop widgets.
+//! Records the moving pictures of the README: the AI making desktop widgets, and with `--clip`
+//! others, whose windows are made up ([`window`]).
 //!
 //! `scripts/record-demo.sh` builds everything, runs this and makes the GIF. What happens in it is
 //! in [`storyboard`].
 //!
 //! # What is real
-//! Everything on the screen: Trellis's own programs from this source, `foot`, and the answers of
+//! With the AI, everything on the screen: Trellis's own programs from this source, `foot`, and the answers of
 //! the real `claude`, signed in as usual. Only waiting is shown faster ([`reel`]). `--rehearse`
 //! puts [`stand_in`] in place of `claude`, to try out a storyboard without asking anything.
 //!
@@ -21,27 +22,32 @@ mod desk;
 mod reel;
 mod stand_in;
 mod storyboard;
+mod window;
 
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use clap::Parser;
+use clap::{Parser, ValueEnum as _};
 use trellis_test_support::install_executable;
 
 use desk::{Desk, quoted};
+use storyboard::Clip;
 
 /// Any error, for a program that only has to say what went wrong.
 type AnyError = Box<dyn std::error::Error>;
 
-/// The settings of the recorded desktop. The terminal floats, so that it leaves room for widgets.
+/// The settings of the recorded desktop.
 const SETTINGS: &str = r#"[ai]
 providers = ["claude"]
 
 [ai.voice]
 enabled = false
+"#;
 
+/// The terminal floats beside the AI, so that it leaves room for widgets.
+const FLOATING_TERMINAL: &str = r#"
 [[rules]]
 name = "terminal"
 app_id_regex = "^foot$"
@@ -75,6 +81,9 @@ struct Cli {
     /// Trellis's programs (default: the build folder this program is in).
     #[arg(long)]
     programs: Option<PathBuf>,
+    /// What to record.
+    #[arg(long, value_enum, default_value = "ai")]
+    clip: Clip,
     /// Use a stand-in for the AI.
     #[arg(long)]
     rehearse: bool,
@@ -87,6 +96,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.split_first() {
         Some((first, rest)) if first == "stand-in" => stand_in::answer(rest),
+        Some((first, [id])) if first == "window" => window::show(id),
         _ => run(&Cli::parse()),
     };
     match done {
@@ -107,8 +117,8 @@ fn run(cli: &Cli) -> Result<(), AnyError> {
         .ok_or("no build folder")?;
     let programs = cli.programs.as_deref().unwrap_or(built).canonicalize()?;
     if let Some(dir) = &cli.inside {
-        let mut desk = Desk::start(dir, &programs, &cli.out)?;
-        storyboard::play(&mut desk)?;
+        let mut desk = Desk::start(dir, &programs, &cli.out, cli.clip.film())?;
+        cli.clip.play(&mut desk)?;
         let summary = desk.reel.finish()?;
         write!(std::io::stdout(), "{summary}")?;
         return Ok(());
@@ -121,11 +131,13 @@ fn run(cli: &Cli) -> Result<(), AnyError> {
     }
     let dir = PathBuf::from(format!("/tmp/trellis-demo-{}", std::process::id()));
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    let played = furnish(&dir, &programs, &me, cli.rehearse).and_then(|()| {
+    let played = furnish(&dir, &programs, &me, cli).and_then(|()| {
         let status = Command::new(&me)
             .args(["--inside".as_ref(), dir.as_os_str()])
             .args(["--out".as_ref(), out.as_os_str()])
             .args(["--programs".as_ref(), programs.as_os_str()])
+            .arg("--clip")
+            .arg(cli.clip.to_possible_value().ok_or("no name")?.get_name())
             .env_clear()
             .envs(environment(&dir))
             .current_dir(dir.join("home"))
@@ -155,6 +167,9 @@ fn environment(dir: &Path) -> Vec<(&'static str, String)> {
         ("XDG_CACHE_HOME", at("cache")),
         ("DBUS_SESSION_BUS_ADDRESS", nowhere.clone()),
         ("DBUS_SYSTEM_BUS_ADDRESS", nowhere),
+        // No programs of this computer in the launcher.
+        ("XDG_DATA_DIRS", at("data")),
+        ("TERMINAL", "foot".to_owned()),
         ("LANG", "C.UTF-8".to_owned()),
         ("TZ", "UTC".to_owned()),
         ("RUST_LOG", "warn".to_owned()),
@@ -162,7 +177,7 @@ fn environment(dir: &Path) -> Vec<(&'static str, String)> {
 }
 
 /// Fills `dir`: folders, settings, the note in the terminal, and the programs on its `PATH`.
-fn furnish(dir: &Path, programs: &Path, me: &Path, rehearse: bool) -> Result<(), AnyError> {
+fn furnish(dir: &Path, programs: &Path, me: &Path, cli: &Cli) -> Result<(), AnyError> {
     for name in [
         "home",
         "bin",
@@ -178,17 +193,26 @@ fn furnish(dir: &Path, programs: &Path, me: &Path, rehearse: bool) -> Result<(),
             .mode(0o700)
             .create(dir.join(name))?;
     }
-    std::fs::write(dir.join("config/trellis/trellis.toml"), SETTINGS)?;
+    let ai = cli.clip == Clip::Ai;
+    let settings = format!("{SETTINGS}{}", if ai { FLOATING_TERMINAL } else { "" });
+    std::fs::write(dir.join("config/trellis/trellis.toml"), settings)?;
     std::fs::write(dir.join("config/foot/foot.ini"), TERMINAL)?;
-    std::fs::write(dir.join("home/.bashrc"), PROMPT)?;
     let (note, text) = storyboard::NOTE;
+    let show_note = if ai {
+        String::new()
+    } else {
+        format!("cat {note}\n")
+    };
+    std::fs::write(dir.join("home/.bashrc"), format!("{PROMPT}{show_note}"))?;
     std::fs::write(dir.join("home").join(note), text)?;
-    symlink(
-        programs.join("trellis-conjure"),
-        dir.join("bin/trellis-conjure"),
-    )?;
+    for program in ["trellis-conjure", "trellis-scene"] {
+        symlink(programs.join(program), dir.join("bin").join(program))?;
+    }
+    if !ai {
+        return furnish_apps(dir, me);
+    }
 
-    let claude = if rehearse {
+    let claude = if cli.rehearse {
         format!("exec {} stand-in \"$@\"", quoted(me))
     } else {
         let home = std::env::var_os("HOME").ok_or("no HOME")?;
@@ -205,5 +229,33 @@ fn furnish(dir: &Path, programs: &Path, me: &Path, rehearse: bool) -> Result<(),
     };
     let script = format!("#!/bin/sh\n{claude}\n");
     install_executable(&dir.join("bin/claude"), script.as_bytes())?;
+    Ok(())
+}
+
+/// The made-up programs, for the launcher and for the scene.
+fn furnish_apps(dir: &Path, me: &Path) -> Result<(), AnyError> {
+    let (entries, scenes) = (
+        dir.join("data/applications"),
+        dir.join("config/trellis/scenes"),
+    );
+    std::fs::create_dir_all(&entries)?;
+    std::fs::create_dir_all(&scenes)?;
+    let me = me.display().to_string();
+    for app in window::APPS {
+        // Every word in quotes, as desktop entries want it.
+        let command: Vec<String> = app
+            .command(&me)
+            .iter()
+            .map(|word| format!("\"{word}\""))
+            .collect();
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName={}\nExec={}\n",
+            app.title,
+            command.join(" ")
+        );
+        std::fs::write(entries.join(format!("{}.desktop", app.id)), entry)?;
+    }
+    let (name, scene) = storyboard::SCENE;
+    std::fs::write(scenes.join(name), scene)?;
     Ok(())
 }

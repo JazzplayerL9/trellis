@@ -15,10 +15,16 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::input::ButtonState;
 use trellis_comp::ai_actions::ActionServer;
+use trellis_comp::scenes::SceneServer;
+use trellis_comp::stay_awake::ThreadedSleepBlocker;
 use trellis_comp::supervisor_bridge::SupervisorBridge;
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
-use trellis_proto::{ClientRole, Rect};
+use trellis_layout::Registry;
+use trellis_proto::{ClientRole, Rect, StateSnapshot};
 use trellis_rhai_host::WidgetStore;
+use trellis_shell::layer_shell::{BarFrame, render_bar_bgra};
+use trellis_shell::text::TextRenderer;
+use trellis_shell::theme::ResolvedTheme;
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
 use trellis_supervisor::role_verify::{RoleVerifier, exe_matches_role};
@@ -26,12 +32,14 @@ use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 use trellis_supervisor::watcher::load_or_create_default_config;
 
 use crate::AnyError;
-use crate::reel::Reel;
+use crate::reel::{Film, Reel};
 use crate::storyboard::{SCREEN, TERMINAL};
+use crate::window;
 
 const DISPLAY: &str = "wayland-demo";
 const LEFT_BUTTON: u32 = 0x110;
 const SHIFT: u32 = 42;
+const SUPER: u32 = 125;
 const ENTER: u32 = 28;
 const ESCAPE: u32 = 1;
 
@@ -66,7 +74,7 @@ pub struct Desk {
 impl Desk {
     /// Starts everything in `dir`, whose folders the environment of this process already names.
     /// Trellis's programs are taken from `programs`. Pictures go to `out`.
-    pub fn start(dir: &Path, programs: &Path, out: &Path) -> Result<Self, AnyError> {
+    pub fn start(dir: &Path, programs: &Path, out: &Path, film: Film) -> Result<Self, AnyError> {
         let config = load_or_create_default_config(&dir.join("config/trellis/trellis.toml"))?;
         let run = dir.join("run");
         let socket = run.join("trellis/supervisor.sock");
@@ -97,13 +105,24 @@ impl Desk {
             HeadlessWaylandServer::bind_in_dir(&run, DISPLAY, config, SCREEN.0, SCREEN.1)?;
         let shell = programs.join("trellis-shell");
         server.set_chat_panel_program(&shell);
+        server.set_key_sheet_program(&shell);
+        // The bar takes clicks once the compositor says that it listens. The real one would ask
+        // logind to keep the computer awake.
+        let no_logind = ThreadedSleepBlocker::with_call(Arc::new(|| Err("none here".to_owned())));
+        server.enable_stay_awake(&run, Box::new(no_logind));
         server.enable_capture_socket()?;
         let server = Arc::new(Mutex::new(server));
         let stop = Arc::new(AtomicBool::new(false));
-        let pump = pump(&server, &stop, SupervisorBridge::spawn(socket));
+        let scenes = SceneServer::isolated(
+            dir.join("config/trellis/scenes"),
+            vec![dir.join("data/applications")],
+            dir.join("home"),
+        );
+        let actions = ActionServer::isolated().with_scenes(scenes);
+        let pump = pump(&server, &stop, SupervisorBridge::spawn(socket), actions);
         let mut desk = Self {
             dir: dir.to_owned(),
-            reel: Reel::new(out, Arc::clone(&server)),
+            reel: Reel::new(out, film, Arc::clone(&server)),
             server,
             pointer: (0, 0),
             known: BTreeMap::new(),
@@ -123,7 +142,6 @@ impl Desk {
         desk.until("the bar", START_LIMIT, |desk| {
             Ok(desk.lock()?.state().latest_layer_shm_buffer().is_some())
         })?;
-        desk.open_terminal()?;
         Ok(desk)
     }
 
@@ -133,12 +151,91 @@ impl Desk {
             .map_err(|_| "the compositor panicked".into())
     }
 
-    fn open_terminal(&self) -> Result<(), AnyError> {
+    /// Waits until there are `count` windows, and until they have drawn themselves.
+    pub fn see_windows(&self, count: usize) -> Result<(), AnyError> {
+        self.until("the windows", START_LIMIT, |desk| {
+            Ok(desk.lock()?.wm_state().windows.len() >= count)
+        })?;
+        self.rest(900);
+        Ok(())
+    }
+
+    /// Opens a terminal, tiled like any window.
+    pub fn open_shell(&self) -> Result<(), AnyError> {
+        let before = self.lock()?.wm_state().windows.len();
         let home = self.dir.join("home");
         self.lock()?.spawn_terminal_in_dir(Some(&home));
-        self.until("the terminal", START_LIMIT, |desk| {
-            Ok(!desk.lock()?.wm_state().windows.is_empty())
-        })?;
+        self.see_windows(before + 1)
+    }
+
+    /// Opens the made-up program `id`.
+    pub fn open_app(&mut self, id: &str) -> Result<(), AnyError> {
+        let before = self.lock()?.wm_state().windows.len();
+        let me = std::env::current_exe()?.display().to_string();
+        let command = window::app(id)?.command(&me);
+        let (program, args) = command.split_first().ok_or("no command")?;
+        let child = Command::new(program)
+            .args(args)
+            .env("WAYLAND_DISPLAY", DISPLAY)
+            .stdin(Stdio::null())
+            .spawn()?;
+        self.programs.push(child);
+        self.see_windows(before + 1)
+    }
+
+    /// Presses a shortcut of the desktop, with `words` for it at the lower edge.
+    pub fn shortcut(
+        &self,
+        words: &str,
+        mods: KeyModifiers,
+        key: KeySymbol,
+    ) -> Result<(), AnyError> {
+        self.reel.caption(words)?;
+        self.rest(250);
+        // Some shortcuts go on until Super is let go.
+        self.lock()?.inject_evdev_key(SUPER, true)?;
+        self.lock()?.simulate_key(mods, key)?;
+        self.rest(60);
+        self.lock()?.inject_evdev_key(SUPER, false)?;
+        Ok(())
+    }
+
+    /// Where the bar has the picture of the layout.
+    pub fn layout_picture(&self) -> Result<(i32, i32), AnyError> {
+        let snapshot = StateSnapshot {
+            wm: self.lock()?.wm_state(),
+            ..StateSnapshot::default()
+        };
+        let (width, height) = (SCREEN.0, u32::from(snapshot.config.bar.height_px));
+        let mut pixels = vec![0; usize::try_from(width * height * 4)?];
+        let frame = BarFrame {
+            width,
+            height,
+            scale: 1,
+            stay_awake: None,
+            tray: &[],
+            notify: None,
+            hover: None,
+        };
+        let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        let text = TextRenderer::system(&snapshot.config.bar.font_family);
+        let places = render_bar_bgra(&mut pixels, frame, &snapshot, &theme, &text, "12:00");
+        let (left, right) = places.layout.ok_or("no layout in the bar")?;
+        Ok((
+            i32::try_from(u32::midpoint(left, right))?,
+            i32::try_from(height / 2)?,
+        ))
+    }
+
+    /// The middle of the row of layout `id` in the bar's list, from the top of the screen.
+    pub fn layout_row(id: &str) -> Result<i32, AnyError> {
+        let row = Registry::builtin().ids().position(|other| other == id);
+        Ok(38 + 26 * i32::try_from(row.ok_or("no such layout")?)? + 13)
+    }
+
+    /// Opens the terminal of the AI's demo, floating at its place.
+    pub fn open_terminal(&self) -> Result<(), AnyError> {
+        self.open_shell()?;
         let (x, y, width, height) = TERMINAL;
         let mut server = self.lock()?;
         let id = server.wm_state().windows.first().ok_or("no terminal")?.id;
@@ -253,6 +350,27 @@ impl Desk {
         Ok(())
     }
 
+    /// Drags the window under the pointer to `(x, y)`, with Super held.
+    pub fn drag_window_to(&mut self, x: i32, y: i32, ms: i32) -> Result<(), AnyError> {
+        self.lock()?.inject_evdev_key(SUPER, true)?;
+        self.lock()?
+            .handle_pointer_button(LEFT_BUTTON, ButtonState::Pressed)?;
+        self.rest(150);
+        self.glide_to(x, y, ms)?;
+        self.rest(350);
+        self.lock()?
+            .handle_pointer_button(LEFT_BUTTON, ButtonState::Released)?;
+        self.lock()?.inject_evdev_key(SUPER, false)?;
+        Ok(())
+    }
+
+    /// Waits until the list of shortcuts is there.
+    pub fn see_key_sheet(&self) -> Result<(), AnyError> {
+        self.until("the list of shortcuts", START_LIMIT, |desk| {
+            Ok(desk.lock()?.key_sheet_buffer().is_some())
+        })
+    }
+
     /// Clicks where the pointer is.
     pub fn click(&self) -> Result<(), AnyError> {
         for state in [ButtonState::Pressed, ButtonState::Released] {
@@ -339,10 +457,10 @@ fn pump(
     server: &Arc<Mutex<HeadlessWaylandServer>>,
     stop: &Arc<AtomicBool>,
     mut bridge: SupervisorBridge,
+    mut actions: ActionServer,
 ) -> JoinHandle<()> {
     let (server, stop) = (Arc::clone(server), Arc::clone(stop));
     thread::spawn(move || {
-        let mut actions = ActionServer::isolated();
         while !stop.load(Ordering::Acquire) {
             if let Ok(mut server) = server.lock() {
                 let _ = server.pump_once();
