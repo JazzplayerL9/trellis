@@ -73,6 +73,7 @@ mod awake_menu;
 mod layout_menu;
 pub(crate) mod layout_picture;
 mod popups;
+mod presence;
 mod requests;
 mod segments;
 mod tooltip;
@@ -241,6 +242,8 @@ struct LayerBarState {
     menu: Option<tray_menu::MenuSurface>,
     /// Notification popups and the on-screen display.
     popups: popups::Popups,
+    /// Whether somebody is there to see them.
+    presence: presence::Presence,
     /// Serial of the menu the user dismissed (not reopened while the model still has it).
     dismissed_menu: Option<u64>,
     /// Pointer hover and the tooltip it may have opened.
@@ -1048,6 +1051,7 @@ impl SeatHandler for LayerBarState {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = Some(seat.get_keyboard(qh, ()));
         }
+        self.presence.watch(&seat, qh);
     }
 
     fn remove_capability(
@@ -1069,7 +1073,9 @@ impl SeatHandler for LayerBarState {
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.presence.seat_gone(&seat);
+    }
 }
 
 impl PointerHandler for LayerBarState {
@@ -1381,6 +1387,7 @@ impl LayerShellClient {
             tray_icon_px: 0,
             menu: None,
             popups: popups::Popups::new(),
+            presence: presence::Presence::new(&globals, &qh),
             dismissed_menu: None,
             hover: tooltip::Hover::default(),
             cup: awake_menu::Cup::default(),

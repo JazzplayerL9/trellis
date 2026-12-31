@@ -131,8 +131,8 @@ struct Style {
 /// State of the popups, part of the bar's Wayland state.
 pub(super) struct Popups {
     notify: Option<NotifyHandle>,
-    /// Lock state and settings last handed to the notification center.
-    told: Option<(bool, NotificationsConfig)>,
+    /// Lock state, whether the user is away, and settings last handed to the notification center.
+    told: Option<(bool, bool, NotificationsConfig)>,
     /// Center generation, style and output height last drawn.
     drawn: Option<(u64, Style, u32)>,
     badge: Option<Badge>,
@@ -174,6 +174,14 @@ impl Popups {
         self.notify = notify;
         self.told = None;
         self.drawn = None;
+    }
+
+    /// The user did something after a pause: what is shown has been seen.
+    pub(super) fn somebody_came(&mut self) {
+        if let Some(notify) = &self.notify {
+            let _ = notify.with(|center, now| center.set_away(now, false));
+        }
+        self.told = None;
     }
 
     /// Whether a notification service handle is attached.
@@ -299,14 +307,15 @@ impl LayerBarState {
 
     /// Hands lock state and settings to the center, then redraws the stack if it changed.
     fn sync_cards(&mut self, style: &Style, locked: bool) {
-        let told = (locked, style.notifications.clone());
+        let told = (locked, self.presence.is_away(), style.notifications.clone());
         if self.popups.told.as_ref() != Some(&told)
             && let Some(notify) = &self.popups.notify
         {
             let _ = notify.with(|center, now| {
-                let timeout = Duration::from_secs(told.1.timeout_secs.into());
-                center.configure(timeout, told.1.max_visible.into());
+                let timeout = Duration::from_secs(told.2.timeout_secs.into());
+                center.configure(timeout, told.2.max_visible.into());
                 center.set_locked(now, told.0);
+                center.set_away(now, told.1);
             });
             self.popups.told = Some(told);
         }

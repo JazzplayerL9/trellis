@@ -24,7 +24,7 @@ use trellis_proto::config::{BarStyle, NotificationPosition, RgbaColor};
 use trellis_proto::{AudioState, TrellisConfig};
 use trellis_shell::LayerShellClient;
 use trellis_shell::ipc_client::LiveShellState;
-use trellis_shell::notify::center::CLICK_GUARD;
+use trellis_shell::notify::center::{AWAY_AFTER, CLICK_GUARD};
 use trellis_shell::notify::{Clock, NotifyHandle, spawn_on};
 use trellis_shell::text::TextRenderer;
 use trellis_shell::tray::icon::IconSearch;
@@ -540,6 +540,27 @@ fn hovering_holds_a_card_and_leaving_lets_it_expire() -> TestResult {
     assert_eq!(desk.find(PINK)?, Some(PICTURE), "held while hovered");
     desk.point(100, 400)?;
     desk.settle()?;
+    desk.advance(Duration::from_secs(2));
+    assert_eq!(desk.signal()?, ("NotificationClosed".to_owned(), id));
+    desk.until("the card to go", |d| Ok(d.find(PINK)?.is_none()))
+}
+
+#[test]
+fn a_card_waits_for_somebody_to_see_it() -> TestResult {
+    let mut desk = Desk::start("away")?;
+    // Real time: the compositor says when nothing was touched for a while.
+    let pause = Instant::now();
+    desk.until("the pause", |_| {
+        Ok(pause.elapsed() > AWAY_AFTER + Duration::from_millis(500))
+    })?;
+    let id = desk.post(&[], 2000)?;
+    desk.until("the card", |d| Ok(d.find(PINK)?.is_some()))?;
+    desk.advance(Duration::from_secs(3600));
+    desk.settle()?;
+    assert_eq!(desk.find(PINK)?, Some(PICTURE), "nobody has seen it");
+    desk.point(100, 400)?;
+    desk.settle()?;
+    assert_eq!(desk.find(PINK)?, Some(PICTURE), "it has its whole time");
     desk.advance(Duration::from_secs(2));
     assert_eq!(desk.signal()?, ("NotificationClosed".to_owned(), id));
     desk.until("the card to go", |d| Ok(d.find(PINK)?.is_none()))

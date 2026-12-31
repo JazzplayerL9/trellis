@@ -49,6 +49,7 @@ trellis-sandbox.workspace = true
 vello_cpu.workspace = true
 png.workspace = true
 wayland-client.workspace = true
+wayland-protocols.workspace = true
 libc = "0.2"
 notify.workspace = true
 xkbcommon.workspace = true
@@ -63,7 +64,6 @@ trellis-draw = { workspace = true, features = ["testing"] }
 trellis-client.workspace = true
 # The clipboard window is tested with the real keeper.
 trellis-clip.workspace = true
-wayland-protocols.workspace = true
 rusqlite.workspace = true
 trellis-ai = { path = "../trellis-ai" }
 trellis-test-support.workspace = true

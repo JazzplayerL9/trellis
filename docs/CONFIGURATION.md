@@ -384,9 +384,10 @@ max_visible = 5                 # 1 to 10
 ```
 
 Click a card for its default action, and dismiss it with the X or a right click. The timers
-stop while the pointer rests on the cards. Critical notifications stay until dismissed. On the
+stop while the pointer rests on the cards, and a card that comes while you touch nothing keeps its
+whole time until the next key or movement, so you do not miss it when you are away. Critical notifications stay until dismissed. On the
 bell: left click shows the last 50 (kept in memory only), middle click dismisses all, right
-click turns do-not-disturb on or off. While the session is locked nothing is shown; what arrives
+click turns do-not-disturb on or off (the bell is struck through while it is on). While the session is locked nothing is shown; what arrives
 appears after you unlock. Text is shown plain, links are not opened, and icons must be PNG or
 raw pixels.
 
