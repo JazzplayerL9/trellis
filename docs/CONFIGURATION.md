@@ -181,6 +181,9 @@ left and up smaller, whichever side its neighbour is on. A tile keeps at least a
 shares with that neighbour. `Super+Ctrl+E` gives all tiles the same size again, and pressed once
 more the master area the size of `mfact`. The sizes are kept over a reload and saved in a scene.
 
+A window that says it needs more room than its tile gets it, if the screen has enough. The others make
+room together: each keeps about 300 × 160 pixels while that is possible, or its size if it was smaller.
+
 A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`, or `Super+]` and `Super+[` for the
 next and previous one) or in the bar stays on that workspace until you
 log out, also over a reload. Changing `tag_layouts` in the
