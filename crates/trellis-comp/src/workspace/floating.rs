@@ -281,6 +281,8 @@ impl CompositorCore {
         if !self.rules.evaluate(&win.app_id, &win.title, kind).floating {
             return false;
         }
+        // It joined a group before anyone knew.
+        self.take_out_dialog(id);
         self.set_own_floating(id, true);
         self.relayout_all();
         true

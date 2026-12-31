@@ -271,6 +271,7 @@ fn a_reload_keeps_the_layout_and_the_places() -> TestResult {
         floating: window.floating,
         place: window.place,
         share: window.share,
+        tab: window.tab,
         focused: window.focused,
         pid: Some(i32::try_from(std::process::id())?),
     };

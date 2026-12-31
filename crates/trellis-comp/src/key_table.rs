@@ -193,6 +193,8 @@ const fn symbols(chord: Chord) -> (KeyModifiers, KeySymbol) {
         ChordKey::Right => KeySymbol::Right,
         ChordKey::Up => KeySymbol::Up,
         ChordKey::Down => KeySymbol::Down,
+        ChordKey::PageUp => KeySymbol::PageUp,
+        ChordKey::PageDown => KeySymbol::PageDown,
         ChordKey::BracketLeft => KeySymbol::BracketLeft,
         ChordKey::BracketRight => KeySymbol::BracketRight,
     };
@@ -222,6 +224,8 @@ fn key_name(key: KeySymbol) -> String {
         KeySymbol::Right => "→".to_owned(),
         KeySymbol::Up => "↑".to_owned(),
         KeySymbol::Down => "↓".to_owned(),
+        KeySymbol::PageUp => "Page Up".to_owned(),
+        KeySymbol::PageDown => "Page Down".to_owned(),
         KeySymbol::BracketLeft => "[".to_owned(),
         KeySymbol::BracketRight => "]".to_owned(),
         KeySymbol::Function(number) => format!("F{number}"),
@@ -287,7 +291,7 @@ impl KeyTable {
     pub fn built_in() -> Self {
         use CompositorAction as A;
         use KeyGroup::{Open, Session, Tags, Windows};
-        use KeySymbol::{BracketLeft, BracketRight, Escape, Function, Return, Space, Tab};
+        use KeySymbol::{BracketLeft, BracketRight, Escape, Function, PageDown, PageUp, Return, Space, Tab};
         use Keys::{Arrows, Digits, Elsewhere, One};
         use WindowAction as W;
         const NONE: KeyModifiers = KeyModifiers::NONE;
@@ -317,6 +321,10 @@ impl KeyTable {
             row(Windows, S, key('l', A::AdjustMfact(0.05)), "Master area wider"),
             row(Windows, SC, Arrows(W::Resize), "Move the border that way"),
             row(Windows, SC, key('e', A::Window(W::EvenOut)), "All tiles the same size again"),
+            row(Windows, S, key('g', A::Window(W::ToggleGroup)), "Group: new windows open as tabs; again: apart"),
+            row(Windows, SCS, Arrows(W::Group), "Out of the group, or into the tile on that side"),
+            row(Windows, S, One(PageDown, A::Window(W::NextTab)), "Next tab of the group"),
+            row(Windows, S, One(PageUp, A::Window(W::PrevTab)), "Previous tab"),
             row(Windows, S, key('t', A::SetLayout(LayoutId::TILE)), "Tiled layout"),
             row(Windows, S, key('m', A::SetLayout(LayoutId::MONOCLE)), "One window at a time"),
             row(Windows, S, key('f', A::SetLayout(LayoutId::FLOATING)), "Floating layout"),

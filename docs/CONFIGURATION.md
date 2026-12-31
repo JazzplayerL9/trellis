@@ -155,6 +155,7 @@ layout_cycle = []               # what Super+] and Super+[ walk through, e.g. ["
 inner_gap_px = 8                # 0 to 128
 outer_gap_px = 10
 enable_window_swallowing = true # an app started in a terminal takes the terminal's place
+group_new_windows = true         # a new window opened from a group becomes a tab of it
 new_window = "end"              # where a new tiled window goes: "end", "master" or "after_focused"
 
 [tiling.tag_layouts]            # other layouts for single tags, 1 to 9
@@ -181,6 +182,14 @@ border to its right or below it, or the one on the other side if the tile is the
 floating window gets larger with right and down, smaller with left and up. A tile keeps at least a
 tenth of what it shares with its neighbour. `Super+Ctrl+E` gives all tiles the same size again, and pressed once
 more the master area the size of `mfact`. The sizes are kept over a reload and saved in a scene.
+
+Several windows can share one tile, like the tabs of a browser. `Super+G` makes the focused window a
+group; windows opened from it become tabs, unless `group_new_windows` is `false`. `Super+Page Down` and
+`Super+Page Up` show the next and the previous tab. `Super+Ctrl+Shift` + arrow takes the window out of
+its group on that side, or puts a single window into the tile there. `Super+G` once more takes the
+group apart. A group moves, floats and is fullscreen as one window, its tile is as large as the most
+demanding tab needs, and it comes back after a reload. Closing a tab shows the one before it; the last
+window left is no group any more. A strip with the tabs is not drawn yet.
 
 A window that says it needs more room than its tile gets it, if the screen has enough. The others make
 room together: each keeps about 300 × 160 pixels while that is possible, or its size if it was smaller.

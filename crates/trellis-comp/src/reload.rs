@@ -27,7 +27,7 @@ use tracing::{info, warn};
 use trellis_proto::{LayoutId, Rect};
 
 use crate::reload_guard::ReloadRequest;
-use crate::workspace::TagLayoutState;
+use crate::workspace::{SavedTab, TagLayoutState};
 
 /// Dedicated exit code telling `trellis-session` to restart `trellis-supervisor`/`trellis-shell`
 /// and immediately relaunch the upgraded `trellis-comp` binary without logging out.
@@ -85,6 +85,9 @@ pub struct SavedTerminal {
     /// Its share of the row or column it is tiled in.
     #[serde(default = "equal_share")]
     pub share: f32,
+    /// Which tab of a group it was.
+    #[serde(default)]
+    pub tab: Option<SavedTab>,
 }
 
 /// Saved GUI application window restored automatically after an in-session reload.
@@ -111,6 +114,9 @@ pub struct SavedGuiApp {
     /// Its share of the row or column it is tiled in.
     #[serde(default = "equal_share")]
     pub share: f32,
+    /// Which tab of a group it was.
+    #[serde(default)]
+    pub tab: Option<SavedTab>,
     /// Whether this window held active focus before reload.
     #[serde(default)]
     pub focused: bool,
@@ -579,6 +585,7 @@ mod tests {
                     height: 480,
                 }),
                 share: 1.5,
+                tab: None,
             }],
             vec![SavedGuiApp {
                 app_id: "firefox".to_owned(),
@@ -589,6 +596,7 @@ mod tests {
                 floating: false,
                 place: None,
                 share: 1.0,
+                tab: None,
                 focused: false,
                 pid: Some(4242),
             }],
@@ -706,6 +714,7 @@ mod tests {
                 floating: false,
                 place: None,
                 share: 1.0,
+                tab: None,
             }],
             apps,
             BTreeMap::new(),
@@ -725,6 +734,7 @@ mod tests {
                 floating: false,
                 place: None,
                 share: 1.0,
+                tab: None,
                 focused: false,
                 pid: None,
             })

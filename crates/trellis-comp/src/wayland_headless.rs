@@ -120,7 +120,7 @@ use crate::screensaver_bus::ScreenSaverBus;
 use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
-use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
+use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets, SavedTab};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
 mod activation;
@@ -355,6 +355,8 @@ struct PendingRestore {
     place: Option<Rect>,
     /// Its share of its row or column.
     share: f32,
+    /// Which tab of a group it was.
+    tab: Option<SavedTab>,
     focused: bool,
     has_focused_peer: bool,
 }
@@ -1496,6 +1498,16 @@ impl HeadlessWaylandState {
             if self.holds_neighbour(tracked.window_id) {
                 continue;
             }
+            if self.core.is_behind_tab(tracked.window_id) {
+                // It keeps its size until it is shown, but knows that it is not in use.
+                tracked.surface.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Activated);
+                });
+                if tracked.surface.is_initial_configure_sent() {
+                    let _ = tracked.surface.send_pending_configure();
+                }
+                continue;
+            }
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
                 let content = self.content_rect(self.configured_frame(summary));
                 let is_resizing = self.is_resizing(summary.id);
@@ -2115,6 +2127,8 @@ impl HeadlessWaylandState {
             self.core.place_new_window(window_id);
             if let Some(place) = in_scene {
                 self.settle_scene_window(window_id, place);
+            } else if may_focus {
+                let _ = self.core.join_opener(window_id, focused_before);
             }
             if may_focus {
                 self.core.focus_window(Some(window_id));
@@ -2250,10 +2264,14 @@ impl HeadlessWaylandState {
         let in_scene = (!restored)
             .then(|| self.scene_place_on_map(real_pid, &spec.app_id))
             .flatten();
+        let opener = self.core.focused_window_id();
         let window_id = self.core.map_window_with_focus(
             spec,
             auto_focus && !restored && in_scene.is_none_or(|came| came.is_users),
         );
+        if auto_focus && !restored && in_scene.is_none() {
+            let _ = self.core.join_opener(window_id, opener);
+        }
         if let Some(restore) = restore {
             self.restore_placement(window_id, &restore);
         }
@@ -2282,6 +2300,9 @@ impl HeadlessWaylandState {
         );
         if restore.place.is_none() {
             self.core.place_new_window(window_id);
+        }
+        if let Some(tab) = restore.tab {
+            self.core.rejoin_group(window_id, tab);
         }
     }
 
@@ -3534,7 +3555,6 @@ impl HeadlessWaylandServer {
     /// state, and open terminal working directories prior to an in-session binary reload.
     #[must_use]
     pub fn build_reload_checkpoint(&self) -> ReloadCheckpoint {
-        let wm = self.state.core.export_wm_state();
         let (selected_tags, layout, mfact, nmaster) = self.state.core.primary_output_view();
         let privacy = self.state.core.privacy_gate().state();
         let user_blackout =
@@ -3548,7 +3568,13 @@ impl HeadlessWaylandServer {
             std::collections::HashSet::new();
         // Iterate `wm.windows` in deterministic tiling order (never `HashMap` `toplevels.values()`!)
         // so reloaded terminals and GUI apps keep their exact master/stack positions, tags, and focus.
-        for (slot_index, summary) in wm.windows.iter().enumerate() {
+        // Windows behind a tab are not in `wm`, but must come back too.
+        let in_order = self.state.core.windows_with_tabs();
+        for (slot_index, summary) in in_order
+            .into_iter()
+            .filter_map(|id| self.state.core.window_summary(id))
+            .enumerate()
+        {
             let app_lower = summary.app_id.to_ascii_lowercase();
             if terminal_apps::is_own_window(&app_lower) {
                 continue;
@@ -3564,6 +3590,7 @@ impl HeadlessWaylandServer {
             let floating = own.is_some_and(|placed| placed.floating);
             let place = core.floating_place(summary.id);
             let share = core.tile_share(summary.id);
+            let tab = core.saved_tab(summary.id);
             // A Trellis shpool session identifies a terminal regardless of its app_id.
             let owns_session =
                 u32::try_from(pid).is_ok_and(|p| self.terminal_sessions.contains_key(&p));
@@ -3590,6 +3617,7 @@ impl HeadlessWaylandServer {
                         floating,
                         place,
                         share,
+                        tab,
                     });
                 }
             } else if let Some(mut argv) = resolve_client_cmdline(pid) {
@@ -3605,6 +3633,7 @@ impl HeadlessWaylandServer {
                     floating,
                     place,
                     share,
+                    tab,
                     focused,
                     pid: Some(pid),
                 });
@@ -3639,10 +3668,9 @@ impl HeadlessWaylandServer {
         let mapped: std::collections::HashSet<i32> = self
             .state
             .core
-            .export_wm_state()
-            .windows
-            .iter()
-            .filter_map(|w| self.client_pid_for_window(w.id))
+            .windows_with_tabs()
+            .into_iter()
+            .filter_map(|id| self.client_pid_for_window(id))
             .chain(self.live_toplevel_client_pids())
             .collect();
         let is_unmapped = |pid: u32| i32::try_from(pid).is_ok_and(|p| !mapped.contains(&p));
@@ -3665,6 +3693,7 @@ impl HeadlessWaylandServer {
                 floating: restore.is_some_and(|r| r.floating),
                 place: restore.and_then(|r| r.place),
                 share: restore.map_or(1.0, |r| r.share),
+                tab: restore.and_then(|r| r.tab),
             });
             next_slot = next_slot.saturating_add(1);
         }
@@ -3771,6 +3800,7 @@ impl HeadlessWaylandServer {
                         floating: saved.floating,
                         place: saved.place,
                         share: saved.share,
+                        tab: saved.tab,
                         focused: saved.focused,
                         has_focused_peer,
                     },
@@ -3790,6 +3820,7 @@ impl HeadlessWaylandServer {
                 floating: saved.floating,
                 place: saved.place,
                 share: saved.share,
+                tab: saved.tab,
                 focused: saved.focused,
                 has_focused_peer,
             };

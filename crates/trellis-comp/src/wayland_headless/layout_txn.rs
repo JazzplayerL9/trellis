@@ -128,8 +128,34 @@ impl HeadlessWaylandState {
             {
                 wm.focused_window_id = wait.focused_before;
             }
+            self.keep_replaced_tabs(&mut wm);
         }
         wm
+    }
+
+    /// A tab that another took the place of stays in the picture until that one can be shown.
+    fn keep_replaced_tabs(&self, wm: &mut WmState) {
+        let behind = self
+            .core
+            .windows_with_tabs()
+            .into_iter()
+            .filter(|&id| self.core.is_behind_tab(id));
+        for id in behind {
+            let shown = self.core.tabs_of(id).map(|(_, shown)| shown);
+            let waits =
+                shown.is_some_and(|tab| self.layout_txn.presented(tab) == Presented::Hidden);
+            let Some(rect) = self.layout_txn.shown_tiled_rect(id).filter(|_| waits) else {
+                continue;
+            };
+            if let Some(mut window) = self.core.window_summary(id) {
+                window.geometry = rect;
+                window.fullscreen = self.shown_cover == Some(id);
+                wm.windows.push(window);
+            }
+            if wm.focused_window_id == shown {
+                wm.focused_window_id = Some(id);
+            }
+        }
     }
 
     /// `true` while a layout transaction is pending (tests and diagnostics).

@@ -696,3 +696,11 @@ No code was copied.
 | **Hyprland** (`MasterAlgorithm.cpp`, `DwindleAlgorithm.cpp`) | BSD-3-Clause *(read, not followed)* | A window whose greatest size is below its tile is made floating. It would leave the user's order. |
 | **sway** (`sway/input/seatop_move_tiling.c`) | MIT *(behaviour only; zero code copied)* | A dragged tile is lifted after 9 pixels, and a rectangle shows where it goes. Here the tiles change places at once, as before, and the outline marks the place. |
 | **Hyprland** (`MasterAlgorithm.cpp`, `DwindleAlgorithm.cpp`: `resizeTarget`) | BSD-3-Clause *(behaviour only; zero code copied)* | The keys move a border the way their arrow points. Until 2026-12-31 they made a tile larger or smaller, as in i3 and sway. |
+
+## Groups of windows in one tile (`trellis-comp`: `workspace::groups`, 2026-12-31)
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **Hyprland** (`desktop/view/Group.cpp`, `layout/target/WindowGroupTarget.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | A group is one entry of the layout; `Super+G`; new windows join after the current one; fullscreen goes on to the tab that is shown; the tab before a closed one is next. Not followed: groups of one that stay, and a tile with the limits of the current tab alone. |
+| **sway** (`sway/tree/arrange.c`) | MIT *(behaviour only; zero code copied)* | Tabbed containers: all children have the same rectangle. |
+| Web browsers | – | Page Up and Page Down go through the tabs, as with Ctrl there. |

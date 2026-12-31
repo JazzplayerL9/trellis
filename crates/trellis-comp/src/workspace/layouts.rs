@@ -157,12 +157,11 @@ impl CompositorCore {
     ) -> Vec<Rect> {
         let tiles: Vec<Tile> = ids
             .iter()
-            .map(|&id| Tile {
+            .map(|&id| (id, self.tile_limits(id)))
+            .map(|(id, (least, most))| Tile {
                 weight: self.tile_share(id),
-                min: self.windows.get(&id).map_or(LEAST_TILE, |win| {
-                    (win.least.0.max(LEAST_TILE.0), win.least.1.max(LEAST_TILE.1))
-                }),
-                max: self.windows.get(&id).map_or((0, 0), |win| win.most),
+                min: (least.0.max(LEAST_TILE.0), least.1.max(LEAST_TILE.1)),
+                max: most,
                 ..Tile::new(id)
             })
             .collect();
@@ -329,8 +328,7 @@ impl CompositorCore {
             .filter(|(_, window)| {
                 window.output == out.name
                     && !window.floating
-                    && window.swallowed_by.is_none()
-                    && !window.is_scratchpad_hidden()
+                    && window.is_present()
                     && window.tags.intersects(out.selected_tags)
             })
             .map(|(id, window)| (id, window.windowed_geometry(), self.is_top_tile(id)))

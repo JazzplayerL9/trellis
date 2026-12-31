@@ -20,6 +20,8 @@ fn all_keys() -> Vec<KeySymbol> {
         KeySymbol::Right,
         KeySymbol::Up,
         KeySymbol::Down,
+        KeySymbol::PageUp,
+        KeySymbol::PageDown,
         KeySymbol::BracketLeft,
         KeySymbol::BracketRight,
     ]);
@@ -180,7 +182,7 @@ fn old_resolve_window_key(mods: KeyModifiers, key: KeySymbol) -> Option<WindowAc
 }
 
 /// The chords added since then, which had no meaning before.
-const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 15] = [
+const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 23] = [
     (
         KeyModifiers::SUPER_CTRL,
         KeySymbol::Left,
@@ -255,6 +257,46 @@ const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 15] = [
         KeyModifiers::SUPER,
         KeySymbol::BracketLeft,
         CompositorAction::PrevLayout,
+    ),
+    (
+        KeyModifiers::SUPER,
+        KeySymbol::Letter('g'),
+        CompositorAction::Window(WindowAction::ToggleGroup),
+    ),
+    (
+        KeyModifiers::SUPER,
+        KeySymbol::Letter('G'),
+        CompositorAction::Window(WindowAction::ToggleGroup),
+    ),
+    (
+        KeyModifiers::SUPER,
+        KeySymbol::PageDown,
+        CompositorAction::Window(WindowAction::NextTab),
+    ),
+    (
+        KeyModifiers::SUPER,
+        KeySymbol::PageUp,
+        CompositorAction::Window(WindowAction::PrevTab),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL_SHIFT,
+        KeySymbol::Left,
+        CompositorAction::Window(WindowAction::Group(Direction::Left)),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL_SHIFT,
+        KeySymbol::Right,
+        CompositorAction::Window(WindowAction::Group(Direction::Right)),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL_SHIFT,
+        KeySymbol::Up,
+        CompositorAction::Window(WindowAction::Group(Direction::Up)),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL_SHIFT,
+        KeySymbol::Down,
+        CompositorAction::Window(WindowAction::Group(Direction::Down)),
     ),
 ];
 

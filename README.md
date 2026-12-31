@@ -207,6 +207,9 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+U` | The window that asks for attention |
 | `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
+| `Super+G` | Make the window a group: new windows open as tabs in its tile. Again: take the group apart |
+| `Super+Page Down` / `Super+Page Up` | Next / previous tab of the group |
+| `Super+Ctrl+Shift+←/→/↑/↓` | Take the window out of its group on that side; or put it into the tile there |
 | `Super+Ctrl+←/→/↑/↓` | Move the border beside the window the way the arrow points; the window on its other side takes or gives the room |
 | `Super+Ctrl+E` | Make all tiles the same size again; once more for the size of the master area from the settings |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
