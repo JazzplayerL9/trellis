@@ -992,7 +992,7 @@ mod tests {
     fn after_a_crash_another_one_starts_guarded_as_before_within_limits()
     -> Result<(), Box<dyn std::error::Error>> {
         // 0xa0: nothing guards the user. 0xa1: locked. 0xa6: blackout and mask.
-        let crash = |say: &str| format!("{CRASHER}ready\n{say}\nkill -SEGV $$");
+        let crash = |say: &str| format!("{CRASHER}ready\n{say}\nkill -KILL $$");
         let (code, log) = drive_program("crash-open", &crash("say '\\240'"))?;
         assert_eq!(code, 1);
         assert_eq!(log, ["none", "start", "start,safe"]);
@@ -1020,7 +1020,7 @@ mod tests {
             // Logged out.
             ("logout", "ready; say '\\240'; exit 0"),
             // Never ready: starting it again would not help.
-            ("unready", "say '\\240'; kill -SEGV $$"),
+            ("unready", "say '\\240'; kill -KILL $$"),
             // The next one does not understand how to start, so it could be open.
             (
                 "older",

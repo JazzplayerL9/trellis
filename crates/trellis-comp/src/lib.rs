@@ -91,6 +91,7 @@ pub mod awake_battery;
 pub mod awake_reload;
 pub mod capture;
 pub mod clipboard_process;
+pub mod config_notice;
 pub mod crash_recovery;
 pub mod cursor;
 pub mod direction;

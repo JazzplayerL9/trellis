@@ -2,11 +2,13 @@
 //! local wall-clock formatting for the compositor status bar.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use chrono::Local;
 use tracing::{info, warn};
 use trellis_proto::TrellisConfig;
+
+use crate::config_notice::{ConfigNotice, mistake};
 
 /// Resolves the user's declarative Trellis configuration path.
 ///
@@ -90,6 +92,7 @@ pub struct ConfigFilePoller {
     explicit_path: Option<PathBuf>,
     dynamic_user_config: bool,
     last_stamp: Option<(PathBuf, SystemTime, u64)>,
+    notice: ConfigNotice,
 }
 
 impl ConfigFilePoller {
@@ -101,6 +104,7 @@ impl ConfigFilePoller {
             explicit_path: path,
             dynamic_user_config: false,
             last_stamp,
+            notice: ConfigNotice::default(),
         }
     }
 
@@ -111,11 +115,23 @@ impl ConfigFilePoller {
     pub fn for_user_config() -> Self {
         let resolved = default_user_config_path();
         let last_stamp = resolved.as_deref().and_then(read_file_stamp);
+        let mut notice = ConfigNotice::default();
+        let text = resolved.as_deref().map(std::fs::read_to_string);
+        if let Some(Ok(text)) = text {
+            let error = TrellisConfig::parse_and_validate(&text).err();
+            notice.at_start(error.map(|error| mistake(&text, &error)), Instant::now());
+        }
         Self {
             explicit_path: resolved,
             dynamic_user_config: true,
             last_stamp,
+            notice,
         }
+    }
+
+    /// What to tell the user about a mistake in the file, when it is time to; once.
+    pub fn take_mistake(&mut self) -> Option<String> {
+        self.notice.take_due(Instant::now())
     }
 
     /// Checks whether the config file has been created or modified since the last check, and
@@ -149,9 +165,12 @@ impl ConfigFilePoller {
         match TrellisConfig::parse_and_validate(&raw) {
             Ok(cfg) => {
                 info!(path = %path.display(), "hot-reloaded updated trellis.toml");
+                self.notice.at_change(None, Instant::now());
                 Some(cfg)
             }
             Err(err) => {
+                self.notice
+                    .at_change(Some(mistake(&raw, &err)), Instant::now());
                 warn!(
                     path = %path.display(),
                     error = %err,

@@ -1132,6 +1132,10 @@ impl DrmRuntime {
                 self.mark_scene_dirty();
             }
         }
+        if let Some(mistake) = self.config_poller.take_mistake() {
+            self.server
+                .notify_user("Your settings were not taken over", &mistake);
+        }
         if let Some(request) = take_reload_request(&self.runtime_dir) {
             let state = self.server.state();
             if state.is_session_locked() || state.awaits_lock() {

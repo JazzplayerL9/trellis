@@ -9,7 +9,7 @@ that every part of the desktop reads the same file.
 - **Every key is optional.** The values shown here are the defaults, except in lines that are
   commented out; those are examples, and the key is unset by default.
 - **Most changes apply when you save.** Exceptions are named below.
-- **A file with a mistake is refused as a whole.** The last valid settings stay, and the AI may
+- **A file with a mistake is refused as a whole.** A notification says where the mistake is. The last valid settings stay, and the AI may
   not act on the desktop until the file is valid again. At startup there is no last valid file,
   so the defaults are used. `trellis-safe-shell --check` tests the file.
 - **A list replaces the default list.** If you write your own `[bar] modules` or `[[rules]]`,
