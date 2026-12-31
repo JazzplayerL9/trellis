@@ -132,7 +132,7 @@ impl XWaylandRuntime {
     /// Dispatches all pending `Xwayland` / `X11Wm` events without blocking, first handing off
     /// any queued Wayland→X11 clipboard paste transfers onto the `XWayland` calloop handle.
     pub fn dispatch(&mut self, state: &mut HeadlessWaylandState) {
-        let pending = std::mem::take(&mut state.pending_x11_selection_sends);
+        let pending = std::mem::take(&mut state.x11_selections.pending_sends);
         if !pending.is_empty() && state.x11_display.is_some() {
             let handle = self.event_loop.handle();
             if let Some(ref mut xwm) = state.xwm {

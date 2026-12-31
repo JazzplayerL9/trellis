@@ -103,6 +103,8 @@ pub struct Client {
     pub buttons: Vec<(u32, u32, bool)>,
     /// The surface the pointer is on and where on it.
     pub pointer_at: Option<(wl_surface::WlSurface, f64, f64)>,
+    /// How many motions it was told of.
+    pub pointer_moves: usize,
     /// Every scroll event as text, `|` ending a frame that had any.
     pub scrolls: Vec<String>,
 }
@@ -131,6 +133,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
                 surface_y,
                 ..
             } => {
+                state.pointer_moves += 1;
                 if let Some(at) = &mut state.pointer_at {
                     (at.1, at.2) = (surface_x, surface_y);
                 }

@@ -31,7 +31,6 @@
 //! only they get a frame callback per drawn frame; the others get one about once a second.
 
 use std::collections::HashMap;
-use std::os::unix::io::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -77,7 +76,6 @@ use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
-use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
 use smithay::wayland::session_lock::{
     LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
@@ -98,7 +96,7 @@ use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::{X11Wm, XWaylandClientData};
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_layer_shell,
+    delegate_compositor, delegate_dmabuf, delegate_layer_shell,
     delegate_output, delegate_seat, delegate_session_lock, delegate_shm, delegate_viewporter,
     delegate_xdg_decoration, delegate_xdg_shell, delegate_xwayland_shell,
 };
@@ -133,6 +131,7 @@ mod capture_protocol;
 mod chat_panel;
 mod client_cursor;
 mod clipboard_keeper;
+mod clipboard_list;
 #[doc(hidden)]
 pub use chat_panel::PointerLoss;
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
@@ -150,6 +149,7 @@ mod keyboard_focus;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
+mod newcomer;
 mod night_light_state;
 mod pointer_constraint;
 mod pointer_drag;
@@ -159,6 +159,7 @@ mod power_menu;
 mod power_press;
 mod scene;
 mod screen_power;
+mod selection_policy;
 mod selections;
 mod shm_store;
 mod show_desktop;
@@ -211,6 +212,9 @@ pub struct TrellisClientData {
     /// ([`HeadlessWaylandServer::enable_clipboard_keeper`]), which shares it with the server.
     /// See `clipboard_keeper`.
     clipboard_keeper: Option<Arc<clipboard_keeper::Connection>>,
+    /// Set only for the connection made for the window with the clipboard list, which gets it
+    /// as it is started. See `clipboard_list`.
+    clipboard_list: bool,
 }
 
 impl TrellisClientData {
@@ -331,6 +335,8 @@ struct TrackedToplevel {
     surface: ToplevelSurface,
     restored: bool,
     sizing: dialogs::Sizing,
+    /// Set until it draws, if it came into the tiled layout.
+    newcomer: Option<newcomer::Newcomer>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -367,6 +373,8 @@ pub struct HeadlessWaylandState {
     /// The channel to the clipboard keeper, once
     /// [`HeadlessWaylandServer::enable_clipboard_keeper`] was given it.
     keeper: Option<clipboard_keeper::KeeperLink>,
+    /// The selections as far as X11 programs have a part in them.
+    pub(crate) x11_selections: selections::X11Selections,
     seat_state: SeatState<Self>,
     seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
@@ -384,10 +392,6 @@ pub struct HeadlessWaylandState {
     pub(crate) x11_display: Option<String>,
     /// Our own X11 connection, for what Smithay's window manager does not read.
     pub(crate) x11_reader: Option<crate::xwayland_bridge::X11Reader>,
-    /// Bounded queue of Wayland-client paste requests targeting an X11 clipboard owner,
-    /// drained on the `XWayland` calloop thread inside [`crate::XWaylandRuntime::dispatch`]
-    /// so [`HeadlessWaylandState`] stays `Send`.
-    pub(crate) pending_x11_selection_sends: Vec<(SelectionTarget, String, OwnedFd)>,
     /// Virtual `HEADLESS-0` output handle kept alive for clients.
     pub(crate) output: Output,
     /// Logical output dimensions `(width, height)` (`physical / output_scale`).
@@ -551,6 +555,7 @@ impl HeadlessWaylandState {
             primary_selection_state: PrimarySelectionState::new::<Self>(dh),
             data_control_state: clipboard_keeper::new_data_control_state(dh),
             keeper: None,
+            x11_selections: selections::X11Selections::default(),
             seat_state,
             seat,
             keyboard,
@@ -564,7 +569,6 @@ impl HeadlessWaylandState {
             xwm: None,
             x11_display: None,
             x11_reader: None,
-            pending_x11_selection_sends: Vec::new(),
             output,
             output_size: (logical_width, logical_height),
             output_scale: scale,
@@ -741,6 +745,7 @@ impl HeadlessWaylandState {
         self.idle_tracker.last_input_activity = Instant::now();
         self.idle_tracker.lock_triggered = false;
         self.light_unlocked_screens();
+        self.settle_x11_selections();
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
         self.surface_dirty = true;
@@ -794,8 +799,10 @@ impl HeadlessWaylandState {
                 })
             })
         };
+        // While locked nobody is offered a selection, the lock screen neither.
         let focused_client = focus
             .as_ref()
+            .filter(|_| !self.session_locked)
             .and_then(|focus| self.display_handle.get_client(focus.surface().id()).ok());
         selections::set_selection_focus(&self.display_handle, &self.seat, focused_client);
 
@@ -1172,9 +1179,20 @@ impl HeadlessWaylandState {
             .then(|| self.hit_under_pointer())
             .flatten()
             .and_then(|hit| hit.surface);
+        let pointer = self.pointer.clone();
+        let telling = focus.clone().map(|(to, at)| (to, at, (cx, cy)));
+        // A client is not told of a motion that did not happen (as in wlroots, MIT,
+        // `wlr_seat_pointer_send_motion`): with a button held it would take a click for a drag.
+        if motion.is_none()
+            && telling == self.drag.last_told
+            && pointer.current_focus() == focus.as_ref().map(|(to, _)| to.clone())
+        {
+            self.refresh_constraint();
+            return;
+        }
+        self.drag.last_told = telling;
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
-        let pointer = self.pointer.clone();
         pointer.motion(
             self,
             focus,
@@ -1454,6 +1472,9 @@ impl HeadlessWaylandState {
         let wm = self.core.export_wm_state();
         let mut waits: HashMap<u64, ReadyWhen> = HashMap::new();
         for tracked in self.toplevels.values() {
+            if self.holds_neighbour(tracked.window_id) {
+                continue;
+            }
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
                 let content = self.content_rect(self.configured_frame(summary));
                 let is_resizing = self.is_resizing(summary.id);
@@ -1467,26 +1488,18 @@ impl HeadlessWaylandState {
                 tracked.surface.with_pending_state(|state| {
                     state.size = (!chooses_size).then(|| Size::from((w, h)));
                     pointer_drag::set_resizing(state, is_resizing);
-                    if is_focused {
-                        state.states.set(xdg_toplevel::State::Activated);
-                    } else {
-                        state.states.unset(xdg_toplevel::State::Activated);
-                    }
-                    if summary.fullscreen {
-                        state.states.set(xdg_toplevel::State::Fullscreen);
-                    } else {
-                        state.states.unset(xdg_toplevel::State::Fullscreen);
-                    }
-                    for edge in [
-                        xdg_toplevel::State::TiledLeft,
-                        xdg_toplevel::State::TiledRight,
-                        xdg_toplevel::State::TiledTop,
-                        xdg_toplevel::State::TiledBottom,
+                    for (is, on) in [
+                        (xdg_toplevel::State::Activated, is_focused),
+                        (xdg_toplevel::State::Fullscreen, summary.fullscreen),
+                        (xdg_toplevel::State::TiledLeft, is_tiled),
+                        (xdg_toplevel::State::TiledRight, is_tiled),
+                        (xdg_toplevel::State::TiledTop, is_tiled),
+                        (xdg_toplevel::State::TiledBottom, is_tiled),
                     ] {
-                        if is_tiled {
-                            state.states.set(edge);
+                        if on {
+                            state.states.set(is);
                         } else {
-                            state.states.unset(edge);
+                            state.states.unset(is);
                         }
                     }
                 });
@@ -1504,7 +1517,7 @@ impl HeadlessWaylandState {
             }
         }
         for x11 in self.x11_windows.values() {
-            let Some(win_id) = x11.window_id else {
+            let Some(win_id) = x11.window_id.filter(|id| !self.holds_neighbour(*id)) else {
                 continue;
             };
             if let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) {
@@ -2038,7 +2051,8 @@ impl HeadlessWaylandState {
         }
 
         let kind = dialogs::kind_of(&surface);
-        let window_id = self.core.map_window_with_focus(
+        let focused_before = self.core.focused_window_id();
+        let window_id = self.core.map_window_that(
             NewWindowSpec {
                 app_id: app_id.unwrap_or_default(),
                 title: title.unwrap_or_default(),
@@ -2047,6 +2061,7 @@ impl HeadlessWaylandState {
                 parent_terminal_id: None,
             },
             may_focus && !restored_now,
+            false,
         );
         self.note_window_owner(window_id, owner);
         let wants_fullscreen = self.fullscreen_on_map.remove(&surf_id);
@@ -2062,6 +2077,8 @@ impl HeadlessWaylandState {
                 surface,
                 restored: restored_now,
                 sizing,
+                newcomer: (!self.core.floats(window_id) && !restored_now && !wants_fullscreen)
+                    .then(|| newcomer::Newcomer::now(focused_before)),
             },
         );
 
@@ -2338,6 +2355,7 @@ impl CompositorHandler for HeadlessWaylandState {
         if !unmapped_now && let Some(toplevel) = self.unmapped_toplevels.remove(&surf_id) {
             self.map_toplevel_on_initial_commit(toplevel);
         }
+        self.newcomer_may_have_drawn(surface);
         self.note_window_commit(surface);
         self.note_resize_commit(surface);
         self.note_dialog_commit(surface);
@@ -2533,6 +2551,7 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
         // (after `set_anchor`, `set_size`, and `set_exclusive_zone`) before sending configure.
         self.output.enter(surface.wl_surface());
         layer_shell::record_layer_namespace(&surface, &namespace);
+        clipboard_list::record_surface(&surface);
         debug!(%namespace, "registered wlr-layer-shell surface (awaiting initial commit)");
         self.layer_surfaces.push(surface);
     }
@@ -2654,7 +2673,6 @@ delegate_compositor!(HeadlessWaylandState);
 delegate_shm!(HeadlessWaylandState);
 delegate_dmabuf!(HeadlessWaylandState);
 delegate_viewporter!(HeadlessWaylandState);
-delegate_data_device!(HeadlessWaylandState);
 delegate_seat!(HeadlessWaylandState);
 delegate_output!(HeadlessWaylandState);
 delegate_xdg_shell!(HeadlessWaylandState);
@@ -2928,6 +2946,8 @@ pub struct HeadlessWaylandServer {
     power_menu: power_menu::PowerMenuLink,
     /// The list of shortcuts, while it is open.
     key_sheet: key_sheet::KeySheetLink,
+    /// The clipboard list ([`clipboard_list`]).
+    clipboard_list: clipboard_list::ClipboardListLink,
     power_press: power_press::ButtonLink,
     /// Tells logind whether the session is locked; live backends only.
     locked_hint: Option<LockedHint>,
@@ -3065,6 +3085,7 @@ impl HeadlessWaylandServer {
             locker_program: PathBuf::from("trellis-shell"),
             power_menu: power_menu::PowerMenuLink::default(),
             key_sheet: key_sheet::KeySheetLink::default(),
+            clipboard_list: clipboard_list::ClipboardListLink::default(),
             power_press: power_press::ButtonLink::default(),
             locked_hint: None,
         })
@@ -3256,11 +3277,18 @@ impl HeadlessWaylandServer {
             self.display.flush_clients()?;
             return Ok(Some(ActionOutcome::RelayoutRequired));
         }
+        if self.clipboard_list_takes_key(mods, key) {
+            self.display.flush_clients()?;
+            return Ok(Some(ActionOutcome::NoOp));
+        }
         let Some(action) = self.state.shortcuts.table.resolve(mods, key) else {
             return Ok(None);
         };
         if action != CompositorAction::ToggleKeySheet {
             self.close_key_sheet();
+        }
+        if !matches!(action, CompositorAction::ClipboardList { .. }) {
+            self.close_clipboard_list();
         }
         let moves_focus = action.moves_focus();
         let outcome = match action {
@@ -3314,6 +3342,7 @@ impl HeadlessWaylandServer {
             ActionOutcome::NightLightRequested(cmd) => self.state.apply_night_light(cmd),
             ActionOutcome::PowerMenuRequested => self.open_power_menu(),
             ActionOutcome::KeySheetRequested => self.toggle_key_sheet(),
+            ActionOutcome::ClipboardListRequested { older } => self.clipboard_list_tap(older),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("talk_to_ai") => self.talk_to_chat_panel(),
             ActionOutcome::ShellSignal("safe_mode") => {
@@ -4483,6 +4512,7 @@ impl HeadlessWaylandServer {
         self.sync_chat_panel();
         self.sync_power_menu();
         self.sync_key_sheet();
+        self.sync_clipboard_list();
         self.take_layout_request();
         self.poll_stay_awake_trigger();
         self.state.tick_night_light();

@@ -13,13 +13,20 @@
 //! - **The clipboard goes empty** (the program closed, or cleared it). The keeper offers the
 //!   newest entry, if that is the copy that was current, as the new owner. Programs paste from it as from any other.
 //! - **The keeper's own offer comes back** from the compositor: known by its mark, not read.
-//! - **The session is locked:** what is kept is dropped, a copy on its way in too, and nothing
-//!   is read until it is unlocked. **Privacy Blackout:** nothing is read; what was kept stays.
-//!   A copy made meanwhile is not read later either.
+//! - **The session is locked, or in Privacy Blackout:** nothing is read, a copy on its way in is
+//!   dropped, and an open list is closed; what was kept stays. Locking also ends pastes from the
+//!   keeper that are under way. A copy made meanwhile is not read
+//!   later either. If a program closes while it is locked, its copy is offered after unlocking.
+//! - **The list is open** ([`crate::open_list`]): the entry the user takes is offered, whatever
+//!   the clipboard held before. An entry that is dropped leaves the clipboard too, if it is
+//!   the current copy.
 //! - **The clipboard is cleared on purpose** (`wl-copy --clear`, a password manager after its
-//!   time is up): what is kept is dropped, so it does not come back. The compositor says so on
+//!   time is up): the current copy is dropped, so it does not come back; the entries before it
+//!   stay in the list. The compositor says so on
 //!   the channel; the protocol alone does not tell this from a program that closed, so on
 //!   another compositor the newest entry comes back.
+//! - **The compositor refuses an offer** ([`crate::offers`]): the clipboard, the list and a copy
+//!   that was being read are as before.
 //! - **Another program copies:** the keeper's offer is cancelled and the new copy is read.
 
 use std::collections::VecDeque;
@@ -29,6 +36,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use trellis_proto::clipboard::{KeeperOrder, ListOrder};
 use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, event_created_child};
 use wayland_protocols::ext::data_control::v1::client::{
@@ -40,7 +48,9 @@ use crate::channel::{Channel, ChannelError, News};
 use crate::entry::{
     Entry, EntryBuilder, Kind, OfferedTypes, PASSWORD_HINT, hint_says_secret, is_own, types_to_keep,
 };
-use crate::history::History;
+use crate::history::{History, Step};
+use crate::offers::{Ended, Offers};
+use crate::open_list::{self, OpenList, Wish};
 use crate::transfer::{ReadStep, Reading, Writing};
 
 /// How long a program has to deliver one copy, all types together.
@@ -92,8 +102,22 @@ struct Copying {
     deadline: Instant,
 }
 
+impl Copying {
+    /// Goes on after an interruption, with the whole time limit.
+    fn start_over(&mut self, now: Instant) {
+        let hint = self.arriving.as_ref().is_some_and(|a| a.kind.is_none());
+        self.deadline = now
+            + if hint {
+                HINT_TIME_LIMIT
+            } else {
+                COPY_TIME_LIMIT
+            };
+    }
+}
+
 /// What the Wayland handlers work on.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // independent facts, not a state
 struct State {
     manager: Option<manager::ExtDataControlManagerV1>,
     seat: Option<wl_seat::WlSeat>,
@@ -102,8 +126,8 @@ struct State {
     announced: Vec<(offer::ExtDataControlOfferV1, OfferedTypes)>,
     copying: Option<Copying>,
     history: History,
-    /// The keeper's own source while it owns the clipboard.
-    owned: Option<source::ExtDataControlSourceV1>,
+    /// The keeper's own sources that are not over: none if it does not own the clipboard.
+    offers: Offers<source::ExtDataControlSourceV1, Copying>,
     pastes: Vec<(Writing, Instant)>,
     /// Pipe ends handed to the compositor; closed here once the request is on its way.
     handed_over: Vec<OwnedFd>,
@@ -111,17 +135,40 @@ struct State {
     finished: bool,
     /// No copy is read: the session is locked, or in Privacy Blackout.
     paused: bool,
+    /// Nothing is offered: the session is locked.
+    locked: bool,
+    /// The lock is over, but `locked` still holds for the events from before its end. A paste
+    /// among them is served: the first ones after the lock come together with its end.
+    unlocking: bool,
+    /// The clipboard went empty while the session was locked.
+    offer_when_unlocked: bool,
+    /// A program is clearing the clipboard on purpose; it goes empty next.
+    clearing: bool,
+    /// The window with the list.
+    list: Option<OpenList>,
+    /// One that is over. It is closed when what the user chose is on its way to the
+    /// compositor, as the window ends then.
+    list_over: Option<OpenList>,
 }
 
 impl State {
     /// Follows the orders in `news`, but for the end of a pause: that is [`Self::resume`], for
     /// when the events from before it have been handled.
     fn obey(&mut self, news: &News) {
-        self.paused |= news.paused_meanwhile || news.paused == Some(true);
-        if (self.paused || news.forget)
-            && let Some(copying) = self.copying.take()
-        {
-            copying.offer.destroy();
+        self.paused |= news.paused_meanwhile;
+        self.locked |= news.order.is_some_and(|order| order.locked);
+        self.unlocking = news.order.is_some_and(|order| !order.locked);
+        self.clearing |= news.cleared;
+        if let Some(order) = news.order {
+            self.history.set_max_entries(usize::from(order.entries));
+        }
+        if self.paused || news.forget {
+            self.close_list();
+            self.stop_reading();
+        }
+        if self.locked {
+            // Also one that began before the lock.
+            self.pastes.clear();
         }
         if news.forget {
             // The compositor takes the clipboard from the keeper itself, if it is the owner. A
@@ -132,17 +179,114 @@ impl State {
     }
 
     /// Ends the pause, if `news` says so.
-    fn resume(&mut self, news: &News) {
-        self.paused = news.paused.unwrap_or(self.paused);
+    fn resume(&mut self, news: &News, qh: &QueueHandle<Self>) {
+        let Some(order) = news.order else {
+            return;
+        };
+        self.paused = order.paused;
+        self.locked = order.locked;
+        self.unlocking = false;
+        if !self.locked && std::mem::take(&mut self.offer_when_unlocked) {
+            self.take_over(qh);
+        }
+    }
+
+    /// Reads no copy any more, neither the one on its way in nor one that was interrupted.
+    fn stop_reading(&mut self) {
+        let interrupted = self.offers.take_interrupted();
+        for copying in self.copying.take().into_iter().chain(interrupted) {
+            copying.offer.destroy();
+        }
+    }
+
+    /// Lets go of the window with the list; nothing was chosen.
+    fn close_list(&mut self) {
+        if self.list.take().is_some() {
+            self.history.cancel();
+        }
+    }
+
+    /// Follows what the user did with the shortcut.
+    fn follow(&mut self, order: ListOrder, window: Option<UnixStream>, qh: &QueueHandle<Self>) {
+        match order {
+            ListOrder::Open => {
+                self.close_list();
+                if !self.paused {
+                    self.list = window.and_then(|window| OpenList::new(window).ok());
+                }
+            }
+            _ if self.list.is_none() => {}
+            ListOrder::Older => {
+                let _ = self.history.step(Step::Older);
+            }
+            ListOrder::Newer => {
+                let _ = self.history.step(Step::Newer);
+            }
+            ListOrder::Take => {
+                let wish = open_list::take(&mut self.history);
+                self.grant(wish, qh);
+            }
+            ListOrder::Close => self.close_list(),
+        }
+    }
+
+    /// Moves the open list as far as it goes now.
+    ///
+    /// One whose window is gone stays until the orders that came before are read
+    /// ([`Session::turn_with`]): what the user chose with the shortcut may be among them.
+    fn step_list(&mut self, qh: &QueueHandle<Self>) {
+        if self.list_hung_up() {
+            return;
+        }
+        if let Some(list) = &mut self.list {
+            let wish = list.step(&mut self.history);
+            if wish != Wish::Close || !list.hung_up() {
+                self.grant(wish, qh);
+            }
+        }
+    }
+
+    fn list_hung_up(&self) -> bool {
+        self.list.as_ref().is_some_and(OpenList::hung_up)
+    }
+
+    /// Does to the clipboard what the user chose in the list.
+    fn grant(&mut self, wish: Wish, qh: &QueueHandle<Self>) {
+        if matches!(wish, Wish::Offer | Wish::EmptyAndClose | Wish::Close) {
+            self.list_over = self.list.take();
+            self.history.cancel();
+        }
+        match wish {
+            Wish::Offer => {
+                // One that is on its way in would become the current entry. It waits, in case
+                // it came after the choice and the compositor refuses that.
+                let interrupted = self.copying.take();
+                self.offer_current(true, interrupted, qh);
+            }
+            Wish::Empty | Wish::EmptyAndClose => {
+                self.stop_reading();
+                if let Some(device) = &self.device {
+                    device.set_selection(None);
+                }
+            }
+            Wish::Stay | Wish::Close => {}
+        }
     }
 
     /// The clipboard changed: `offer` is what it holds now.
     fn selection(&mut self, offer: Option<offer::ExtDataControlOfferV1>, qh: &QueueHandle<Self>) {
-        if let Some(copying) = self.copying.take() {
-            copying.offer.destroy();
-        }
+        self.stop_reading();
+        self.offer_when_unlocked = false;
+        let clearing = std::mem::take(&mut self.clearing);
         let Some(offer) = offer else {
-            self.take_over(qh);
+            if clearing {
+                self.history.drop_current();
+            }
+            if self.locked {
+                self.offer_when_unlocked = true;
+            } else {
+                self.take_over(qh);
+            }
             return;
         };
         let types = self
@@ -153,12 +297,14 @@ impl State {
             .unwrap_or_default();
         // The mark alone proves nothing, any program can offer it: it is the keeper's own only
         // while the keeper owns the clipboard.
-        if self.owned.is_some() && is_own(types.names()) {
+        if !self.offers.is_empty() && is_own(types.names()) {
+            self.offers.confirm();
             offer.destroy();
             return;
         }
         // A new copy by a program. The newest entry is of the past now, whatever becomes of
         // this one.
+        self.offers.supersede();
         self.history.set_all_past();
         if self.paused {
             offer.destroy();
@@ -233,12 +379,18 @@ impl State {
     /// Offers what is kept, as the owner of the clipboard, if there is something and it is
     /// not offered already.
     fn take_over(&mut self, qh: &QueueHandle<Self>) {
-        if self.owned.is_some() {
-            return;
+        if self.offers.is_empty() {
+            self.offer_current(false, None, qh);
         }
+    }
+
+    /// Offers the current entry, in place of whatever the clipboard holds. `taken`: the user
+    /// chose it in the list, which `interrupted` the reading of a copy.
+    fn offer_current(&mut self, taken: bool, interrupted: Option<Copying>, qh: &QueueHandle<Self>) {
         let (Some(entry), Some(manager), Some(device)) =
             (self.history.current(), &self.manager, &self.device)
         else {
+            self.copying = interrupted;
             return;
         };
         let source = manager.create_data_source(qh, ());
@@ -246,19 +398,44 @@ impl State {
             source.offer(name);
         }
         device.set_selection(Some(&source));
-        self.owned = Some(source);
+        // The compositor cancels this one if it refuses, or else the one from before.
+        self.offers.add(source, entry.id(), taken, interrupted);
     }
 
-    /// A program pastes from the keeper.
-    fn paste(&mut self, name: &str, fd: OwnedFd) {
+    /// The compositor cancelled `source`.
+    fn cancelled(&mut self, source: &source::ExtDataControlSourceV1) {
+        match self.offers.end(source) {
+            Ended::Nothing => {}
+            Ended::Lost => {
+                // Something else is in the clipboard, or nothing: what is kept is past.
+                if self.clearing {
+                    self.history.drop_current();
+                }
+                self.history.set_all_past();
+            }
+            Ended::ChoiceRefused(interrupted) => {
+                self.history.undo_take();
+                if let Some(mut copying) = interrupted {
+                    copying.start_over(Instant::now());
+                    self.copying = Some(copying);
+                }
+            }
+            Ended::FillingRefused => self.history.set_all_past(),
+        }
+    }
+
+    /// A program pastes from the source of the keeper's that offers the entry `id`.
+    fn paste(&mut self, id: u64, name: &str, fd: OwnedFd) {
         let Some(content) = self
             .history
-            .current()
+            .entries()
+            .iter()
+            .find(|entry| entry.id() == id)
             .and_then(|entry| entry.content_for(name))
         else {
             return;
         };
-        if self.pastes.len() >= MAX_PASTES {
+        if (self.locked && !self.unlocking) || self.pastes.len() >= MAX_PASTES {
             return;
         }
         if let Ok(writing) = Writing::start(fd, content) {
@@ -433,15 +610,14 @@ impl Dispatch<source::ExtDataControlSourceV1, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let ours = state.owned.as_ref() == Some(source);
         match event {
-            source::Event::Send { mime_type, fd } if ours => state.paste(&mime_type, fd),
-            source::Event::Cancelled => {
-                if ours {
-                    // Something else is in the clipboard, or nothing: what is kept is past.
-                    state.owned = None;
-                    state.history.set_all_past();
+            source::Event::Send { mime_type, fd } => {
+                if let Some(entry) = state.offers.entry_of(source) {
+                    state.paste(entry, &mime_type, fd);
                 }
+            }
+            source::Event::Cancelled => {
+                state.cancelled(source);
                 source.destroy();
             }
             _ => {}
@@ -477,7 +653,7 @@ impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session")
             .field("history", &self.state.history)
-            .field("owns", &self.state.owned.is_some())
+            .field("owns", &!self.state.offers.is_empty())
             .finish_non_exhaustive()
     }
 }
@@ -550,8 +726,10 @@ impl Session {
         if self.state.finished {
             return Err(KeeperError::Lost("the compositor ended the device".into()));
         }
+        self.state.step_list(&self.queue.handle());
         self.flush()?;
         self.state.handed_over.clear();
+        self.state.list_over = None;
 
         let Some(guard) = self.queue.prepare_read() else {
             return Ok(None);
@@ -561,6 +739,12 @@ impl Session {
             .state
             .next_deadline()
             .map_or(wait, |at| at.saturating_duration_since(now).min(wait));
+        let window = self.state.list.as_ref();
+        let wait = if window.is_some_and(|list| list.has_work() || list.hung_up()) {
+            Duration::ZERO
+        } else {
+            wait
+        };
         let readable = {
             let mut fds = vec![PollFd::from_borrowed_fd(
                 guard.connection_fd(),
@@ -579,6 +763,11 @@ impl Session {
             }
             if let Some(channel) = channel {
                 fds.push(PollFd::from_borrowed_fd(channel.fd(), PollFlags::IN));
+            }
+            if let Some(list) = window {
+                let mut flags = PollFlags::IN;
+                flags.set(PollFlags::OUT, list.wants_to_write());
+                fds.push(PollFd::from_borrowed_fd(list.fd(), flags));
             }
             for (writing, _) in &self.state.pastes {
                 fds.push(PollFd::from_borrowed_fd(writing.fd(), PollFlags::OUT));
@@ -606,19 +795,29 @@ impl Session {
         // Before the events that were just read are looked at: the compositor sends an order
         // before the change of the clipboard that it is about. Only the end of a pause waits
         // until after them.
-        let news = channel.map(Channel::take).transpose()?.unwrap_or_default();
+        let hung_up = self.state.list_hung_up();
+        let mut news = channel.map(Channel::take).transpose()?.unwrap_or_default();
         self.state.obey(&news);
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(|err| lost(&err))?;
-        if self.state.paused && news.paused == Some(false) {
+        if self.state.paused && news.order.is_some_and(|order| !order.paused) {
             // A copy made during the pause was sent before its end, but may have come after the
             // read above. It must be seen while still paused.
             self.read_what_is_there()?;
         }
-        self.state.resume(&news);
+        let qh = self.queue.handle();
+        self.state.resume(&news, &qh);
         self.state.step_pipes(Instant::now());
+        for (order, window) in news.list.drain(..) {
+            self.state.follow(order, window, &qh);
+        }
+        if hung_up && self.state.list_hung_up() {
+            self.state.close_list();
+        }
+        self.state.step_list(&qh);
         self.flush()?;
+        self.state.list_over = None;
         Ok(news.connection)
     }
 
@@ -662,7 +861,7 @@ impl Session {
     /// Whether the keeper owns the clipboard now, offering what a closed program had copied.
     #[must_use]
     pub const fn owns_clipboard(&self) -> bool {
-        self.state.owned.is_some()
+        !self.state.offers.is_empty()
     }
 
     /// The kinds and sizes of the current copy, if it is kept. No content.
@@ -682,15 +881,23 @@ impl Session {
         self.state.obey(news);
     }
 
-    /// Whether it reads no copies now.
+    /// How it was told to behave, to go on like that on the next connection.
     #[must_use]
-    pub const fn paused(&self) -> bool {
-        self.state.paused
+    pub fn order(&self) -> KeeperOrder {
+        KeeperOrder {
+            paused: self.state.paused,
+            locked: self.state.locked,
+            entries: u16::try_from(self.state.history.max_entries()).unwrap_or(u16::MAX),
+            ..KeeperOrder::default()
+        }
     }
 
     /// Ends the connection and hands out the list, for the next connection.
     #[must_use]
     pub fn into_history(self) -> History {
-        self.state.history
+        let mut history = self.state.history;
+        // A list that was open is gone with the compositor.
+        history.cancel();
+        history
     }
 }

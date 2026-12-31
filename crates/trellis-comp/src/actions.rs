@@ -221,8 +221,6 @@ pub enum CompositorAction {
     FocusPrev,
     /// Adjust master-area fraction `mfact` by `delta` (clamped safely to `0.1..=0.9`).
     AdjustMfact(f32),
-    /// Adjust master window count `nmaster` by `delta` (clamped safely to `0..=16`).
-    IncNmaster(i8),
     /// Switch the focused output's tiling layout.
     SetLayout(LayoutId),
     /// The next layout of `tiling.layout_cycle` on the focused workspace (`Super+]`).
@@ -270,6 +268,11 @@ pub enum CompositorAction {
     ToggleNightLight,
     /// Open or close the list of all shortcuts (`Super+S`, `Super+F1`).
     ToggleKeySheet,
+    /// Open the clipboard list or go one entry on in it (`Super+V`, `Super+Shift+V`).
+    ClipboardList {
+        /// To the entry copied before; otherwise the other way.
+        older: bool,
+    },
 }
 
 impl CompositorAction {
@@ -328,6 +331,11 @@ pub enum ActionOutcome {
     NightLightRequested(NightCommand),
     /// Request the Wayland frontend to open or close the list of all shortcuts (`Super+S`).
     KeySheetRequested,
+    /// Request the Wayland frontend to open the clipboard list or go one entry on in it.
+    ClipboardListRequested {
+        /// To the entry copied before; otherwise the other way.
+        older: bool,
+    },
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
@@ -607,8 +615,6 @@ mod tests {
             (s, Letter('k'), A::FocusPrev),
             (s, Letter('h'), A::AdjustMfact(-0.05)),
             (s, Letter('l'), A::AdjustMfact(0.05)),
-            (s, Letter('i'), A::IncNmaster(1)),
-            (s, Letter('d'), A::IncNmaster(-1)),
             (s, Letter('t'), A::SetLayout(LayoutId::TILE)),
             (s, Letter('m'), A::SetLayout(LayoutId::MONOCLE)),
             (s, Letter('f'), A::SetLayout(LayoutId::FLOATING)),
@@ -669,10 +675,8 @@ mod tests {
             );
         }
         let d = KeySymbol::Letter('d');
-        assert_eq!(
-            resolve_keybind(KeyModifiers::SUPER, d),
-            Some(CompositorAction::IncNmaster(-1))
-        );
+        // One modifier away: it once took the master window away by accident.
+        assert_eq!(resolve_keybind(KeyModifiers::SUPER, d), None);
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_SHIFT, d),
             Some(CompositorAction::SpawnDrawer)

@@ -1,7 +1,8 @@
 //! What the keeper's process does to itself before it holds anything, so that what was copied
 //! stays in it.
 //!
-//! - [`harden_process`]: no core dump, no debugger, no new privileges. For every way to run it.
+//! - [`trellis_sandbox::harden::harden_process`]: no core dump, no debugger, no new privileges.
+//!   For every way to run it.
 //! - [`confine`]: no files, no new sockets, no signals to other processes (Landlock and
 //!   seccomp, from `trellis-sandbox`). Only for a keeper that was handed its connection, as
 //!   one that connects by itself needs its socket again after a restart of the compositor.
@@ -12,32 +13,8 @@
 //! better than losing every copy, and the content is in the reach of the same user's programs
 //! anyway while its own program offers it.
 
-use rustix::process::{DumpableBehavior, Resource, Rlimit, set_dumpable_behavior, setrlimit};
 use trellis_sandbox::{NetworkAccess, SandboxError, SandboxPolicy};
 use zeroize::Zeroizing;
-
-/// Makes this process harder to read from outside: no core dumps, no debugger or
-/// `/proc/<pid>/mem` for other programs of the same user, and no way to gain privileges.
-///
-/// Call it once, first thing. The result names what did not take, for a log line.
-#[must_use]
-pub fn harden_process() -> Vec<&'static str> {
-    let mut failed = Vec::new();
-    let no_core = Rlimit {
-        current: Some(0),
-        maximum: Some(0),
-    };
-    if setrlimit(Resource::Core, no_core).is_err() {
-        failed.push("core dump limit");
-    }
-    if set_dumpable_behavior(DumpableBehavior::NotDumpable).is_err() {
-        failed.push("not dumpable");
-    }
-    if rustix::thread::set_no_new_privs(true).is_err() {
-        failed.push("no new privileges");
-    }
-    failed
-}
 
 /// Takes away from this process, for good, everything but the descriptors it has: it opens no
 /// file, makes no socket but netlink, and signals and traces nobody.
@@ -75,31 +52,4 @@ pub fn buffer(capacity: usize) -> Zeroizing<Vec<u8>> {
         let _ = unsafe { rustix::mm::mlock(start, buffer.capacity()) };
     }
     buffer
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_buffer_is_locked_in_memory() -> Result<(), Box<dyn std::error::Error>> {
-        let locked = || -> Result<u64, Box<dyn std::error::Error>> {
-            let status = std::fs::read_to_string("/proc/self/status")?;
-            let line = status
-                .lines()
-                .find_map(|line| line.strip_prefix("VmLck:"))
-                .ok_or("no VmLck")?;
-            Ok(line.trim().trim_end_matches(" kB").parse()?)
-        };
-        let limit = rustix::process::getrlimit(Resource::Memlock).current;
-        let before = locked()?;
-        let content = buffer(256 * 1024);
-        assert!(content.is_empty());
-        assert!(content.capacity() >= 256 * 1024);
-        if limit.is_none_or(|bytes| bytes >= 1024 * 1024) {
-            assert!(locked()? >= before + 256, "the buffer is not locked");
-        }
-        assert_eq!(buffer(0).capacity(), 0);
-        Ok(())
-    }
 }

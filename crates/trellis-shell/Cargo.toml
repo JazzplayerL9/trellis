@@ -32,7 +32,7 @@ chrono.workspace = true
 clap.workspace = true
 eframe = { workspace = true, optional = true }
 egui.workspace = true
-rustix = { workspace = true, features = ["event", "time"] }
+rustix = { workspace = true, features = ["event", "stdio", "time"] }
 smithay-client-toolkit = { workspace = true, features = ["calloop"] }
 thiserror.workspace = true
 tokio.workspace = true
@@ -45,6 +45,7 @@ trellis-lock.workspace = true
 trellis-notify.workspace = true
 trellis-tray.workspace = true
 trellis-rhai-host = { path = "../trellis-rhai-host" }
+trellis-sandbox.workspace = true
 vello_cpu.workspace = true
 png.workspace = true
 wayland-client.workspace = true
@@ -58,6 +59,9 @@ zbus.workspace = true
 trellis-tray = { workspace = true, features = ["testing"] }
 trellis-draw = { workspace = true, features = ["testing"] }
 trellis-client.workspace = true
+# The clipboard window is tested with the real keeper.
+trellis-clip.workspace = true
+wayland-protocols.workspace = true
 rusqlite.workspace = true
 trellis-ai = { path = "../trellis-ai" }
 trellis-test-support.workspace = true

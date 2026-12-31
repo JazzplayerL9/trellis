@@ -24,6 +24,8 @@ use wayland_client::protocol::{
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, event_created_child};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+pub mod lock;
+
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 pub const TEXT: &str = "text/plain;charset=utf-8";
@@ -53,9 +55,26 @@ pub struct App {
     /// What it can paste now, with its types.
     pub offered: Option<(wl_data_offer::WlDataOffer, Vec<String>)>,
     /// What it copied: type and content.
-    pub copied: BTreeMap<String, String>,
+    pub copied: BTreeMap<String, Vec<u8>>,
     /// The types it was asked to deliver, in order.
     pub asked: Vec<String>,
+    /// Every size its window was told.
+    pub told: Vec<(i32, i32)>,
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+            app.told.push((width, height));
+        }
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for App {
@@ -157,7 +176,7 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for App {
     ) {
         if let wl_data_source::Event::Send { mime_type, fd } = event {
             if let Some(content) = app.copied.get(&mime_type) {
-                let _ = std::fs::File::from(fd).write_all(content.as_bytes());
+                let _ = std::fs::File::from(fd).write_all(content);
             }
             app.asked.push(mime_type);
         }
@@ -192,7 +211,6 @@ ignore_events!(
     wl_seat::WlSeat,
     wl_surface::WlSurface,
     xdg_wm_base::XdgWmBase,
-    xdg_toplevel::XdgToplevel,
     wl_data_device_manager::WlDataDeviceManager,
 );
 
@@ -234,6 +252,7 @@ pub struct Desktop {
     pub dir: PathBuf,
     /// Both ends of the keeper's channel, as `trellis-comp --session` holds them.
     pub channel: Channels,
+    pub config: TrellisConfig,
 }
 
 pub struct Channels {
@@ -256,16 +275,23 @@ pub struct Running {
 
 impl Desktop {
     pub fn start(name: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start_with(name, "")
+    }
+
+    /// As [`Self::start`], with these settings.
+    pub fn start_with(name: &str, config: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let config = TrellisConfig::parse_and_validate(config)?;
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let dir =
             std::env::temp_dir().join(format!("trellis-wl-{name}-{}-{nanos}", std::process::id()));
         let (compositors, keepers) = keeper_channel()?;
-        Self::start_in(
+        Self::start_as(
             dir,
             Channels {
                 compositors,
                 keepers,
             },
+            config,
         )
     }
 
@@ -277,21 +303,31 @@ impl Desktop {
             compositors: self.channel.compositors.try_clone()?,
             keepers: self.channel.keepers.try_clone()?,
         };
+        let config = self.config.clone();
         drop(self);
         std::thread::sleep(pause);
-        let mut desktop = Self::start_in(dir, channel)?;
+        let mut desktop = Self::start_as(dir, channel, config)?;
         desktop.wait_for_keeper()?;
         Ok(desktop)
     }
 
     pub fn start_in(dir: PathBuf, channel: Channels) -> Result<Self, Box<dyn std::error::Error>> {
-        let config = TrellisConfig::default();
-        let mut server = HeadlessWaylandServer::bind_in_dir(&dir, DISPLAY, config, 1280, 720)?;
+        Self::start_as(dir, channel, TrellisConfig::default())
+    }
+
+    fn start_as(
+        dir: PathBuf,
+        channel: Channels,
+        config: TrellisConfig,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut server =
+            HeadlessWaylandServer::bind_in_dir(&dir, DISPLAY, config.clone(), 1280, 720)?;
         server.enable_clipboard_keeper(channel.compositors.try_clone()?);
         Ok(Self {
             server,
             dir,
             channel,
+            config,
         })
     }
 
@@ -398,7 +434,7 @@ impl Desktop {
 
     /// Copies in the program that has the keyboard, for a key it just got: each type with
     /// its content.
-    pub fn copy(&mut self, run: &mut Running, what: &[(&str, &str)]) -> TestResult {
+    pub fn copy<C: AsRef<[u8]>>(&mut self, run: &mut Running, what: &[(&str, C)]) -> TestResult {
         self.server.inject_evdev_key(KEY_A, true)?;
         self.server.inject_evdev_key(KEY_A, false)?;
         self.settle(run)?;
@@ -406,7 +442,7 @@ impl Desktop {
         run.app.asked.clear();
         run.app.copied = what
             .iter()
-            .map(|(ty, content)| ((*ty).to_owned(), (*content).to_owned()))
+            .map(|(ty, content)| ((*ty).to_owned(), content.as_ref().to_vec()))
             .collect();
         let qh = run.queue.handle();
         let manager = run.app.manager.as_ref().ok_or("no manager")?;
@@ -438,10 +474,10 @@ impl Desktop {
     }
 
     /// Copies and waits until the keeper asked for `types` types.
-    pub fn copy_and_wait(
+    pub fn copy_and_wait<C: AsRef<[u8]>>(
         &mut self,
         run: &mut Running,
-        what: &[(&str, &str)],
+        what: &[(&str, C)],
         types: usize,
     ) -> TestResult {
         self.copy(run, what)?;

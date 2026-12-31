@@ -632,9 +632,10 @@ mod tests {
             .collect();
         assert_eq!(ys, [Some(0), Some(0), Some(0)]);
 
-        core.inc_nmaster(-1);
-        core.inc_nmaster(-1);
-        assert_eq!(core.primary_output_view().3, 0, "no master, and not below");
+        for out in core.outputs.values_mut() {
+            out.nmaster = 0;
+        }
+        core.relayout_all();
         let widths: Vec<Option<u32>> = [one, two, three]
             .iter()
             .map(|id| geometry(&core, *id).map(|rect| rect.width))

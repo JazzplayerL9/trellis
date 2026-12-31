@@ -208,8 +208,8 @@ The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one
 | `floating` | `><>` | No tiling: every window keeps its place. |
 
 Names are forgiving: `Tile-Left`, `centre` and `max` (for `monocle`) are understood.
-`nmaster = 0` leaves out the master area: with `column_count = 3` that gives three equal
-columns. `fullscreen` does not cover the bar yet; until then it is `monocle` without gaps.
+`nmaster` is what each workspace starts with; there is no key for it, but the AI can change it.
+`nmaster = 0` leaves out the master area: with `column_count = 3` that gives three equal columns. `fullscreen` does not cover the bar yet; until then it is `monocle` without gaps.
 
 A window is fullscreen when its program asks for it (a video, `F11`, a game) or with
 `Super+Shift+F`; there is nothing to configure. It covers the bar. Notifications, the volume
@@ -444,30 +444,66 @@ it. If the system refuses to block sleep, the cup shows an exclamation mark and 
 
 ## Clipboard
 
-What you copied stays when its program closes: `trellis-clip`, which the session starts by itself,
-reads each copy and offers it again once its program is gone. There is nothing to set up and nothing
-to configure yet.
+```toml
+[clipboard]
+# enabled = true           # false: nothing is read or kept, and Super+V only says so
+# entries = 100            # how many copies the list holds, 1 to 500
+# clear_on_lock = false    # true: locking the screen drops the list and the kept copy
+```
 
-- It keeps the newest copy only, in memory. The list of earlier copies to walk through and to
-  clear (`Super+V`) is not built yet, and until it is nothing older is held. Nothing is written to
-  disk or to a log, and the AI does not see it. (A large picture may be swapped out, if the system
-  limits locked memory; see `ulimit -l`.)
-- After a `trellis-reload` the copy is still there. **Locking the screen drops it**, and nothing is
-  read while the screen is locked or in Privacy Blackout.
-- To clear it: `wl-copy --clear`. A program that clears the clipboard by itself, as password managers
-  do after some seconds, clears the kept copy too. Not yet for X11 programs: what they clear comes
-  back.
-- Rarely, a copy made in the very moment another program closes is replaced by that program's copy.
-  Copy again then.
+All three apply at once when the file is saved.
+
+What you copied stays when its program closes, and the copies before it are in a list on `Super+V`.
+`trellis-clip`, which the session starts by itself, reads each copy and offers it again once its
+program is gone.
+
+**The list.** `Super+V` opens it at the pointer, newest on top, on the entry *before* the current one.
+
+- Quick: keep `Super` down and tap `V` until you are on the entry you want; letting go of `Super` makes
+  it the clipboard. `Super+Shift+V` goes the other way.
+- At leisure: tap `Super+V` once and let go. Arrow keys, `Page Up`, `Page Down`, `Home`, `End` and the
+  wheel move, `Enter` or a click takes an entry, and typing shows only the entries that contain every
+  word typed.
+- `Delete` drops one entry; dropping the current one empties the clipboard. `Shift+Delete` or the
+  button "Clear all" drops everything, the clipboard too.
+- `Escape`, a click outside or any other shortcut closes it, and nothing is taken.
+- Taking an entry pastes nothing; paste as usual.
+
+`·` stands for spaces at the start and end of a line and for more than one in a row, `↵` for the end
+of a line, and `�` for characters that cannot be seen or only look like a space. Files are shown by
+name, unless the copy also has a text that is not just their paths: then that text is shown, as a
+terminal would get it. The same thing copied again moves to the top.
+
+**What is kept, and who sees it.**
+
+- Trellis keeps it in memory only: it writes nothing of it to a file or a log, and the AI does not see
+  it. It is gone when you log out. The list is left out of screenshots, screen capture and what the AI
+  sees of the screen.
+- **Hibernation writes all memory to disk**, the copies included, and so does suspend-then-hibernate
+  after its time. Only an encrypted swap protects them there. `clear_on_lock = true` drops them
+  before, if the screen is locked before the computer sleeps.
+- Without hibernation, large copies may be swapped out if the system limits locked memory
+  (`ulimit -l`), and so may the lines shown in the open list.
+- A copy that a password manager marks as secret (`x-kde-passwordManagerHint`, set by KeePassXC and
+  others) is never read or listed. This cannot be switched off. A password copied from a program that
+  sets no such mark cannot be told from other text, and is in the list.
+- While the screen is locked nobody can copy or paste, the lock screen and X11 programs included, and
+  the list does not open. After unlocking, the clipboard and the list are what they were.
+- During Privacy Blackout nothing is read and the list does not open.
+- Of one copy it keeps the text, HTML, links to files and one picture format, up to 16 MB together,
+  and waits at most 5 seconds for a program to deliver them. All entries together take up to 64 MB;
+  the oldest go first.
+- Small pictures are shown for PNG, which is what programs offer for a copied picture.
+- Files that were *cut* come back as *copied*: pasting a kept copy never moves files.
+- After a `trellis-reload` the list is still there.
+- `wl-copy --clear`, or a program that clears the clipboard by itself, as password managers do after
+  some seconds, empties the clipboard and drops that copy from the list; earlier ones stay. Not yet for
+  X11 programs: what they clear comes back.
 - It relies on `kernel.yama.ptrace_scope` being 1 or more (the default on Arch). At 0, any of your
   programs can look into the others, and so read the clipboard too.
-- A copy that a password manager marks as secret (`x-kde-passwordManagerHint`, set by KeePassXC and
-  others) is never read or kept. This cannot be switched off. A password copied from a program that
-  sets no such mark cannot be told from other text.
-- Of one copy it keeps the text, HTML, links to files and one picture format, up to 16 MB together,
-  and waits at most 5 seconds for a program to deliver them.
-- Files that were *cut* come back as *copied*: pasting a kept copy never moves files.
-- It cannot be switched off yet.
+- Also at 1, a program of yours that runs outside a sandbox can read what windows show: it can open
+  their shared memory through the compositor's entry in `/proc` (`/proc/<pid>/fd`). That includes the
+  list while it is open, and neither the capture rules nor Privacy Blackout stop it.
 
 ## Startup programs
 

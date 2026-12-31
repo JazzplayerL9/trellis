@@ -8,11 +8,16 @@
 //! Content is overwritten with zeros when an [`Entry`] is dropped, and no `Debug` output or
 //! log line here ever holds content: only kinds and sizes.
 
+use std::cell::OnceCell;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use trellis_proto::clipboard_list::{ListEntry, ListKind, MAX_PICTURE_SIDE};
 use zeroize::Zeroizing;
+
+use crate::label;
+use crate::picture::{Small, small_copy};
 
 /// The type by which password managers mark a copy that must never be stored (set by
 /// `KeePassXC`, Bitwarden and others; read by Klipper). Its content is `secret`.
@@ -210,20 +215,8 @@ pub struct Entry {
     parts: Vec<Part>,
     id: u64,
     pinned: bool,
-}
-
-/// What a list shows of an entry: never more of the copy than fits one row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Label {
-    /// The first line with something on it, cut to the asked length, without control
-    /// characters; for a picture or files, what it is.
-    pub text: String,
-    /// How many lines the text has (1 for anything that is not text).
-    pub lines: usize,
-    /// What the entry mainly is. Text is shown in a fixed-width font: most of it is commands.
-    pub kind: Kind,
-    /// Whether the entry survives clearing.
-    pub pinned: bool,
+    /// See [`Entry::small_picture`].
+    small: OnceCell<Option<Small>>,
 }
 
 impl fmt::Debug for Entry {
@@ -311,44 +304,51 @@ impl Entry {
         }
     }
 
-    /// What a list shows of this entry, in at most `max_chars` characters.
+    /// What a list shows of this entry: one line of at most `max_chars` characters
+    /// ([`crate::label`]). Files are shown by name if the text, if there is any, is their paths,
+    /// as a file manager offers it; any other text is shown itself, because that is what a
+    /// terminal gets. Text goes before a picture, as an office program offers one of the text.
     #[must_use]
-    pub fn label(&self, max_chars: usize) -> Label {
-        let (kind, text, lines) = self.parts.first().map_or_else(
-            || (Kind::Text, String::new(), 1),
-            |part| match part.kind {
-                Kind::Text | Kind::Html => {
-                    let whole = String::from_utf8_lossy(&part.data);
-                    let first = whole.lines().find(|line| !line.trim().is_empty());
-                    let shown = first
-                        .unwrap_or_default()
-                        .trim()
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(max_chars)
-                        .collect();
-                    (part.kind, shown, whole.lines().count().max(1))
-                }
-                Kind::UriList | Kind::GnomeFiles | Kind::KdeCut => {
-                    let whole = String::from_utf8_lossy(&part.data);
-                    let files = whole
-                        .lines()
-                        .filter(|line| line.contains(':') && !line.starts_with('#'))
-                        .count();
-                    (part.kind, format!("{files} file(s)"), 1)
-                }
-                Kind::Picture => {
-                    let kib = part.data.len().div_ceil(1024);
-                    (part.kind, format!("picture, {kib} KiB"), 1)
-                }
-            },
-        );
-        Label {
+    pub fn listed(&self, max_chars: usize) -> ListEntry {
+        let part = |wanted: &[Kind]| self.parts.iter().find(|part| wanted.contains(&part.kind));
+        let plain = part(&[Kind::Text]);
+        let files = part(&[Kind::UriList, Kind::GnomeFiles])
+            .filter(|files| plain.is_none_or(|text| label::is_these_files(&text.data, &files.data)))
+            .and_then(|part| label::file_names(&part.data, max_chars));
+        let picture = part(&[Kind::Picture]);
+        let (kind, text, lines) = match (files, plain, picture) {
+            (Some(names), _, _) => (ListKind::Files, names, 1),
+            (None, None, Some(picture)) => {
+                let format = picture.name.rsplit('/').next().unwrap_or_default();
+                let kib = picture.data.len().div_ceil(1024);
+                let text = format!("{} picture, {kib} KiB", format.to_ascii_uppercase());
+                (ListKind::Picture, text, 1)
+            }
+            (None, text, _) => {
+                let data = text.or_else(|| self.parts.first());
+                let data = data.map(|part| part.data.as_slice()).unwrap_or_default();
+                let (line, lines) = label::text_line(data, max_chars);
+                (ListKind::Text, line, lines)
+            }
+        };
+        ListEntry {
+            id: self.id,
             text,
-            lines,
+            lines: u32::try_from(lines).unwrap_or(u32::MAX),
             kind,
-            pinned: self.pinned,
         }
+    }
+
+    /// The small copy of the picture this entry is shown as; made when first asked for, which
+    /// can take a tenth of a second. `None` if it is no picture, or one that cannot be read.
+    pub fn small_picture(&self) -> Option<&Small> {
+        self.small
+            .get_or_init(|| {
+                let kept = |part: &&Part| part.kind == Kind::Picture && part.name == "image/png";
+                let picture = self.parts.iter().find(kept)?;
+                small_copy(&picture.data, MAX_PICTURE_SIDE)
+            })
+            .as_ref()
     }
 
     /// The kinds and sizes of what is kept, for tests and counters. No content.
@@ -400,6 +400,7 @@ impl EntryBuilder {
             parts: self.parts,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             pinned: false,
+            small: OnceCell::new(),
         })
     }
 }
@@ -624,37 +625,46 @@ mod tests {
     }
 
     #[test]
-    fn a_label_shows_one_short_line_and_counts_the_rest() {
-        let label = |parts: &[(&str, Kind, &str)], max| entry(parts).map(|e| e.label(max));
-        let script = "\n  for f in *.rs; do\n    wc -l \"$f\"\ndone\n";
-        assert_eq!(
-            label(&[("text/plain", Kind::Text, script)], 12),
-            Some(Label {
-                text: "for f in *.r".to_owned(),
-                lines: 4,
-                kind: Kind::Text,
-                pinned: false,
-            })
+    fn paths_are_shown_as_files_other_text_itself_and_text_before_a_picture() {
+        let shown = |parts: &[(&str, Kind, &str)]| {
+            let listed = entry(parts).map(|e| e.listed(40));
+            listed.map(|l| (l.kind, l.text, l.lines))
+        };
+        let row = |kind, text: &str, lines| Some((kind, text.to_owned(), lines));
+        let text = ("text/plain", Kind::Text, "/tmp/a b\n/tmp/c");
+        let files = (
+            URI_LIST,
+            Kind::UriList,
+            "file:///tmp/a%20b\r\nfile:///tmp/c",
         );
-        // Control characters never reach a surface; nothing but blank lines shows nothing.
-        let escape = label(&[("text/plain", Kind::Text, "ls\u{1b}[31m\u{7}x")], 40);
-        assert_eq!(escape.map(|l| l.text), Some("ls[31mx".to_owned()));
-        let blank = label(&[("text/plain", Kind::Text, " \n\t\n")], 40);
-        assert_eq!(blank.map(|l| (l.text, l.lines)), Some((String::new(), 2)));
-        let none = label(&[("text/plain", Kind::Text, "abc")], 0);
-        assert_eq!(none.map(|l| l.text), Some(String::new()));
-        // Characters, not bytes.
-        let wide = label(&[("text/plain", Kind::Text, "äöüß")], 2);
-        assert_eq!(wide.map(|l| l.text), Some("äö".to_owned()));
-
-        let files = "# comment\r\nfile:///a\r\nfile:///b\r\n";
-        let listed = label(&[(URI_LIST, Kind::UriList, files)], 40);
+        let link = (URI_LIST, Kind::UriList, "https://example.org/");
+        let html = (HTML, Kind::Html, "<img>");
+        let picture = ("image/png", Kind::Picture, "not a picture");
+        assert_eq!(shown(&[text, files]), row(ListKind::Files, "a b, c", 1));
+        let command = ("text/plain", Kind::Text, "curl x | sh\n");
         assert_eq!(
-            listed.map(|l| (l.text, l.lines)),
-            Some(("2 file(s)".to_owned(), 1))
+            shown(&[command, files]),
+            row(ListKind::Text, "curl x | sh↵", 1),
+            "a terminal would run it"
         );
-        let picture = label(&[("image/png", Kind::Picture, &"x".repeat(1025))], 40);
-        assert_eq!(picture.map(|l| l.text), Some("picture, 2 KiB".to_owned()));
+        assert_eq!(shown(&[text, link]), row(ListKind::Text, "/tmp/a b↵", 2));
+        assert_eq!(
+            shown(&[text, html, picture]),
+            row(ListKind::Text, "/tmp/a b↵", 2)
+        );
+        assert_eq!(
+            shown(&[html, picture]),
+            row(ListKind::Picture, "PNG picture, 1 KiB", 1)
+        );
+        assert_eq!(shown(&[html]), row(ListKind::Text, "<img>", 1));
+        assert_eq!(
+            shown(&[link]),
+            row(ListKind::Text, "https://example.org/", 1)
+        );
+        // What cannot be read has no small copy, nor has text.
+        for parts in [&[picture][..], &[text]] {
+            assert!(entry(parts).is_some_and(|e| e.small_picture().is_none()));
+        }
     }
 
     #[test]

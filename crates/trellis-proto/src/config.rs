@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ai_actions::AiActionsConfig;
+pub use crate::clipboard_config::ClipboardConfig;
 use crate::daylight::DaylightConfig;
 use crate::error::ProtoError;
 pub use crate::launcher_config::{
@@ -176,6 +177,8 @@ pub struct TrellisConfig {
     pub night_light: crate::night_light::NightLightConfig,
     /// The user's own keyboard shortcuts (`[keys]`).
     pub keys: crate::keys::KeysConfig,
+    /// What is kept of what was copied (`[clipboard]`).
+    pub clipboard: ClipboardConfig,
 }
 
 impl Default for TrellisConfig {
@@ -245,6 +248,7 @@ impl Default for TrellisConfig {
             notifications: NotificationsConfig::default(),
             night_light: crate::night_light::NightLightConfig::default(),
             keys: crate::keys::KeysConfig::default(),
+            clipboard: ClipboardConfig::default(),
         }
     }
 }
@@ -296,6 +300,7 @@ impl TrellisConfig {
         self.conjure.validate()?;
         self.launcher.validate()?;
         self.notifications.validate()?;
+        self.clipboard.validate()?;
         self.night_light.validate()?;
         self.keys.validate()?;
         Ok(())

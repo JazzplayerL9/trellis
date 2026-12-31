@@ -10,7 +10,9 @@
 //!   background that asks is refused, so nothing covers the screen by itself. A window on a tag
 //!   that is not shown may ask; it covers once the user goes there and it has the focus.
 //! - When a *tiled* window gets the focus (a new one opens, a focus key), fullscreen ends,
-//!   because the focused window would be invisible otherwise.
+//!   because the focused window would be invisible otherwise. One that has not drawn yet is
+//!   invisible anyway, so it ends fullscreen only when it does: `wl-copy` and `wl-paste` never
+//!   do, and a copy in a fullscreen terminal must not end that.
 //! - When a *floating* window gets the focus (a dialog, the quick note), it rises above the
 //!   fullscreen window, which stays. It stays above when the focus goes back, so moving the
 //!   pointer does not bury a half-written note. Floating windows that were open before stay
@@ -28,7 +30,8 @@
 //!   rectangle lies behind the window.
 //! - **sway** (`sway/tree/view.c` `should_focus`, `sway/commands/focus.c`,
 //!   `sway/input/seat.c`; MIT): a new window opens below without the focus; focusing a hidden
-//!   window by command ends fullscreen first.
+//!   window by command ends fullscreen first. It counts a window from its first buffer on
+//!   (`sway/desktop/xdg_shell.c` `handle_map`).
 //! - **`KWin`** (`src/window.cpp` `isActiveFullScreen`, `src/layers.cpp`; GPL, behavior only): a
 //!   fullscreen window is in the top layer only while it, or a window belonging to it, is active.
 //! - **niri** (`src/niri.rs`, `src/layout/scrolling.rs`; GPL, behavior only): the active column
@@ -102,14 +105,32 @@ impl CompositorCore {
                     other.above_fullscreen = false;
                 }
             }
-            if let Some(win) = self.windows.get_mut(&id) {
+            let had_drawn = self.windows.get_mut(&id).is_none_or(|win| {
                 win.windowed = Some(win.geometry);
+                std::mem::replace(&mut win.has_drawn, true)
+            });
+            if !had_drawn {
+                // It has the focus, but another one may still cover the output.
+                let _ = self.settle_fullscreen();
             }
         } else {
             self.end_fullscreen(id);
         }
         self.relayout_all();
         self.is_fullscreen(id)
+    }
+
+    /// Window `id` has something to show now. Returns whether that ended a fullscreen.
+    pub(crate) fn window_drew(&mut self, id: u64) -> bool {
+        let Some(win) = self.windows.get_mut(&id).filter(|win| !win.has_drawn) else {
+            return false;
+        };
+        win.has_drawn = true;
+        let left = self.settle_fullscreen();
+        if left {
+            self.relayout_all();
+        }
+        left
     }
 
     /// Toggles fullscreen for the focused window. `false` if there is none.
@@ -152,6 +173,12 @@ impl CompositorCore {
                 .focused_window
                 .filter(|&id| self.is_window_visible_on(id, &output))
                 .or_else(|| self.most_recent_visible_window_on(&output));
+            if let Some(id) = current
+                && !self.floats(id)
+                && self.windows.get(&id).is_some_and(|win| !win.has_drawn)
+            {
+                continue;
+            }
             let keep = current.and_then(|id| {
                 if covering.contains(&id) {
                     return Some(id);

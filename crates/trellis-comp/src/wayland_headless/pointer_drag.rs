@@ -45,7 +45,7 @@ use smithay::backend::input::ButtonState;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::Serial;
+use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{
     SurfaceCachedState, ToplevelState, ToplevelSurface, XdgToplevelSurfaceData,
@@ -74,6 +74,9 @@ pub enum DragRequest {
     Resize(Edges),
 }
 
+/// A surface, where it is, and where the pointer is.
+type PointerPlace = (WlSurface, Point<f64, Logical>, (f64, f64));
+
 /// The mouse and the window it holds.
 #[derive(Debug, Default)]
 pub(super) struct PointerDrag {
@@ -83,6 +86,8 @@ pub(super) struct PointerDrag {
     swallowed: Vec<u32>,
     /// In a nested session Alt is Super, because the outer desktop takes Super itself.
     alt_is_super: bool,
+    /// The surface that was last told where the pointer is, its place, and the pointer's.
+    pub(super) last_told: Option<PointerPlace>,
 }
 
 #[derive(Debug, Clone, Copy)]

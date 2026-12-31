@@ -262,7 +262,7 @@ fn fill(blocks: &[(String, Vec<Vec<Row>>)], height: usize) -> Vec<Vec<Row>> {
 }
 
 /// Breaks `words` between words into lines of up to `room`; a word that is wider stays whole.
-fn wrap(words: &str, room: u32, px: f32, text: &TextRenderer) -> Vec<String> {
+pub(crate) fn wrap(words: &str, room: u32, px: f32, text: &TextRenderer) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in words.split_whitespace() {
         if let Some(line) = lines.last_mut() {

@@ -330,6 +330,13 @@ fn clicks_go_round_and_the_cup_follows() -> TestResult {
     assert!(desk.status()?.sleep_inhibitor_held);
     let full = desk.cup_picture()?;
     desk.click(LEFT)?;
+    desk.until_level(StayAwakeLevel::Screen)?;
+    desk.until("the cup under the sun", |d| {
+        let picture = d.cup_picture()?;
+        Ok(picture != full && picture != idle)
+    })?;
+    assert!(desk.status()?.sleep_inhibitor_held);
+    desk.click(LEFT)?;
     desk.until_level(StayAwakeLevel::Off)?;
     desk.until_ink("the quiet cup again", theme.muted)?;
 
@@ -392,9 +399,9 @@ fn the_menu_sets_times_and_closes_with_esc_or_a_click_elsewhere() -> TestResult 
     desk.until("the click elsewhere to close it", |d| Ok(!d.menu_open()?))?;
     assert_eq!(desk.status()?.level, StayAwakeLevel::Off, "nothing chosen");
 
-    // "For 1 hour" is the fifth row that can be picked.
+    // "For 1 hour" is the sixth row that can be picked.
     let before = boot_secs();
-    desk.pick(5)?;
+    desk.pick(6)?;
     desk.until_level(StayAwakeLevel::Idle)?;
     let end = desk.status()?.until_boot_secs.ok_or("no end")?;
     assert!((before + 3600..=boot_secs() + 3600).contains(&end));
@@ -403,7 +410,7 @@ fn the_menu_sets_times_and_closes_with_esc_or_a_click_elsewhere() -> TestResult 
     desk.until_level(StayAwakeLevel::Sleep)?;
     assert_eq!(desk.status()?.until_boot_secs, Some(end));
     // "Until I turn it off".
-    desk.pick(7)?;
+    desk.pick(8)?;
     desk.until("no end", |d| Ok(d.status()?.until_boot_secs.is_none()))?;
     assert_eq!(desk.status()?.level, StayAwakeLevel::Sleep);
 
@@ -421,7 +428,7 @@ fn screen_off_and_lock_from_the_menu() -> TestResult {
     let desk = Desk::start("screen", true)?;
     desk.click(LEFT)?;
     desk.until_level(StayAwakeLevel::Idle)?;
-    desk.pick(8)?;
+    desk.pick(9)?;
     desk.until("the dark screen", |d| d.comp(|c| c.state().screens_dark()))?;
     assert_eq!(desk.status()?.level, StayAwakeLevel::Idle);
     assert!(!desk.dir.join("lock-asked").exists());
@@ -430,7 +437,7 @@ fn screen_off_and_lock_from_the_menu() -> TestResult {
     desk.until("the light", |d| Ok(!d.comp(|c| c.state().screens_dark())?))?;
     // A click so soon after would still count as waking the screen.
     std::thread::sleep(Duration::from_millis(400));
-    desk.pick(9)?;
+    desk.pick(10)?;
     desk.until("the locker", |d| Ok(d.dir.join("lock-asked").exists()))?;
     Ok(())
 }

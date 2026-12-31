@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use clap::Parser;
 use trellis_shell::bar_loop::{BarOptions, run_bar};
 use trellis_shell::chat::run_chat_panel;
+use trellis_shell::clipboard_list::run_clipboard_list;
 use trellis_shell::gallery::{run_drawer, toggle_widgets};
 use trellis_shell::ipc_client::LiveShellState;
 use trellis_shell::key_sheet::run_key_sheet;
@@ -87,6 +88,20 @@ struct Cli {
     #[arg(long)]
     keys: bool,
 
+    /// Show what was copied before (`Super+V`; started by `trellis-comp`, with a socket to the
+    /// clipboard keeper as its stdin and its Wayland connection as its stdout; see
+    /// `trellis_shell::clipboard_list`).
+    #[arg(long)]
+    clipboard: bool,
+
+    /// Internal, for `--clipboard`: where the pointer is, as `X,Y` in logical pixels.
+    #[arg(long, value_parser = parse_point, default_value = "0,0", hide = true)]
+    at: (u32, u32),
+
+    /// Internal, for `--clipboard`: show only this sentence.
+    #[arg(long, hide = true)]
+    say: Option<String>,
+
     /// Show the desktop widgets (started with the session; see `trellis_shell::widgets`).
     #[arg(long)]
     widgets: bool,
@@ -109,6 +124,13 @@ struct Cli {
     #[cfg(feature = "preview")]
     #[arg(long, default_value_t = 1280.0)]
     width: f32,
+}
+
+/// `X,Y`.
+fn parse_point(text: &str) -> Result<(u32, u32), String> {
+    let number = |part: &str| part.parse().map_err(|_| format!("{part:?} is no number"));
+    let (x, y) = text.split_once(',').ok_or("expected X,Y")?;
+    Ok((number(x)?, number(y)?))
 }
 
 /// `--note`: the `Super+N` quick-note popup (see `trellis_shell::note_popup`).
@@ -148,6 +170,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.power_menu {
         // Its stdout belongs to the compositor as well.
         run_power_menu(cli.wayland_socket.as_deref())?;
+        return Ok(());
+    }
+    if cli.clipboard {
+        // Before anything that was copied arrives; nothing is logged about what does not take,
+        // as nobody reads it, and the keeper gives no more than a line of each entry.
+        let _ = trellis_sandbox::harden::harden_process();
+        run_clipboard_list(cli.at, cli.say)?;
         return Ok(());
     }
     tracing_subscriber::fmt::init();

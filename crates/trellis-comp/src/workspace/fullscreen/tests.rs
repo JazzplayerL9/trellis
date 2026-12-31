@@ -294,3 +294,42 @@ fn the_shortcut_without_a_window_does_nothing() -> Result<(), ProtoError> {
     );
     Ok(())
 }
+
+#[test]
+fn a_window_ends_fullscreen_when_it_draws_and_not_before() -> Result<(), ProtoError> {
+    let mut core = core()?;
+    let _ = tiled(&mut core);
+    let film = tiled(&mut core);
+    assert!(core.set_fullscreen(film, true));
+    let unseen =
+        |core: &mut CompositorCore| core.map_window_that(spec(WindowKind::Normal), true, false);
+
+    // One that goes without having drawn leaves everything as it was.
+    let clip = unseen(&mut core);
+    assert_eq!(
+        core.focused_window_id(),
+        Some(clip),
+        "it wants the keyboard"
+    );
+    assert_eq!(cover(&core), Some(film));
+    core.unmap_window(clip);
+    assert_eq!(
+        (cover(&core), core.focused_window_id()),
+        (Some(film), Some(film))
+    );
+
+    let app = unseen(&mut core);
+    assert_eq!(cover(&core), Some(film));
+    assert!(core.window_drew(app));
+    assert_eq!(cover(&core), None);
+    assert!(!core.window_drew(app), "only once");
+
+    // The key makes the one with the keyboard fullscreen, and only that one.
+    core.focus_window(Some(film));
+    assert!(core.set_fullscreen(film, true));
+    let hasty = unseen(&mut core);
+    assert!(core.set_fullscreen(hasty, true));
+    assert!(!core.is_fullscreen(film));
+    assert_eq!(cover(&core), Some(hasty));
+    Ok(())
+}

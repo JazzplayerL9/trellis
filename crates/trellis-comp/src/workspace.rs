@@ -135,6 +135,7 @@ struct ScratchpadSlot {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent facts, not a state
 struct ManagedWindow {
     id: u64,
     app_id: String,
@@ -154,6 +155,8 @@ struct ManagedWindow {
     windowed: Option<Rect>,
     /// A floating window that got the focus over a fullscreen one, and is shown above it.
     above_fullscreen: bool,
+    /// Whether there is anything to see of it. Some windows only want the keyboard.
+    has_drawn: bool,
     scratchpad: Option<ScratchpadSlot>,
     /// If `Some(child_id)`, this terminal is currently swallowed by `child_id`.
     swallowed_by: Option<u64>,
@@ -359,6 +362,17 @@ impl CompositorCore {
     /// Maps a new window like [`Self::map_window`], optionally skipping automatic focus
     /// acquisition (used during reload restoration so unfocused terminals do not steal focus).
     pub fn map_window_with_focus(&mut self, spec: NewWindowSpec, auto_focus: bool) -> u64 {
+        self.map_window_that(spec, auto_focus, true)
+    }
+
+    /// Maps a window like [`Self::map_window_with_focus`]. With `has_drawn` false it ends no
+    /// fullscreen until [`Self::window_drew`].
+    pub(crate) fn map_window_that(
+        &mut self,
+        spec: NewWindowSpec,
+        auto_focus: bool,
+        has_drawn: bool,
+    ) -> u64 {
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.saturating_add(1);
 
@@ -428,6 +442,7 @@ impl CompositorCore {
             geometry,
             windowed: None,
             above_fullscreen: false,
+            has_drawn,
             scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
                 name,
                 visible: true,
@@ -803,20 +818,6 @@ impl CompositorCore {
         self.relayout_all();
     }
 
-    /// Adjusts `nmaster` on the focused output's current workspace by `delta`, clamped to `0..=16`.
-    /// With 0 there is no master area.
-    pub fn inc_nmaster(&mut self, delta: i8) {
-        let Some(ref out_name) = self.focused_output.clone() else {
-            return;
-        };
-        if let Some(out) = self.outputs.get_mut(out_name) {
-            let next = i16::from(out.nmaster).saturating_add(i16::from(delta));
-            out.nmaster = u8::try_from(next.clamp(0, 16)).unwrap_or(1);
-            out.save_current_tag_layout();
-        }
-        self.relayout_all();
-    }
-
     /// Moves the currently focused window onto `tags` (ignoring empty masks) and relayouts.
     pub fn send_focused_to_tags(&mut self, tags: TagMask) {
         if tags.is_empty() {
@@ -943,10 +944,6 @@ impl CompositorCore {
                 self.adjust_mfact(delta);
                 ActionOutcome::RelayoutRequired
             }
-            CompositorAction::IncNmaster(delta) => {
-                self.inc_nmaster(delta);
-                ActionOutcome::RelayoutRequired
-            }
             CompositorAction::SetLayout(layout) => {
                 self.set_layout(layout);
                 ActionOutcome::RelayoutRequired
@@ -982,6 +979,9 @@ impl CompositorCore {
             }
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
             CompositorAction::ToggleKeySheet => ActionOutcome::KeySheetRequested,
+            CompositorAction::ClipboardList { older } => {
+                ActionOutcome::ClipboardListRequested { older }
+            }
             CompositorAction::Window(action) => self.execute_window_action(action),
             CompositorAction::ToggleNightLight => {
                 ActionOutcome::NightLightRequested(trellis_proto::night_light::NightCommand::Toggle)
@@ -1086,6 +1086,8 @@ impl CompositorCore {
             // A corrupt/empty mask must not overwrite the current workspace's layout.
             return;
         }
+        // None at all is only for the settings: older versions had a key that went there.
+        let least = self.config.tiling.nmaster.min(1);
         if let Some(out) = self.outputs.get_mut(&out_name) {
             out.per_tag_layout.clear();
             for (&mask, &state) in per_tag_layouts {
@@ -1095,7 +1097,7 @@ impl CompositorCore {
                         TagLayoutState {
                             layout: layouts::known_or_tile(&self.layouts.registry, state.layout),
                             mfact: state.mfact.clamp(0.1, 0.9),
-                            nmaster: state.nmaster.clamp(0, 16),
+                            nmaster: state.nmaster.clamp(least, 16),
                         },
                     );
                 }
@@ -1103,7 +1105,7 @@ impl CompositorCore {
             out.selected_tags = selected_tags;
             out.layout = layouts::known_or_tile(&self.layouts.registry, layout);
             out.mfact = mfact.clamp(0.1, 0.9);
-            out.nmaster = nmaster.clamp(0, 16);
+            out.nmaster = nmaster.clamp(least, 16);
             out.save_current_tag_layout();
         }
         self.ensure_focus_visible();
@@ -1580,6 +1582,10 @@ mod tests {
             core.primary_output_view(),
             (0b10, LayoutId::MONOCLE, 0.8, 3)
         );
+        // An older version could save none at all, by a key hit by accident.
+        let tag = TagMask::from_raw(0b10);
+        core.restore_output_view(tag, LayoutId::TILE, 0.8, 0, &BTreeMap::new());
+        assert_eq!(core.primary_output_view().3, 1);
         Ok(())
     }
 
@@ -2025,7 +2031,7 @@ mod tests {
 
         // Adjust workspace 1 split width and layout.
         core.adjust_mfact(0.15); // 0.55 -> 0.70
-        core.inc_nmaster(1); // 1 -> 2
+        assert!(core.arrange_tags("eDP-1", TagMask::TAG_ONE, None, Some(2)));
         core.set_layout(LayoutId::MONOCLE);
         let (_, l1, m1, n1) = core.primary_output_view();
         assert_eq!(l1, LayoutId::MONOCLE);
