@@ -8,6 +8,15 @@
 //! on the left and on top. (Where `outer` is less than half of `inner` the area grows instead,
 //! so the numbers still come out.) This is how Awesome does it; see the crate docs.
 //!
+//! # Who makes room for a large window
+//! A window that needs more than its part takes it from the others ([`Tile::min`]). A layout only
+//! knows how small those can be at worst, and a terminal can be tiny: the one next to the large
+//! window would be left a strip while others still have plenty. So the host first asks for a
+//! comfortable size (`COMFORTABLE`) for each, or what it would have without the large window if that is less
+//! (many windows, or a border the user moved), then for half of it, and only then for the least.
+//! niri shares again within one column, and in Awesome the windows after the large one get what is
+//! left (behaviour only); this goes across the whole screen, for every layout alike.
+//!
 //! # The answer is checked
 //! A wrong number of rectangles, an empty one or one that is nowhere on the output: the answer
 //! is thrown away, the built-in tile layout arranges instead, and [`Arranged::problem`] says why
@@ -86,6 +95,54 @@ impl Gaps {
 fn shifted(start: i32, by: i64) -> i32 {
     let moved = i64::from(start).saturating_add(by);
     i32::try_from(moved).unwrap_or(if moved < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// What a window keeps when another one needs room, if there is enough: a few lines of text.
+const COMFORTABLE: (u32, u32) = (300, 160);
+
+/// [`Layout::arrange`], with the room for large windows taken from those who have it; see the
+/// [module docs](self).
+fn arrange_fairly(layout: &dyn Layout, input: &Input<'_>) -> Result<Placement, LayoutError> {
+    let fits = |placement: &Placement| {
+        placement
+            .rects
+            .iter()
+            .zip(input.tiles)
+            .all(|(rect, tile)| rect.width >= tile.min.0 && rect.height >= tile.min.1)
+    };
+    let asking = |min_of: &dyn Fn(usize, &Tile) -> (u32, u32)| {
+        let tiles: Vec<Tile> = input
+            .tiles
+            .iter()
+            .enumerate()
+            .map(|(index, tile)| Tile {
+                min: min_of(index, tile),
+                ..*tile
+            })
+            .collect();
+        layout.arrange(&Input {
+            tiles: &tiles,
+            ..*input
+        })
+    };
+    let free = asking(&|_, _| (0, 0))?;
+    if fits(&free) {
+        return Ok(free);
+    }
+    for part in [1, 2] {
+        let placement = asking(&|index, tile| {
+            let own = free.rects.get(index).copied().unwrap_or_default();
+            let kept = |own: u32, comfortable: u32, min: u32| own.min(comfortable / part).max(min);
+            (
+                kept(own.width, COMFORTABLE.0, tile.min.0),
+                kept(own.height, COMFORTABLE.1, tile.min.1),
+            )
+        })?;
+        if fits(&placement) {
+            return Ok(placement);
+        }
+    }
+    layout.arrange(input)
 }
 
 /// `rect` no larger than `within` and moved the shortest way so that it lies inside.
@@ -265,20 +322,21 @@ impl Registry {
 
         let input = input_for(info);
         let limit = union(input.area, output);
-        match checked(layout.arrange(&input), &input, limit) {
+        match checked(arrange_fairly(layout, &input), &input, limit) {
             Ok(placement) => finish(info, placement, unknown),
             Err(problem) => {
                 let input = input_for(&fallback_info);
                 let limit = union(input.area, output);
-                let placement = checked(fallback.arrange(&input), &input, limit).unwrap_or_else(
-                    // Cannot happen: the tile layout is tested for every input. Still, no
-                    // window is left without a place.
-                    |_| Placement {
-                        rects: vec![input.area; input.tiles.len()],
-                        top: input.focused,
-                        memory: None,
-                    },
-                );
+                let placement = checked(arrange_fairly(&fallback, &input), &input, limit)
+                    .unwrap_or_else(
+                        // Cannot happen: the tile layout is tested for every input. Still, no
+                        // window is left without a place.
+                        |_| Placement {
+                            rects: vec![input.area; input.tiles.len()],
+                            top: input.focused,
+                            memory: None,
+                        },
+                    );
                 finish(&fallback_info, placement, unknown.or(Some(problem)))
             }
         }
@@ -410,6 +468,50 @@ mod tests {
             }
         }
         assert_eq!(tested, 14 * 14);
+        Ok(())
+    }
+
+    #[test]
+    fn a_large_window_leaves_no_strip_where_others_have_room() -> Result<(), LayoutIdError> {
+        let (params, memory) = (Params::default(), Memory::default());
+        let registry = Registry::builtin();
+        let mut tiles = tiles(4);
+        for (index, tile) in tiles.iter_mut().enumerate() {
+            tile.min = if index == 2 { (750, 453) } else { (75, 50) };
+        }
+        for id in ["dwindle", "spiral", "tile", "columns", "fair"] {
+            let request = Request {
+                work_area: Rect {
+                    width: 1500,
+                    height: 972,
+                    ..WORK
+                },
+                output: Rect {
+                    width: 1500,
+                    height: 1000,
+                    ..OUTPUT
+                },
+                ..request(&tiles, &params, &memory, Gaps::default())
+            };
+            let rects = registry.arrange(LayoutId::parse(id)?, &request).rects;
+            assert_eq!(rects.len(), 4);
+            for (rect, tile) in rects.iter().zip(&tiles) {
+                assert!(rect.width >= tile.min.0 && rect.height >= tile.min.1);
+                assert!(rect.width >= 200 && rect.height >= 150, "{id}: {rects:?}");
+            }
+        }
+        // What the user made small stays small: only the large window is given room.
+        let narrow = Params {
+            master_share: 0.1,
+            ..params
+        };
+        if let Some(tile) = tiles.get_mut(2) {
+            tile.min = (75, 600);
+        }
+        let request = request(&tiles, &narrow, &memory, Gaps::default());
+        let rects = registry.arrange(LayoutId::TILE, &request).rects;
+        assert_eq!(rects.first().map(|rect| rect.width), Some(192));
+        assert!(rects.get(2).is_some_and(|rect| rect.height >= 600));
         Ok(())
     }
 

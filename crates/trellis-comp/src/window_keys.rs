@@ -27,6 +27,12 @@ pub enum WindowAction {
     /// Swap the focused tile with the tile on that side; over the edge of the screen, send the
     /// window to the output there.
     Swap(Direction),
+    /// Wider, narrower, taller or less tall, by the arrow: right and down make it larger, as in
+    /// i3 and sway.
+    Resize(Direction),
+    /// Every tile of its row or column the same size; once they are, the master area as the
+    /// settings have it.
+    EvenOut,
     /// Swap the focused tile with the next one in the tiling order, around the end.
     SwapNext,
     /// Swap the focused tile with the previous one in the tiling order, around the start.
@@ -110,7 +116,9 @@ mod tests {
         }
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_CTRL, KeySymbol::Left),
-            None
+            Some(CompositorAction::Window(WindowAction::Resize(
+                Direction::Left
+            )))
         );
     }
 

@@ -49,6 +49,7 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
+use crate::crash_recovery::TakeOver;
 use crate::gles_composite::{
     ShmTextureCache, composite_frame_gles, render_output_capture_gles, render_window_capture_gles,
     upload_base_texture,
@@ -1131,6 +1132,10 @@ impl DrmRuntime {
                 self.mark_scene_dirty();
             }
         }
+        if let Some(mistake) = self.config_poller.take_mistake() {
+            self.server
+                .notify_user("Your settings were not taken over", &mistake);
+        }
         if let Some(request) = take_reload_request(&self.runtime_dir) {
             let state = self.server.state();
             if state.is_session_locked() || state.awaits_lock() {
@@ -1336,6 +1341,10 @@ pub struct Inherited {
     /// The channel to the clipboard keeper ([`crate::clipboard_process`]), or `None` for a
     /// session without one.
     pub clip_channel: Option<OwnedFd>,
+    /// Where to say what guards the user ([`crate::crash_recovery`]).
+    pub guard_channel: Option<OwnedFd>,
+    /// What to take over from the compositor before this one.
+    pub take_over: Option<TakeOver>,
 }
 
 /// Deterministic primary output (sets the logical size and `HiDPI` scale): the built-in panel
@@ -1420,6 +1429,8 @@ fn initialize_wayland_for_drm(
 
     let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
     server.enable_dmabuf(main_device, &dmabuf_formats);
+    // Before any program can connect.
+    server.enable_crash_recovery(inherited.guard_channel, inherited.take_over);
     // Screen capture for trusted desktop tools (`trellis-shot`), rendered on the GPU so
     // `dmabuf` windows are included. A failure only disables capture.
     server.set_capture_rendering(CaptureRendering::Backend);
@@ -1450,7 +1461,9 @@ fn initialize_wayland_for_drm(
     server.enable_locked_hint(crate::logind::LogindBus::system());
     server.enable_screen_power();
     let _ = consume_reload_trigger(runtime_dir);
-    if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {
+    // One that was saved right before a crash is not restored in safe mode: it may be the cause.
+    let safe_mode = inherited.take_over.is_some_and(TakeOver::safe_mode);
+    if let Some(ckpt) = take_reload_checkpoint(runtime_dir).filter(|_| !safe_mode) {
         info!(
             terminals = ckpt.terminals.len(),
             selected_tags = ckpt.selected_tags,

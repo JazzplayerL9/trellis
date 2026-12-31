@@ -128,12 +128,15 @@ mod tests {
         Ok(())
     }
 
-    /// Runs itself in a second process that aborts while it holds a bus, so no destructor runs.
+    /// Runs itself in a second process that is killed while it holds a bus, so no destructor runs.
     #[test]
     fn an_aborted_test_process_leaves_no_daemon_behind() -> io::Result<()> {
         if let Some(dir) = std::env::var_os(CHILD_DIR).map(PathBuf::from) {
             let bus = PrivateBus::start_in(dir.join("bus"))?;
             std::fs::write(dir.join("pid"), bus.child.id().to_string())?;
+            // Not `abort`, which would leave a core dump on the developer's computer.
+            let me = std::process::id().to_string();
+            let _ = Command::new("kill").args(["-KILL", &me]).status()?;
             std::process::abort();
         }
         let dir = std::env::temp_dir().join(format!("trellis-bus-abort-{}", std::process::id()));
@@ -153,7 +156,7 @@ mod tests {
             let _ = Command::new("kill").args(["-KILL", &pid]).status();
         }
         std::fs::remove_dir_all(&dir)?;
-        assert!(!status.success(), "the child was meant to abort");
+        assert!(!status.success(), "the child was meant to be killed");
         assert!(gone, "dbus-daemon {pid} outlived the test process");
         Ok(())
     }

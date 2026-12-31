@@ -164,6 +164,9 @@ pub enum AwakeCommand {
     Blank,
     /// Lock the session now, as `Super+Shift+L` does; the level stays as it is.
     Lock,
+    /// A lock program was started elsewhere and will lock the session in a moment: if the
+    /// compositor crashes before that, it starts locked.
+    WillLock,
 }
 
 /// Longest trigger file the compositor reads (one word and a newline fit easily).
@@ -190,6 +193,7 @@ impl AwakeCommand {
             "toggle-screen" => Some(Self::Toggle(StayAwakeLevel::Screen)),
             "blank" => Some(Self::Blank),
             "lock" => Some(Self::Lock),
+            "will-lock" => Some(Self::WillLock),
             other => match other.split_once(" until ") {
                 None => StayAwakeLevel::parse_word(other).map(Self::Set),
                 Some((level, end)) => StayAwakeLevel::parse_word(level)
@@ -217,6 +221,7 @@ impl AwakeCommand {
             Self::Toggle(StayAwakeLevel::Idle | StayAwakeLevel::Off) => "toggle",
             Self::Blank => "blank",
             Self::Lock => "lock",
+            Self::WillLock => "will-lock",
         }
         .to_owned()
     }
@@ -224,7 +229,7 @@ impl AwakeCommand {
     /// Whether this sets the level, rather than acting on the screen.
     #[must_use]
     pub const fn sets_level(self) -> bool {
-        !matches!(self, Self::Blank | Self::Lock)
+        !matches!(self, Self::Blank | Self::Lock | Self::WillLock)
     }
 
     /// When the level this sets ends by itself, on the boot clock.
@@ -243,7 +248,7 @@ impl AwakeCommand {
     #[must_use]
     pub const fn apply(self, current: StayAwakeLevel) -> StayAwakeLevel {
         match self {
-            Self::Blank | Self::Lock => current,
+            Self::Blank | Self::Lock | Self::WillLock => current,
             Self::Toggle(_) if !matches!(current, StayAwakeLevel::Off) => StayAwakeLevel::Off,
             Self::Toggle(StayAwakeLevel::Off) => StayAwakeLevel::Idle,
             Self::Set(level) | Self::Until(level, _) | Self::Toggle(level) => level,

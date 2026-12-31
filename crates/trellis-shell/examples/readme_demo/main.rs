@@ -205,7 +205,7 @@ fn furnish(dir: &Path, programs: &Path, me: &Path, cli: &Cli) -> Result<(), AnyE
     };
     std::fs::write(dir.join("home/.bashrc"), format!("{PROMPT}{show_note}"))?;
     std::fs::write(dir.join("home").join(note), text)?;
-    for program in ["trellis-conjure", "trellis-scene"] {
+    for program in ["trellis-conjure", "trellis-scene", "trellis-night"] {
         symlink(programs.join(program), dir.join("bin").join(program))?;
     }
     if !ai {

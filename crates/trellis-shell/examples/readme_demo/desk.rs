@@ -15,11 +15,13 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::input::ButtonState;
 use trellis_comp::ai_actions::ActionServer;
+use trellis_comp::clipboard_process::keeper_channel;
 use trellis_comp::scenes::SceneServer;
 use trellis_comp::stay_awake::ThreadedSleepBlocker;
 use trellis_comp::supervisor_bridge::SupervisorBridge;
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_layout::Registry;
+use trellis_proto::night_light::NightMeans;
 use trellis_proto::{ClientRole, Rect, StateSnapshot};
 use trellis_rhai_host::WidgetStore;
 use trellis_shell::layer_shell::{BarFrame, render_bar_bgra};
@@ -42,6 +44,9 @@ const SHIFT: u32 = 42;
 const SUPER: u32 = 125;
 const ENTER: u32 = 28;
 const ESCAPE: u32 = 1;
+const CTRL: u32 = 29;
+const V: u32 = 47;
+const DOWN: u32 = 108;
 
 /// How long starting something may take.
 const START_LIMIT: Duration = Duration::from_secs(20);
@@ -106,6 +111,16 @@ impl Desk {
         let shell = programs.join("trellis-shell");
         server.set_chat_panel_program(&shell);
         server.set_key_sheet_program(&shell);
+        server.set_power_menu_program(&shell);
+        server.set_clipboard_list_program(&shell);
+        let (compositors, keepers) = keeper_channel()?;
+        server.enable_clipboard_keeper(compositors);
+        let keeper = Command::new(programs.join("trellis-clip"))
+            .arg("--handed-over")
+            .stdin(keepers)
+            .spawn()?;
+        // The film shows the colour itself: a real screen does it after the picture is made.
+        server.enable_night_light(&run, NightMeans::Gamma);
         // The bar takes clicks once the compositor says that it listens. The real one would ask
         // logind to keep the computer awake.
         let no_logind = ThreadedSleepBlocker::with_call(Arc::new(|| Err("none here".to_owned())));
@@ -128,7 +143,7 @@ impl Desk {
             known: BTreeMap::new(),
             stop,
             pump: Some(pump),
-            programs: Vec::new(),
+            programs: vec![keeper],
             _runtime: runtime,
         };
         for role in ["--layer-shell", "--widgets"] {
@@ -196,6 +211,25 @@ impl Desk {
         self.lock()?.inject_evdev_key(SUPER, true)?;
         self.lock()?.simulate_key(mods, key)?;
         self.rest(60);
+        self.lock()?.inject_evdev_key(SUPER, false)?;
+        Ok(())
+    }
+
+    /// Keeps Super down and taps `key` `times`, with `ms` milliseconds after each.
+    pub fn hold_and_tap(
+        &self,
+        words: &str,
+        key: KeySymbol,
+        times: usize,
+        ms: u64,
+    ) -> Result<(), AnyError> {
+        self.reel.caption(words)?;
+        self.rest(250);
+        self.lock()?.inject_evdev_key(SUPER, true)?;
+        for _ in 0..times {
+            self.lock()?.simulate_key(KeyModifiers::SUPER, key)?;
+            self.rest(ms);
+        }
         self.lock()?.inject_evdev_key(SUPER, false)?;
         Ok(())
     }
@@ -308,6 +342,47 @@ impl Desk {
     pub fn enter(&mut self) -> Result<(), AnyError> {
         self.known = self.widgets()?;
         self.key(ENTER, false)
+    }
+
+    /// Presses the arrow that points down.
+    pub fn down(&self) -> Result<(), AnyError> {
+        self.key(DOWN, false)
+    }
+
+    /// Pastes in the terminal.
+    pub fn paste(&self) -> Result<(), AnyError> {
+        self.lock()?.inject_evdev_key(CTRL, true)?;
+        self.key(V, true)?;
+        self.lock()?.inject_evdev_key(CTRL, false)?;
+        Ok(())
+    }
+
+    /// Copies `text`, as a program would.
+    pub fn copy(&self, text: &str) -> Result<(), AnyError> {
+        let done = Command::new("wl-copy")
+            .arg(text)
+            .env("WAYLAND_DISPLAY", DISPLAY)
+            .stdin(Stdio::null())
+            .status()?;
+        if !done.success() {
+            return Err("wl-copy failed".into());
+        }
+        self.rest(300);
+        Ok(())
+    }
+
+    /// Waits until the clipboard list is there.
+    pub fn see_clipboard_list(&self) -> Result<(), AnyError> {
+        self.until("the clipboard list", START_LIMIT, |desk| {
+            Ok(desk.lock()?.clipboard_list_buffer().is_some())
+        })
+    }
+
+    /// Waits until the power menu is there.
+    pub fn see_power_menu(&self) -> Result<(), AnyError> {
+        self.until("the power menu", START_LIMIT, |desk| {
+            Ok(desk.lock()?.power_menu_buffer().is_some())
+        })
     }
 
     /// Presses Escape.

@@ -14,6 +14,7 @@ use trellis_comp::headless_render::Framebuffer;
 use trellis_draw::Color32;
 use trellis_draw::canvas::Canvas;
 use trellis_draw::text::TextRenderer;
+use trellis_proto::night_light::{NEUTRAL_KELVIN, channel_factors, gamma_ramp};
 use trellis_proto::{AiStatusState, PrivacyState};
 
 use crate::AnyError;
@@ -96,13 +97,29 @@ pub struct Reel {
     writer: Option<JoinHandle<Result<Vec<Duration>, String>>>,
 }
 
-/// The whole screen with the pointer, as the software renderer draws it.
-fn picture(server: &HeadlessWaylandServer) -> Framebuffer {
+/// Colours `picture` as the screen does it for the night light, with the tables it is given.
+fn warm(rgba: &mut [u8], kelvin: u16) {
+    if kelvin == NEUTRAL_KELVIN {
+        return;
+    }
+    let tables = channel_factors(kelvin).map(|factor| gamma_ramp(256, factor));
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        for (value, table) in pixel.iter_mut().zip(&tables) {
+            if let Some(shown) = table.get(usize::from(*value)) {
+                *value = shown.to_be_bytes()[0];
+            }
+        }
+    }
+}
+
+/// The whole screen with the pointer, as the software renderer draws it, and the night
+/// light's temperature.
+fn picture(server: &HeadlessWaylandServer) -> (Framebuffer, u16) {
     let state = server.state();
     let base = state.base_frame(PrivacyState::default(), AiStatusState::default());
     let mut picture = Framebuffer::clone(&base.render());
     state.composite_shm_overlays(&mut picture);
-    picture
+    (picture, state.night_light_kelvin())
 }
 
 /// An ffmpeg that writes each picture it is given as a PNG (much faster than this program can,
@@ -164,20 +181,20 @@ impl Reel {
     pub fn start(&mut self) -> Result<(), AnyError> {
         let from = Instant::now();
         self.from = Some(from);
-        let (send, receive) = mpsc::channel::<(Duration, Framebuffer)>();
+        let (send, receive) = mpsc::channel::<(Duration, Framebuffer, u16)>();
         let (server, stop) = (Arc::clone(&self.server), Arc::clone(&self.stop));
         let (caption, tick) = (Arc::clone(&self.caption), self.film.tick);
         self.camera = Some(thread::spawn(move || {
             let (mut next, mut slowest) = (from, Duration::ZERO);
             while !stop.load(Ordering::Acquire) {
                 let at = from.elapsed();
-                let Ok(mut picture) = server.lock().map(|s| picture(&s)) else {
+                let Ok((mut picture, kelvin)) = server.lock().map(|s| picture(&s)) else {
                     break;
                 };
                 if let Ok(Some(caption)) = caption.lock().as_deref() {
                     caption.put_on(&mut picture);
                 }
-                if send.send((at, picture)).is_err() {
+                if send.send((at, picture, kelvin)).is_err() {
                     break;
                 }
                 slowest = slowest.max(next.elapsed());
@@ -190,9 +207,11 @@ impl Reel {
         self.writer = Some(thread::spawn(move || {
             let mut pipe = encoder.stdin.take().ok_or("ffmpeg takes no pictures")?;
             let (mut last, mut times) = (Vec::new(), Vec::new());
-            for (at, picture) in receive {
-                if picture.as_rgba() != last {
-                    last = picture.as_rgba().to_vec();
+            for (at, picture, kelvin) in receive {
+                let mut rgba = picture.as_rgba().to_vec();
+                warm(&mut rgba, kelvin);
+                if rgba != last {
+                    last = rgba;
                     pipe.write_all(&last).map_err(|e| e.to_string())?;
                     times.push(at);
                 }

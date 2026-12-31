@@ -2,11 +2,13 @@
 //! local wall-clock formatting for the compositor status bar.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use chrono::Local;
 use tracing::{info, warn};
 use trellis_proto::TrellisConfig;
+
+use crate::config_notice::{ConfigNotice, mistake};
 
 /// Resolves the user's declarative Trellis configuration path.
 ///
@@ -64,6 +66,19 @@ pub fn load_config_or_default(path: Option<&Path>) -> TrellisConfig {
     }
 }
 
+/// The default settings, for a compositor that crashes with the user's; except for those that
+/// protect the user, which it must not weaken.
+#[must_use]
+pub fn safe_mode_config(path: Option<&Path>) -> TrellisConfig {
+    let user = load_config_or_default(path);
+    TrellisConfig {
+        privacy: user.privacy,
+        clipboard: user.clipboard,
+        ai: user.ai,
+        ..TrellisConfig::default()
+    }
+}
+
 /// `config` with an empty `[ai.actions] allow`.
 fn without_ai_actions(mut config: TrellisConfig) -> TrellisConfig {
     config.ai.actions.allow.clear();
@@ -90,6 +105,7 @@ pub struct ConfigFilePoller {
     explicit_path: Option<PathBuf>,
     dynamic_user_config: bool,
     last_stamp: Option<(PathBuf, SystemTime, u64)>,
+    notice: ConfigNotice,
 }
 
 impl ConfigFilePoller {
@@ -101,6 +117,7 @@ impl ConfigFilePoller {
             explicit_path: path,
             dynamic_user_config: false,
             last_stamp,
+            notice: ConfigNotice::default(),
         }
     }
 
@@ -111,11 +128,23 @@ impl ConfigFilePoller {
     pub fn for_user_config() -> Self {
         let resolved = default_user_config_path();
         let last_stamp = resolved.as_deref().and_then(read_file_stamp);
+        let mut notice = ConfigNotice::default();
+        let text = resolved.as_deref().map(std::fs::read_to_string);
+        if let Some(Ok(text)) = text {
+            let error = TrellisConfig::parse_and_validate(&text).err();
+            notice.at_start(error.map(|error| mistake(&text, &error)), Instant::now());
+        }
         Self {
             explicit_path: resolved,
             dynamic_user_config: true,
             last_stamp,
+            notice,
         }
+    }
+
+    /// What to tell the user about a mistake in the file, when it is time to; once.
+    pub fn take_mistake(&mut self) -> Option<String> {
+        self.notice.take_due(Instant::now())
     }
 
     /// Checks whether the config file has been created or modified since the last check, and
@@ -149,9 +178,12 @@ impl ConfigFilePoller {
         match TrellisConfig::parse_and_validate(&raw) {
             Ok(cfg) => {
                 info!(path = %path.display(), "hot-reloaded updated trellis.toml");
+                self.notice.at_change(None, Instant::now());
                 Some(cfg)
             }
             Err(err) => {
+                self.notice
+                    .at_change(Some(mistake(&raw, &err)), Instant::now());
                 warn!(
                     path = %path.display(),
                     error = %err,
@@ -225,6 +257,26 @@ mod tests {
         assert_eq!(load_config_or_default(Some(&path)), looking_only);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_mode_drops_the_settings_but_not_what_protects_the_user() -> std::io::Result<()> {
+        let path = std::env::temp_dir().join(format!("trellis-safe-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            "[tiling]\nmfact = 0.7\n[privacy]\nidle_lock_timeout_secs = 60\n\
+             [clipboard]\nenabled = false\n[ai.actions]\nallow = []\n",
+        )?;
+        let safe = safe_mode_config(Some(&path));
+        let default = TrellisConfig::default();
+        assert_eq!(safe.tiling, default.tiling);
+        assert_eq!(safe.privacy.idle_lock_timeout_secs, 60);
+        assert!(!safe.clipboard.enabled && safe.ai.actions.allow.is_empty());
+        // Unreadable: what the user allows the AI is not known.
+        std::fs::write(&path, "[tiling")?;
+        let unknown = safe_mode_config(Some(&path));
+        assert_eq!(unknown.ai.actions.allow, []);
+        std::fs::remove_file(&path)
     }
 
     #[test]

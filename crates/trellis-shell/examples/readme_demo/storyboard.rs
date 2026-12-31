@@ -20,10 +20,20 @@ pub enum Clip {
     Scenes,
     /// Tiles change places, by keyboard and by mouse.
     Tiles,
+    /// From window to window, the last used first.
+    Switch,
+    /// Tiles get larger and smaller by keyboard, and equal again.
+    Sizes,
     /// The windows go away and come back.
     Desktop,
     /// The list of shortcuts, and a search in it.
     Keys,
+    /// Something copied earlier is pasted.
+    Clipboard,
+    /// The screen gets warm for the night.
+    Night,
+    /// The power menu, and Privacy Blackout.
+    Session,
 }
 
 impl Clip {
@@ -52,8 +62,13 @@ impl Clip {
             Self::Layouts => layouts(desk),
             Self::Scenes => scenes(desk),
             Self::Tiles => tiles(desk),
+            Self::Switch => switch(desk),
+            Self::Sizes => sizes(desk),
             Self::Desktop => desktop(desk),
             Self::Keys => keys(desk),
+            Self::Clipboard => clipboard(desk),
+            Self::Night => night(desk),
+            Self::Session => session(desk),
         }
     }
 }
@@ -139,6 +154,55 @@ fn tiles(desk: &mut Desk) -> Result<(), AnyError> {
     Ok(())
 }
 
+fn switch(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["cad", "browser", "slicer"])?;
+    desk.rest(900);
+    for words in [
+        "Super + Tab   the window before",
+        "Super + Tab   and back again",
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER, KeySymbol::Tab)?;
+        desk.rest(1200);
+    }
+    let words = "hold Super, tap Tab   through all windows";
+    desk.hold_and_tap(words, KeySymbol::Tab, 3, 800)?;
+    desk.rest(900);
+    desk.reel.caption("")?;
+    desk.rest(700);
+    Ok(())
+}
+
+fn sizes(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["cad", "browser", "slicer"])?;
+    desk.rest(900);
+    let (wider, taller) = (
+        "Super + Ctrl + \u{2192}   wider",
+        "Super + Ctrl + \u{2193}   taller",
+    );
+    for (words, key) in [
+        (wider, KeySymbol::Right),
+        (wider, KeySymbol::Right),
+        (wider, KeySymbol::Right),
+        (taller, KeySymbol::Down),
+        (taller, KeySymbol::Down),
+        (taller, KeySymbol::Down),
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER_CTRL, key)?;
+        desk.rest(350);
+    }
+    desk.rest(700);
+    for words in [
+        "Super + Ctrl + E   the column shared equally",
+        "Super + Ctrl + E   again: the master as before",
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER_CTRL, KeySymbol::Letter('e'))?;
+        desk.rest(1200);
+    }
+    desk.reel.caption("")?;
+    desk.rest(700);
+    Ok(())
+}
+
 fn desktop(desk: &mut Desk) -> Result<(), AnyError> {
     begin_with(desk, &["cad", "slicer"])?;
     desk.rest(1000);
@@ -172,6 +236,89 @@ fn keys(desk: &mut Desk) -> Result<(), AnyError> {
     desk.rest(300);
     desk.escape()?;
     desk.rest(900);
+    Ok(())
+}
+
+fn clipboard(desk: &mut Desk) -> Result<(), AnyError> {
+    desk.point_at(330, 200)?;
+    desk.open_app("browser")?;
+    desk.open_shell()?;
+    for text in [
+        "12 x M3 screws, 20 mm",
+        "https://example.org/walks/three-lakes",
+        "Lamp drawing, due at 5 PM",
+    ] {
+        desk.copy(text)?;
+    }
+    desk.write("echo ", 0)?;
+    desk.reel.start()?;
+    desk.rest(900);
+    desk.shortcut(
+        "Super + V   what was copied before",
+        KeyModifiers::SUPER,
+        KeySymbol::Letter('v'),
+    )?;
+    desk.see_clipboard_list()?;
+    desk.rest(1500);
+    desk.down()?;
+    desk.rest(900);
+    desk.reel.caption("Enter   takes it")?;
+    desk.enter()?;
+    desk.rest(900);
+    desk.reel.caption("Ctrl + Shift + V   pastes it as usual")?;
+    desk.paste()?;
+    desk.rest(1500);
+    desk.reel.caption("")?;
+    desk.rest(800);
+    Ok(())
+}
+
+fn night(desk: &mut Desk) -> Result<(), AnyError> {
+    desk.point_at(330, 200)?;
+    desk.open_app("browser")?;
+    desk.open_app("slicer")?;
+    desk.open_shell()?;
+    desk.reel.start()?;
+    desk.rest(900);
+    for (words, command) in [
+        (
+            "warm light, by itself at sunset or when you say so",
+            "trellis-night warm",
+        ),
+        ("and back", "trellis-night off"),
+    ] {
+        desk.reel.caption(words)?;
+        desk.write(command, 50)?;
+        desk.rest(300);
+        desk.enter()?;
+        desk.rest(3200);
+    }
+    desk.reel.caption("")?;
+    desk.rest(700);
+    Ok(())
+}
+
+fn session(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["browser", "slicer"])?;
+    desk.rest(900);
+    desk.shortcut(
+        "Super + Esc   power menu",
+        KeyModifiers::SUPER,
+        KeySymbol::Escape,
+    )?;
+    desk.see_power_menu()?;
+    desk.rest(1800);
+    desk.escape()?;
+    desk.rest(600);
+    for words in [
+        "Super + Shift + P   Privacy Blackout: no AI, no screen capture",
+        "Super + Shift + P   and off again",
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
+        desk.rest(1800);
+    }
+    desk.reel.caption("")?;
+    desk.rest(700);
     Ok(())
 }
 

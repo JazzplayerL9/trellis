@@ -536,8 +536,16 @@ impl Center {
     /// Turns do-not-disturb on or off. Popups already up, except critical ones, go to the
     /// history when it is turned on.
     pub fn toggle_dnd(&mut self, now: Duration) {
+        self.set_dnd(now, !self.dnd);
+    }
+
+    /// Turns do-not-disturb on or off, as [`Self::toggle_dnd`].
+    pub fn set_dnd(&mut self, now: Duration, on: bool) {
         self.tick(now);
-        self.dnd = !self.dnd;
+        if self.dnd == on {
+            return;
+        }
+        self.dnd = on;
         if self.dnd {
             for o in &mut self.open {
                 if o.content.urgency != Urgency::Critical {

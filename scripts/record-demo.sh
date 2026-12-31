@@ -8,7 +8,7 @@
 # The clips go to target/readme-demo/NAME.webp; their windows are made up. The AI's film is
 # docs/screenshots/trellis-ai-demo.gif, or target/readme-demo/ai.gif in a rehearsal.
 #
-# Needs foot, bemenu, j4-dmenu-desktop and ffmpeg, and for the AI a signed-in `claude`. What
+# Needs foot, wl-clipboard, bemenu, j4-dmenu-desktop and ffmpeg, and for the AI a signed-in `claude`. What
 # happens is in crates/trellis-shell/examples/readme_demo/storyboard.rs. Look at the result
 # before you publish it. The README shows the clips from the branch `media`.
 set -euo pipefail
@@ -20,18 +20,18 @@ clips=()
 for word in "$@"; do
     case $word in
         --rehearse) rehearse=(--rehearse) ;;
-        ai | layouts | scenes | tiles | desktop | keys) clips+=("$word") ;;
+        ai | layouts | scenes | tiles | switch | sizes | desktop | keys | clipboard | night | session) clips+=("$word") ;;
         *)
-            echo "usage: $0 [ai [--rehearse]] [layouts] [scenes] [tiles] [desktop] [keys]" >&2
+            echo "usage: $0 [ai [--rehearse]] [layouts] [scenes] [tiles] [switch] [sizes] [desktop] [keys] [clipboard] [night] [session]" >&2
             exit 2
             ;;
     esac
 done
-[[ ${#clips[@]} -gt 0 ]] || clips=(layouts scenes tiles desktop keys)
+[[ ${#clips[@]} -gt 0 ]] || clips=(layouts scenes tiles switch sizes desktop keys clipboard night session)
 
 # Optimized, or the pictures come too late.
 cargo build --release --locked -p trellis-shell -p trellis-comp -p trellis-ai \
-    -p trellis-supervisor -p trellis-rhai-host --bins
+    -p trellis-supervisor -p trellis-rhai-host -p trellis-clip --bins
 cargo build --release --locked -p trellis-shell --example readme_demo
 mkdir -p "$out"
 for clip in "${clips[@]}"; do

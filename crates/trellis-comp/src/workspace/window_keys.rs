@@ -498,6 +498,8 @@ impl CompositorCore {
         let changed = match action {
             WindowAction::Focus(dir) => self.focus_in_direction(dir),
             WindowAction::Swap(dir) => self.swap_in_direction(dir),
+            WindowAction::Resize(dir) => self.resize_focused(dir),
+            WindowAction::EvenOut => self.even_out(),
             WindowAction::SwapNext => self.swap_with_neighbour(true),
             WindowAction::SwapPrev => self.swap_with_neighbour(false),
             WindowAction::Promote => self.promote_focused(),

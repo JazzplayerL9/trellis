@@ -52,11 +52,19 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 ![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
 
 <details>
-<summary><b>More clips:</b> moving tiles, showing the desktop, the list of shortcuts</summary>
+<summary><b>More clips:</b> moving and resizing tiles, switching windows, showing the desktop, shortcuts, clipboard, night light, Privacy Blackout</summary>
 
 Tiles change places by keyboard and by mouse:
 
 ![Super and an arrow key moves the focus, with Shift the window changes places, Super+L makes the master area wider, and dragging with Super held puts a window in the place of another.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/tiles.webp)
+
+Tiles get larger and smaller by keyboard, and equal again:
+
+![Super+Ctrl and an arrow key makes the window wider and then taller. Super+Ctrl+E gives all windows of its column the same height, and pressed again puts the master area back to its usual width.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/sizes.webp)
+
+From window to window:
+
+![Super+Tab goes to the window used before, and back. With Super held, each Tab goes one window further.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/switch.webp)
 
 Show the desktop, and get everything back:
 
@@ -65,6 +73,18 @@ Show the desktop, and get everything back:
 All shortcuts, with a search:
 
 ![Super+S opens the list of shortcuts; typing "layout" leaves the four that are about layouts.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/keys.webp)
+
+Something copied earlier, from the list:
+
+![Super+V opens a list of what was copied. The arrow key goes to an older entry, Enter takes it, and Ctrl+Shift+V pastes it in the terminal.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/clipboard.webp)
+
+Warm light for the night:
+
+![In a terminal, "trellis-night warm" makes the colours of the whole screen slowly warmer, and "trellis-night off" brings them back.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/night.webp)
+
+Power menu and Privacy Blackout:
+
+![Super+Esc opens a menu with Lock, Sleep, Restart, Shut down and Log out. Then Super+Shift+P puts a red "Privacy Blackout" in the bar, and pressed again takes it away.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/session.webp)
 
 </details>
 
@@ -174,6 +194,8 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+U` | The window that asks for attention |
 | `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
+| `Super+Ctrl+←/→/↑/↓` | Make the window wider (→), narrower (←), taller (↓) or less tall (↑); its neighbour takes or gives the room |
+| `Super+Ctrl+E` | Make all tiles the same size again; once more for the size of the master area from the settings |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
 | `Super+]` / `Super+[` | The next / previous layout of this workspace (19 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
@@ -244,6 +266,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | :-- | :-- |
 | Tiling, tags, window rules, X11 apps, clipboard | Used daily |
 | Bar, launcher, live settings, volume and brightness keys | Used daily |
+| After a crash of the compositor another one starts, locked if the screen was locked; default settings after the second crash | Tested, not yet used on hardware; new |
 | `trellis-reload`, terminals that survive it | Used daily |
 | Lock screen with password and fingerprint, idle lock | Used daily |
 | Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit, times and the cup's clicks are only tested |

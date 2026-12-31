@@ -254,6 +254,8 @@ impl HeadlessWaylandState {
     ///
     /// Call it before anything about the change is sent to clients.
     pub(super) fn tell_keeper(&mut self, cleared: bool) {
+        // The same moments matter to the session's process.
+        self.report_guards();
         let now = Now {
             locked: self.session_locked,
             blackout: self.core.privacy_gate().state().active,

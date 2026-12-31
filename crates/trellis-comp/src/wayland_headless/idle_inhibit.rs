@@ -239,8 +239,10 @@ impl HeadlessWaylandServer {
     pub(super) fn poll_stay_awake_trigger(&mut self) {
         if let Some(cmd) = self.state.stay_awake.poll_trigger() {
             self.state.after_awake_command(cmd);
-            if cmd == AwakeCommand::Lock {
-                self.spawn_screen_locker();
+            match cmd {
+                AwakeCommand::Lock => self.spawn_screen_locker(),
+                AwakeCommand::WillLock if !self.state.session_locked => self.state.want_lock(),
+                _ => {}
             }
             self.state.surface_dirty = true;
         }

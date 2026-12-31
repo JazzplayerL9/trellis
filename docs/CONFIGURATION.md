@@ -9,7 +9,7 @@ that every part of the desktop reads the same file.
 - **Every key is optional.** The values shown here are the defaults, except in lines that are
   commented out; those are examples, and the key is unset by default.
 - **Most changes apply when you save.** Exceptions are named below.
-- **A file with a mistake is refused as a whole.** The last valid settings stay, and the AI may
+- **A file with a mistake is refused as a whole.** A notification says where the mistake is. The last valid settings stay, and the AI may
   not act on the desktop until the file is valid again. At startup there is no last valid file,
   so the defaults are used. `trellis-safe-shell --check` tests the file.
 - **A list replaces the default list.** If you write your own `[bar] modules` or `[[rules]]`,
@@ -113,7 +113,7 @@ With `trellis-comp --drm` the colour is set in the display's gamma table: screen
 screen capture stay neutral, the lock screen is warm too, and an idle screen costs nothing. A
 display without a gamma table is drawn warm instead (`trellis-night status` says which), which
 costs a little on every frame. Logging out sets the screen back to neutral. After a crash of
-the compositor the screen stays warm until Trellis or another desktop starts. In a window on
+the compositor the screen stays warm until Trellis has started again. In a window on
 another desktop (`--nested`) the night light does nothing.
 
 ## Display
@@ -175,6 +175,14 @@ shares part of the edge on that side; of several, to the one used last. Floating
 reached when no tile is on that side, by where their middles lie. With one window at a time,
 left and up go to the previous window and right and down to the next. At the edge of a screen
 the arrow goes on to the screen beside it. The gaps may be as wide as `inner_gap_px` allows.
+
+`Super+Ctrl` + arrow changes the size by 5 % of the screen: right and down make the window larger,
+left and up smaller, whichever side its neighbour is on. A tile keeps at least a tenth of what it
+shares with that neighbour. `Super+Ctrl+E` gives all tiles the same size again, and pressed once
+more the master area the size of `mfact`. The sizes are kept over a reload and saved in a scene.
+
+A window that says it needs more room than its tile gets it, if the screen has enough. The others make
+room together: each keeps about 300 × 160 pixels while that is possible, or its size if it was smaller.
 
 A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`, or `Super+]` and `Super+[` for the
 next and previous one) or in the bar stays on that workspace until you
@@ -315,7 +323,17 @@ window or a terminal. A program that blocks sleep or shutdown (`systemd-inhibit 
 respected, and the menu says which one it is.
 
 With `power_button_menu = false`, and on another virtual terminal, `systemd-logind` decides
-(`HandlePowerKey=` in `logind.conf`). It also does if Trellis crashes.
+(`HandlePowerKey=` in `logind.conf`). It also does in the moment after a crash of Trellis.
+
+## After a crash
+If the compositor crashes, `trellis-session` starts another one. Terminals come back with what runs in
+them. Programs that can connect again (many Qt 6 programs) stay; others end, as with every Wayland
+desktop. A screen that was locked is locked again, and so is one that was about to lock; Privacy Blackout
+stays on. A notification says what happened, and `journalctl --user -b` has the details.
+
+The second crash within ten minutes brings the default settings, in case yours are the cause. Only
+`[privacy]`, `[clipboard]` and `[ai]` stay as you set them. Your file
+is not changed: `Super+Ctrl+R` loads it again, and so does saving it. The third ends the session.
 
 ## Window rules
 
@@ -388,7 +406,8 @@ Click a card for its default action, and dismiss it with the X or a right click.
 stop while the pointer rests on the cards, and a card that comes while you touch nothing keeps its
 whole time until the next key or movement, so you do not miss it when you are away. Critical notifications stay until dismissed. On the
 bell: left click shows the last 50 (kept in memory only), middle click dismisses all, right
-click turns do-not-disturb on or off (the bell is struck through while it is on). While the session is locked nothing is shown; what arrives
+click turns do-not-disturb on or off (the bell is struck through while it is on; it stays on over a
+reload, and is off after a login). While the session is locked nothing is shown; what arrives
 appears after you unlock. Text is shown plain, links are not opened, and icons must be PNG or
 raw pixels.
 
