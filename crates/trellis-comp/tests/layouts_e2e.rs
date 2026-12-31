@@ -210,22 +210,22 @@ fn no_master_window_and_three_columns_put_the_windows_in_columns() -> TestResult
         one.y == other.y && one.width.abs_diff(other.width) <= 1 && one.x < other.x,
         "the two windows are not equal columns",
     )?;
-    // One master window more: the usual master area is back.
-    chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Letter('i'))?;
+    // One master window for this workspace, as the AI's tool asks: the usual area is back.
+    let mut server = scene.server()?;
+    let core = &mut server.state_mut().core;
+    let state = core.export_wm_state();
+    let output = state.outputs.first().ok_or("no output")?.name.clone();
+    let one = trellis_comp::TagMask::TAG_ONE;
+    check(core.arrange_tags(&output, one, None, Some(1)), "no output")?;
+    drop(server);
+    // Any key that lays out tells the windows.
+    chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Letter('t'))?;
     scene.answer(&left, RED)?;
     scene.answer(&right, BLUE)?;
     let (master, stack) = (scene.geometry("left")?, scene.geometry("right")?);
     check(
         master.width > stack.width.saturating_add(50),
-        "Super+I did not bring the master area back",
-    )?;
-    // And one fewer takes it away again.
-    chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Letter('d'))?;
-    scene.answer(&left, RED)?;
-    scene.answer(&right, BLUE)?;
-    check(
-        (scene.geometry("left")?, scene.geometry("right")?) == (one, other),
-        "Super+D did not take the master area away",
+        "nmaster = 1 did not bring the master area back",
     )
 }
 

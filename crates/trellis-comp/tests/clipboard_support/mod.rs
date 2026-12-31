@@ -58,6 +58,23 @@ pub struct App {
     pub copied: BTreeMap<String, Vec<u8>>,
     /// The types it was asked to deliver, in order.
     pub asked: Vec<String>,
+    /// Every size its window was told.
+    pub told: Vec<(i32, i32)>,
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+            app.told.push((width, height));
+        }
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for App {
@@ -194,7 +211,6 @@ ignore_events!(
     wl_seat::WlSeat,
     wl_surface::WlSurface,
     xdg_wm_base::XdgWmBase,
-    xdg_toplevel::XdgToplevel,
     wl_data_device_manager::WlDataDeviceManager,
 );
 

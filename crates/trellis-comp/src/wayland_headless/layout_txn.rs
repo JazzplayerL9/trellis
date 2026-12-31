@@ -121,6 +121,13 @@ impl HeadlessWaylandState {
                     }
                     Presented::Hidden => false,
                 });
+            // One that is not shown yet, and may never be, does not dim the others' border.
+            if let Some(wait) = self.newcomer()
+                && let Some(focused) = wm.focused_window_id
+                && self.layout_txn.presented(focused) == Presented::Hidden
+            {
+                wm.focused_window_id = wait.focused_before;
+            }
         }
         wm
     }
@@ -471,6 +478,7 @@ impl HeadlessWaylandState {
     /// Commits the pending transaction when it is due (all answered, or timed out) or must
     /// fail closed (session locked, Privacy Blackout just started). Called once per pump.
     pub(crate) fn tick_layout_transaction(&mut self, now: Instant) {
+        self.tick_newcomers(now);
         let blackout_started = self
             .layout_txn
             .observe_blackout(self.core.privacy_gate().is_active());

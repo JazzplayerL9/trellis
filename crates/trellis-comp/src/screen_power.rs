@@ -9,6 +9,7 @@
 //! | Locked (by hand or automatically) | `screen_off_locked_secs` without input | locked |
 //! | An app's idle inhibitor is active (video) | never by itself | – |
 //! | Stay-awake on (`idle` or `sleep`) | `screen_off_awake_secs` without input | **unlocked** |
+//! | Stay-awake at `screen` | never by itself | – |
 //! | Stay-awake off | `screen_off_idle_secs` without input | **locked** |
 //!
 //! `trellis-awake blank` (`Super+Shift+B`) goes dark at once in any row; how it wakes follows
@@ -114,7 +115,7 @@ impl ScreenPowerPolicy {
     pub fn screens_off(&self, facts: ScreenFacts) -> bool {
         let limit = if facts.locked {
             self.off_when_locked
-        } else if facts.app_inhibitor {
+        } else if facts.app_inhibitor || facts.level.keeps_screen_on() {
             None
         } else if facts.level.blocks_automatic_idle() {
             self.off_when_awake
@@ -407,7 +408,7 @@ impl SuspendWatch {
 
 #[cfg(test)]
 mod tests {
-    use trellis_proto::stay_awake::StayAwakeLevel::{Idle, Off, Sleep};
+    use trellis_proto::stay_awake::StayAwakeLevel::{Idle, Off, Screen, Sleep};
 
     use super::*;
     use crate::awake_battery::{BatteryEvent, BatteryReading, BatteryRule, BatteryValve};
@@ -492,6 +493,10 @@ mod tests {
                 (Sleep, true, false, None, false),
                 (Sleep, false, true, Some(30), true),
                 (Sleep, true, true, Some(30), true),
+                (Screen, false, false, None, false),
+                (Screen, true, false, None, false),
+                (Screen, false, true, Some(30), true),
+                (Screen, true, true, Some(30), true),
             ] {
                 let mut valve = BatteryValve::default();
                 let released = level.blocks_sleep()
@@ -501,7 +506,10 @@ mod tests {
                             Some(BatteryEvent::Released { .. })
                         )
                     });
-                assert_eq!(released, level == Sleep && battery == Some(LOW));
+                assert_eq!(
+                    released,
+                    matches!(level, Sleep | Screen) && battery == Some(LOW)
+                );
                 // A release drops to off, so the row for `Off` applies from then on.
                 let (level, dark_at, locked_wake) = if released {
                     let at = match (locked, app) {

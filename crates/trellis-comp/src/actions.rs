@@ -221,8 +221,6 @@ pub enum CompositorAction {
     FocusPrev,
     /// Adjust master-area fraction `mfact` by `delta` (clamped safely to `0.1..=0.9`).
     AdjustMfact(f32),
-    /// Adjust master window count `nmaster` by `delta` (clamped safely to `0..=16`).
-    IncNmaster(i8),
     /// Switch the focused output's tiling layout.
     SetLayout(LayoutId),
     /// The next layout of `tiling.layout_cycle` on the focused workspace (`Super+]`).
@@ -617,8 +615,6 @@ mod tests {
             (s, Letter('k'), A::FocusPrev),
             (s, Letter('h'), A::AdjustMfact(-0.05)),
             (s, Letter('l'), A::AdjustMfact(0.05)),
-            (s, Letter('i'), A::IncNmaster(1)),
-            (s, Letter('d'), A::IncNmaster(-1)),
             (s, Letter('t'), A::SetLayout(LayoutId::TILE)),
             (s, Letter('m'), A::SetLayout(LayoutId::MONOCLE)),
             (s, Letter('f'), A::SetLayout(LayoutId::FLOATING)),
@@ -679,10 +675,8 @@ mod tests {
             );
         }
         let d = KeySymbol::Letter('d');
-        assert_eq!(
-            resolve_keybind(KeyModifiers::SUPER, d),
-            Some(CompositorAction::IncNmaster(-1))
-        );
+        // One modifier away: it once took the master window away by accident.
+        assert_eq!(resolve_keybind(KeyModifiers::SUPER, d), None);
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_SHIFT, d),
             Some(CompositorAction::SpawnDrawer)

@@ -146,7 +146,6 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+U` | The window that asks for attention |
 | `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
-| `Super+I` / `Super+D` | One more / one fewer window in the master area (none at all is allowed) |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
 | `Super+]` / `Super+[` | The next / previous layout of this workspace (19 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
@@ -186,7 +185,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
 | Media keys | Volume, mute, microphone mute, brightness, play, next, previous, stop; also while locked |
 | **On the cup in the bar** | |
-| Click | Stay awake: no idle lock, then no sleep either, then off |
+| Click | Stay awake: no idle lock, then no sleep either, then the screen stays on too, then off |
 | Right-click | Its menu: for 30 minutes, 1 hour, 2 hours or no end; screen off; lock |
 | **On a widget** | |
 | Drag / right-click | Move it / its menu: keep in your tools, float, take off the screen |

@@ -152,7 +152,6 @@ impl Speaker for Program {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::time::{Duration, Instant};
 
     fn wait(speaker: &mut Program) -> Option<SpeechEvent> {
@@ -170,12 +169,11 @@ mod tests {
     fn it_talks_to_the_program_and_starts_it_again() -> Result<(), Box<dyn std::error::Error>> {
         let path = std::env::temp_dir().join(format!("ts-talk-{}", std::process::id()));
         // Answers one request and ends, like a voice that was idle too long.
-        std::fs::write(
+        trellis_test_support::install_executable(
             &path,
-            "#!/bin/sh\nread -r line\ncase \"$line\" in *end_sample*) ;; *) exit 0 ;; esac\n\
+            b"#!/bin/sh\nread -r line\ncase \"$line\" in *end_sample*) ;; *) exit 0 ;; esac\n\
              echo '{\"event\":\"sample_ended\",\"id\":9}'\n",
         )?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
         let mut speaker = Program::new(path.clone(), Arc::new(|| {}));
         assert_eq!(speaker.hear(), None);
         for _ in 0..2 {

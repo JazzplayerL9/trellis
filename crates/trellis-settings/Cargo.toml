@@ -26,3 +26,4 @@ trellis-speak.workspace = true
 
 [dev-dependencies]
 png.workspace = true
+trellis-test-support.workspace = true

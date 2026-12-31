@@ -12,10 +12,10 @@ use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipboard_support::lock::Lock;
-use clipboard_support::{Desktop, HINT, HTML, Running, TEXT, TestResult, check, types_of};
+use clipboard_support::{DISPLAY, Desktop, HINT, HTML, Running, TEXT, TestResult, check, types_of};
 use trellis_clip::channel::Channel;
 use trellis_clip::history::History;
 use trellis_clip::keeper::Session;
@@ -686,6 +686,11 @@ impl Drop for HeldKeeper {
 /// Goes two steps down the list with the shortcut and lets go. The order to take that entry is
 /// on its way to the keeper then. The window is a program that shows nothing.
 fn choose_the_third(desktop: &mut Desktop) -> TestResult {
+    walk_to_the_third(desktop)?;
+    let_go(desktop)
+}
+
+fn walk_to_the_third(desktop: &mut Desktop) -> TestResult {
     let program = desktop.dir.join("list");
     install_executable(&program, b"#!/bin/sh\nexec sleep 20\n")?;
     desktop.server.set_clipboard_list_program(program);
@@ -695,9 +700,35 @@ fn choose_the_third(desktop: &mut Desktop) -> TestResult {
             .simulate_key(KeyModifiers::SUPER, KeySymbol::Letter('v'))?;
         desktop.server.inject_evdev_key(47, false)?;
     }
+    Ok(())
+}
+
+fn let_go(desktop: &mut Desktop) -> TestResult {
     desktop.server.inject_evdev_key(125, false)?;
     desktop.server.pump_once()?;
     check(!desktop.server.clipboard_list_open(), "nothing was chosen")
+}
+
+/// The compositor says what was chosen and ends the window; the keeper may see the end first.
+#[test]
+fn a_choice_counts_although_the_window_is_gone_before_the_keeper_hears_of_it() -> TestResult {
+    let mut desktop = Desktop::start("c24")?;
+    let keeper = HeldKeeper::start(&mut desktop)?;
+    let mut writer = desktop.open()?;
+    for text in ["one", "two", "three"] {
+        desktop.copy_and_wait(&mut writer, &[(TEXT, text)], 1)?;
+    }
+    drop(writer);
+    let mut reader = desktop.open_and_wait_for_offer()?;
+    walk_to_the_third(&mut desktop)?;
+    // The keeper has the open list, and then does nothing until the window is gone.
+    keeper.hold_after(3)?;
+    let_go(&mut desktop)?;
+    std::thread::sleep(Duration::from_millis(200));
+    keeper.go_on();
+    desktop.work(&mut reader, Duration::from_millis(500), |_, _| false)?;
+    let text = desktop.paste(&mut reader, TEXT)?;
+    check(text == "one", &format!("pasted {text:?}"))
 }
 
 #[test]
@@ -779,4 +810,72 @@ fn locking_ends_a_paste_that_is_under_way() -> TestResult {
     let mut rest = Vec::new();
     from.read_to_end(&mut rest)?;
     check(rest.len() + 1 < long.len(), "the paste went on")
+}
+
+/// `Ctrl+C` and `Ctrl+V` in many terminal programs run `wl-copy` and `wl-paste`, which open a
+/// window for the keyboard and never draw.
+#[test]
+fn the_real_wl_copy_and_wl_paste_resize_no_window() -> TestResult {
+    copy_and_paste_with_the_real_tools("wl-paste", false)
+}
+
+#[test]
+fn the_real_wl_copy_and_wl_paste_end_no_fullscreen() -> TestResult {
+    copy_and_paste_with_the_real_tools("wl-full", true)
+}
+
+fn copy_and_paste_with_the_real_tools(name: &str, fullscreen: bool) -> TestResult {
+    let mut desktop = Desktop::start(name)?;
+    let mut app = desktop.open()?;
+    desktop.copy(&mut app, &[(TEXT, "no flicker")])?;
+    if fullscreen {
+        let _ = desktop
+            .server
+            .simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('f'))?;
+    }
+    // Long enough for the window to be in the layout on screen.
+    let _ = desktop.work(&mut app, Duration::from_millis(300), |_, _| false)?;
+    let told = app.app.told.clone();
+    for tool in [&["wl-paste", "--no-newline"][..], &["wl-copy", "copied"]] {
+        let Some((program, args)) = tool.split_first() else {
+            continue;
+        };
+        let spawned = std::process::Command::new(program)
+            .args(args)
+            .env("XDG_RUNTIME_DIR", &desktop.dir)
+            .env("WAYLAND_DISPLAY", DISPLAY)
+            .env_remove("DISPLAY")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::fs::File::create(desktop.dir.join("pasted"))?)
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait()?.is_none() {
+            desktop.settle(&mut app)?;
+            if Instant::now() > deadline {
+                child.kill()?;
+                child.wait()?;
+                return Err(format!("{program} never ended").into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if program == &"wl-paste" {
+            let pasted = std::fs::read_to_string(desktop.dir.join("pasted"))?;
+            assert_eq!(pasted, "no flicker");
+        }
+        let _ = desktop.work(&mut app, Duration::from_millis(300), |_, _| false)?;
+        assert_eq!(app.app.told, told, "{program} resized the window");
+        let state = desktop.server.state().core.export_wm_state();
+        assert_eq!(
+            state.windows.iter().any(|window| window.fullscreen),
+            fullscreen,
+            "after {program}"
+        );
+    }
+    // `wl-copy` stays to serve pastes; another copy ends it.
+    desktop.copy(&mut app, &[(TEXT, "the end")])
 }

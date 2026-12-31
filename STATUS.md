@@ -84,14 +84,17 @@ On 2026-12-30, on the same laptop, `dev` at `44c0420`:
 - Night light through the display's gamma table: `trellis-night warm` and `trellis-night off`
 - Two browser videos on two workspaces keep the screen on; ending one of them does not end that
 
+Later on 2026-12-30, the packages of `66ab0f8` and `939da62`:
+
+- The tiling layouts by key (`Super+]`, `Super+[`), the list of layouts in the bar and the wheel on their picture
+- The list of shortcuts
+- The clipboard keeper: a copy stays after its program closed, and was dropped by a lock (the rule of that version)
+
 ### Not yet confirmed on hardware
 
 - The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)
-- The tiling layouts (`Super+]`, `Super+[`), their picture in the bar, and a layout switch with animations on
-- The list of shortcuts (`Super+S`, `Super+F1`)
-- The list of layouts in the bar (click on the layout's picture) and the wheel on the picture
 - Shortcuts for single layouts (`[keys.layouts]`), and `tag_layouts` changed while running
-- The clipboard keeper: a copy staying after its program closed, across a `trellis-reload` and a lock, gone after `wl-copy --clear`
+- The clipboard keeper: a copy staying across a `trellis-reload` and, since the list, a lock; gone after `wl-copy --clear`
 - The clipboard list (`Super+V`): one tap and `Enter`, holding `Super` and tapping on, search, `Delete`, "Clear all", a copied picture; no copy and paste while locked
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
@@ -100,7 +103,7 @@ On 2026-12-30, on the same laptop, `dev` at `44c0420`:
 - Typing into X11 programs other than games: a browser in X11 mode, Reaper and Wine
 - Programs other than browsers keeping the screen on while they play (Wayland or `org.freedesktop.ScreenSaver`)
 - Web lookups: a typed address, Stop, a spoken question refused
-- The stay-awake cup: click, menu, a time running out, across a reload
+- The stay-awake cup: click, menu, a time running out, across a reload; the third level (the screen stays on)
 - Moving the divider between tiles with the mouse works (2026-12-25), but not smoothly with Firefox
 - Floating windows: a click raises, places kept after `Super+T` and a reload; `Super+Shift+Space` floating one window and back; middle-click paste between Wayland and X11 programs; pointer lock in a real game, freed by Super; a clicked link raising the browser on another tag
 - Idle conversations across real sleep and a reload
@@ -124,6 +127,8 @@ On 2026-12-30, on the same laptop, `dev` at `44c0420`:
 - Fullscreen: an X11 game, and what shows above a fullscreen window
 - Show desktop (`Super+Ctrl+D`): widgets hidden with `Super+Shift+W` shown for the widgets step; a browser video keeping the screen on behind it; an open X11 menu
 - The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; `LockedHint` with the real logind
+- Clicks in `OrcaSlicer`'s 3D view: selecting, deselecting, moving a part
+- No flicker at copy and paste in a terminal
 
 ## Open problems
 
@@ -192,6 +197,33 @@ Technical follow-ups:
 Newest first. One short entry per piece of work: what changed, what is not done, how it was
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
+
+### 2026-12-30 — Three bugs from daily use (branch `chat-starter`)
+
+| Bug | Fix | Checked |
+| :-- | :-- | :-- |
+| The screen flickered at each copy and paste: `wl-copy` and `wl-paste` open a window for some milliseconds and never draw; the terminal beside it was made smaller and larger again | Neighbours keep their size until a new window draws, 100 ms at most (`wayland_headless::newcomer`) | the real tools, headless, 12 runs; seen failing without it |
+| All windows at full width, one above the other: `Super+D` went to no master window since the layouts came | `Super+I` and `Super+D` are gone (decided by the user: with the layouts to choose from they only caused accidents); the number comes from the setting `nmaster` or the AI's tool, and a 0 left over from the key is put right at the reload | unit and end-to-end test |
+| Clicks in the 3D view of `OrcaSlicer` did nothing: each press and release came with a motion that never happened, which it takes for a drag | No motion without a change of place, as in wlroots | end to end, headless; seen failing without it. Not tried with the real `OrcaSlicer` |
+
+- Two races in the clipboard keeper, found by repeating its tests under load (500 runs each, none
+  fails now): a choice made with the shortcut was dropped now and then, because the keeper saw the
+  window end before it read the order (8 of 500); and a paste that came together with the end of
+  the lock got nothing (2 of 40).
+- Accepted (fifth review of the clipboard list): if the session is locked again within microseconds
+  of an unlock, a program may be served a paste of an entry that it could read before the lock.
+- A copy or paste with `wl-copy` and `wl-paste` ended the fullscreen of the terminal, because a new
+  tiled window did so when it opened. It does so when it draws now. Tested with the real tools,
+  headless; seen failing without it.
+
+### 2026-12-30 — Stay-awake keeps the screen on too (branch `chat-starter`)
+
+A third level, `screen`: as `sleep`, and an unlocked screen never goes dark by itself. The cup goes
+off, no idle lock, no sleep, screen on, off; `trellis-awake screen` and `toggle-screen`;
+`stay_awake_default = "screen"`. Commit `bac963c`.
+
+- Checked: the tables of `screen_power` for every level, a headless end-to-end test in
+  `screen_power_e2e`, the cup's icon at three scales. No key of its own. Not tried on hardware.
 
 ### 2026-12-30 — Clipboard list (branch `clipboard-list`)
 

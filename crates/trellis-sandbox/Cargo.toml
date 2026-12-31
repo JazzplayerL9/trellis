@@ -19,7 +19,7 @@ path = "src/bin/sandbox_exec.rs"
 [dependencies]
 landlock.workspace = true
 libc.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["thread"] }
 seccompiler.workspace = true
 thiserror.workspace = true
 

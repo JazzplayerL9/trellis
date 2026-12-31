@@ -7,7 +7,7 @@ const NOW: u64 = 10_000;
 fn at(level: StayAwakeLevel) -> AwakeStatus {
     AwakeStatus {
         level,
-        sleep_inhibitor_held: level == StayAwakeLevel::Sleep,
+        sleep_inhibitor_held: level.blocks_sleep(),
         ..AwakeStatus::default()
     }
 }
@@ -30,7 +30,7 @@ fn refused() -> AwakeStatus {
 
 #[test]
 fn the_cup_claims_no_more_than_the_compositor_reports() {
-    use StayAwakeLevel::{Idle, Off, Sleep};
+    use StayAwakeLevel::{Idle, Off, Screen, Sleep};
     let theme = ResolvedTheme::from_config(&trellis_proto::config::ThemeConfig::default());
     let asking = AwakeStatus {
         sleep_inhibitor_held: false,
@@ -40,6 +40,12 @@ fn the_cup_claims_no_more_than_the_compositor_reports() {
         (at(Off), AwakeIcon::Off, theme.muted, "is off"),
         (at(Idle), AwakeIcon::Idle, theme.accent, "can still sleep"),
         (at(Sleep), AwakeIcon::NoSleep, theme.accent, "lock or sleep"),
+        (
+            at(Screen),
+            AwakeIcon::ScreenOn,
+            theme.accent,
+            "screen stays on",
+        ),
         (asking, AwakeIcon::Idle, theme.accent, "asking the system"),
         (refused(), AwakeIcon::Refused, theme.urgent, "refused to"),
         (
@@ -68,11 +74,12 @@ fn the_cup_claims_no_more_than_the_compositor_reports() {
 
 #[test]
 fn clicks_go_round_and_the_tooltip_names_the_next_step() {
-    use StayAwakeLevel::{Idle, Off, Sleep};
+    use StayAwakeLevel::{Idle, Off, Screen, Sleep};
     for (from, to, step) in [
         (Off, Idle, "Click: don't lock when idle "),
         (Idle, Sleep, "Click: don't sleep either "),
-        (Sleep, Off, "Click: turn stay awake off "),
+        (Sleep, Screen, "Click: keep the screen on too "),
+        (Screen, Off, "Click: turn stay awake off "),
     ] {
         let mut status = at(from);
         assert_eq!(click(&status), AwakeCommand::Set(to));
@@ -89,7 +96,7 @@ fn clicks_go_round_and_the_tooltip_names_the_next_step() {
     let app = with_apps(Off, &["mpv"]);
     assert_eq!(click(&app), AwakeCommand::Set(Idle));
     assert!(tooltip(Some(&app), false, NOW).contains("Click: don't lock, even without it"));
-    assert_eq!(click(&refused()), AwakeCommand::Set(Off));
+    assert_eq!(click(&refused()), AwakeCommand::Set(Screen));
 }
 
 #[test]
@@ -154,6 +161,7 @@ fn the_menu_marks_what_is_on() {
             "(*) Off: lock and sleep as usual",
             "( ) Don't lock when idle",
             "( ) Don't lock or sleep",
+            "( ) Keep the screen on too",
             "-",
             "( ) For 30 minutes",
             "( ) For 1 hour",
@@ -185,7 +193,7 @@ fn the_menu_marks_what_is_on() {
 
 #[test]
 fn menu_rows_ask_for_what_they_say() {
-    use StayAwakeLevel::{Idle, Off, Sleep};
+    use StayAwakeLevel::{Idle, Off, Screen, Sleep};
     let ask = |label: &str, status: &AwakeStatus| {
         let menu = menu(status, false, NOW, 0, 1);
         let id = menu.root.children.iter().find(|n| n.label == label)?.id;
@@ -199,6 +207,16 @@ fn menu_rows_ask_for_what_they_say() {
             "Don't lock or sleep",
             timed.clone(),
             AwakeCommand::Until(Sleep, NOW + 60),
+        ),
+        (
+            "Keep the screen on too",
+            timed.clone(),
+            AwakeCommand::Until(Screen, NOW + 60),
+        ),
+        (
+            "For 1 hour",
+            at(Screen),
+            AwakeCommand::Until(Screen, NOW + 3600),
         ),
         (
             "Off: lock and sleep as usual",

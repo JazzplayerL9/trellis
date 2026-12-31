@@ -38,7 +38,6 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-trellis-clip.workspace = true
 trellis-draw = { workspace = true, features = ["text"] }
 trellis-proto = { workspace = true, features = ["tokio"] }
 trellis-layout.workspace = true
@@ -46,6 +45,7 @@ trellis-lock.workspace = true
 trellis-notify.workspace = true
 trellis-tray.workspace = true
 trellis-rhai-host = { path = "../trellis-rhai-host" }
+trellis-sandbox.workspace = true
 vello_cpu.workspace = true
 png.workspace = true
 wayland-client.workspace = true
@@ -59,6 +59,8 @@ zbus.workspace = true
 trellis-tray = { workspace = true, features = ["testing"] }
 trellis-draw = { workspace = true, features = ["testing"] }
 trellis-client.workspace = true
+# The clipboard window is tested with the real keeper.
+trellis-clip.workspace = true
 wayland-protocols.workspace = true
 rusqlite.workspace = true
 trellis-ai = { path = "../trellis-ai" }

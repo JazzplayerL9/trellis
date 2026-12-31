@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use trellis_proto::stay_awake::{AwakeStatus, StayAwakeLevel};
+use trellis_proto::stay_awake::AwakeStatus;
 
 use crate::stay_awake::read_status;
 
@@ -53,7 +53,7 @@ pub fn hold_is_over(status: Option<&AwakeStatus>, alive: impl Fn(u32) -> bool) -
     let Some(status) = status else {
         return true;
     };
-    if status.level != StayAwakeLevel::Sleep {
+    if !status.level.blocks_sleep() {
         return true;
     }
     // No pid: still between the two compositors.
@@ -117,6 +117,7 @@ pub fn spawn_holder_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trellis_proto::stay_awake::StayAwakeLevel;
 
     #[test]
     fn the_hold_outlasts_a_second_request_to_logind() {

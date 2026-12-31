@@ -137,6 +137,9 @@ struct State {
     paused: bool,
     /// Nothing is offered: the session is locked.
     locked: bool,
+    /// The lock is over, but `locked` still holds for the events from before its end. A paste
+    /// among them is served: the first ones after the lock come together with its end.
+    unlocking: bool,
     /// The clipboard went empty while the session was locked.
     offer_when_unlocked: bool,
     /// A program is clearing the clipboard on purpose; it goes empty next.
@@ -154,6 +157,7 @@ impl State {
     fn obey(&mut self, news: &News) {
         self.paused |= news.paused_meanwhile;
         self.locked |= news.order.is_some_and(|order| order.locked);
+        self.unlocking = news.order.is_some_and(|order| !order.locked);
         self.clearing |= news.cleared;
         if let Some(order) = news.order {
             self.history.set_max_entries(usize::from(order.entries));
@@ -181,6 +185,7 @@ impl State {
         };
         self.paused = order.paused;
         self.locked = order.locked;
+        self.unlocking = false;
         if !self.locked && std::mem::take(&mut self.offer_when_unlocked) {
             self.take_over(qh);
         }
@@ -226,11 +231,23 @@ impl State {
     }
 
     /// Moves the open list as far as it goes now.
+    ///
+    /// One whose window is gone stays until the orders that came before are read
+    /// ([`Session::turn_with`]): what the user chose with the shortcut may be among them.
     fn step_list(&mut self, qh: &QueueHandle<Self>) {
+        if self.list_hung_up() {
+            return;
+        }
         if let Some(list) = &mut self.list {
             let wish = list.step(&mut self.history);
-            self.grant(wish, qh);
+            if wish != Wish::Close || !list.hung_up() {
+                self.grant(wish, qh);
+            }
         }
+    }
+
+    fn list_hung_up(&self) -> bool {
+        self.list.as_ref().is_some_and(OpenList::hung_up)
     }
 
     /// Does to the clipboard what the user chose in the list.
@@ -418,7 +435,7 @@ impl State {
         else {
             return;
         };
-        if self.locked || self.pastes.len() >= MAX_PASTES {
+        if (self.locked && !self.unlocking) || self.pastes.len() >= MAX_PASTES {
             return;
         }
         if let Ok(writing) = Writing::start(fd, content) {
@@ -723,7 +740,7 @@ impl Session {
             .next_deadline()
             .map_or(wait, |at| at.saturating_duration_since(now).min(wait));
         let window = self.state.list.as_ref();
-        let wait = if window.is_some_and(OpenList::has_work) {
+        let wait = if window.is_some_and(|list| list.has_work() || list.hung_up()) {
             Duration::ZERO
         } else {
             wait
@@ -778,6 +795,7 @@ impl Session {
         // Before the events that were just read are looked at: the compositor sends an order
         // before the change of the clipboard that it is about. Only the end of a pause waits
         // until after them.
+        let hung_up = self.state.list_hung_up();
         let mut news = channel.map(Channel::take).transpose()?.unwrap_or_default();
         self.state.obey(&news);
         self.queue
@@ -793,6 +811,9 @@ impl Session {
         self.state.step_pipes(Instant::now());
         for (order, window) in news.list.drain(..) {
             self.state.follow(order, window, &qh);
+        }
+        if hung_up && self.state.list_hung_up() {
+            self.state.close_list();
         }
         self.state.step_list(&qh);
         self.flush()?;

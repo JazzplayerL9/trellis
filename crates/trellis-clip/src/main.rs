@@ -62,7 +62,7 @@ fn keep_for_trellis() -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let failed = shield::harden_process();
+    let failed = trellis_sandbox::harden::harden_process();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

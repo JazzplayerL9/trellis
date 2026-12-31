@@ -48,6 +48,7 @@ ALLOW = {
     "trellis-shell": {
         "trellis-draw", "trellis-layout", "trellis-lock", "trellis-notify", "trellis-proto",
         "trellis-rhai-host", "trellis-tray",
+        "trellis-sandbox",  # the clipboard window protects itself like the keeper
     },
     "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},

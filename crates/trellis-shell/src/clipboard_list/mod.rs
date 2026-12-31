@@ -20,7 +20,7 @@
 //!
 //! # What it keeps to itself
 //! The process writes no core dump and cannot be read by a debugger
-//! ([`trellis_clip::shield::harden_process`]), talks to the compositor only over the connection it
+//! ([`trellis_sandbox::harden::harden_process`]), talks to the compositor only over the connection it
 //! was started with, logs nothing about entries, and ends when the
 //! list closes. Its surface is left out of screenshots by the compositor.
 //!
