@@ -1,5 +1,5 @@
 //! Records the moving pictures of the README: the AI making desktop widgets, and with `--clip`
-//! others, whose windows are made up ([`window`]).
+//! others, whose windows are made up ([`window`]), as is the password check ([`lock`]).
 //!
 //! `scripts/record-demo.sh` builds everything, runs this and makes the GIF. What happens in it is
 //! in [`storyboard`].
@@ -19,6 +19,7 @@
 //! folder in `/tmp`.
 
 mod desk;
+mod lock;
 mod reel;
 mod stand_in;
 mod storyboard;
@@ -97,6 +98,8 @@ fn main() -> ExitCode {
     let done = match args.split_first() {
         Some((first, rest)) if first == "stand-in" => stand_in::answer(rest),
         Some((first, [id])) if first == "window" => window::show(id),
+        // How the compositor starts a lock program.
+        Some((first, [])) if first == "--lock" => lock::lock(),
         _ => run(&Cli::parse()),
     };
     match done {

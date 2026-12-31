@@ -40,6 +40,7 @@ use crate::window;
 
 const DISPLAY: &str = "wayland-demo";
 const LEFT_BUTTON: u32 = 0x110;
+const RIGHT_BUTTON: u32 = 0x111;
 const SHIFT: u32 = 42;
 const SUPER: u32 = 125;
 const ENTER: u32 = 28;
@@ -112,6 +113,7 @@ impl Desk {
         server.set_chat_panel_program(&shell);
         server.set_key_sheet_program(&shell);
         server.set_power_menu_program(&shell);
+        server.set_locker_program(std::env::current_exe()?);
         server.set_clipboard_list_program(&shell);
         let (compositors, keepers) = keeper_channel()?;
         server.enable_clipboard_keeper(compositors);
@@ -385,6 +387,20 @@ impl Desk {
         })
     }
 
+    /// Waits until the screen is locked, or open again.
+    pub fn see_locked(&self, locked: bool) -> Result<(), AnyError> {
+        self.until("the lock screen", START_LIMIT, |desk| {
+            Ok(desk.lock()?.state().is_session_locked() == locked)
+        })
+    }
+
+    /// Waits until there are `count` widgets on the screen.
+    pub fn see_widgets(&self, count: usize) -> Result<(), AnyError> {
+        self.until("the widgets", START_LIMIT, |desk| {
+            Ok(desk.widgets()?.len() == count)
+        })
+    }
+
     /// Presses Escape.
     pub fn escape(&self) -> Result<(), AnyError> {
         self.key(ESCAPE, false)
@@ -446,10 +462,31 @@ impl Desk {
         })
     }
 
+    /// Drags what is under the pointer to `(x, y)`.
+    pub fn drag_to(&mut self, x: i32, y: i32, ms: i32) -> Result<(), AnyError> {
+        self.lock()?
+            .handle_pointer_button(LEFT_BUTTON, ButtonState::Pressed)?;
+        self.rest(100);
+        self.glide_to(x, y, ms)?;
+        self.rest(100);
+        self.lock()?
+            .handle_pointer_button(LEFT_BUTTON, ButtonState::Released)?;
+        Ok(())
+    }
+
     /// Clicks where the pointer is.
     pub fn click(&self) -> Result<(), AnyError> {
+        self.click_with(LEFT_BUTTON)
+    }
+
+    /// Clicks where the pointer is, with the right button.
+    pub fn right_click(&self) -> Result<(), AnyError> {
+        self.click_with(RIGHT_BUTTON)
+    }
+
+    fn click_with(&self, button: u32) -> Result<(), AnyError> {
         for state in [ButtonState::Pressed, ButtonState::Released] {
-            self.lock()?.handle_pointer_button(LEFT_BUTTON, state)?;
+            self.lock()?.handle_pointer_button(button, state)?;
             self.rest(60);
         }
         Ok(())
