@@ -3,9 +3,62 @@
 //! The geometry is worked out by `trellis-pointer` and the drag itself lives in the Wayland
 //! frontend (`wayland_headless::pointer_drag`); this part only answers and applies.
 
+//!
+//! # Research (Rule #0; behaviour only)
+//! - **Hyprland** (`MasterAlgorithm.cpp`): any edge of any tile can be dragged, and the size
+//!   belongs to the window. Taken over, also that the edge next to the pointer is meant.
+//! - **Awesome** (`client.lua`, `setwfact`): the size belongs to the place, so that swapping two
+//!   windows changes no size. Taken over for swapping.
+
+use trellis_layout::{Axis, MasterAt};
+use trellis_pointer::{Edges, split_ratio};
 use trellis_proto::Rect;
 
-use super::CompositorCore;
+use super::{CompositorCore, ManagedOutput};
+
+/// The borders between tiles that a drag holds; see [`CompositorCore::grip_tile`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TileGrip {
+    window: u64,
+    /// Where the pointer was.
+    from: (f64, f64),
+    master: Option<MasterGrip>,
+    pair: Option<PairGrip>,
+}
+
+/// The border of the master area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MasterGrip {
+    share: f32,
+    axis: Axis,
+    /// The pixels the whole share stands for.
+    length: u32,
+    /// The master area grows to the left or upwards.
+    reversed: bool,
+}
+
+/// The border between two tiles of a row or column.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PairGrip {
+    axis: Axis,
+    first: u64,
+    second: u64,
+    weights: (f32, f32),
+    /// Of both together.
+    length: u32,
+}
+
+impl TileGrip {
+    /// Whether a border moves sideways, and whether one moves up and down.
+    #[must_use]
+    pub fn moves(&self) -> (bool, bool) {
+        let along = |axis| {
+            self.master.is_some_and(|grip| grip.axis == axis)
+                || self.pair.is_some_and(|grip| grip.axis == axis)
+        };
+        (along(Axis::Horizontal), along(Axis::Vertical))
+    }
+}
 
 impl CompositorCore {
     /// The usable area of the output window `id` is on: without bars.
@@ -46,35 +99,177 @@ impl CompositorCore {
             return false;
         };
         self.window_order.swap(a, b);
+        // The sizes stay where they are.
+        let weight = |id: u64| self.windows.get(&id).map_or(1.0, |win| win.weight);
+        let (ours, theirs) = (weight(one), weight(other));
+        self.set_weight(one, theirs);
+        self.set_weight(other, ours);
         self.relayout_all();
         true
     }
 
-    /// The share of the master area next to window `id` and the width it is a share of, if both
-    /// a master and a stack area are on screen there.
+    /// What a drag that takes tile `id` at `edges`, with the pointer at `at`, resizes. An edge
+    /// that has nothing beside it stands for the opposite one, and if only one border can move,
+    /// that is the one, wherever the tile was taken. `None` if the tile has no such border.
     #[must_use]
-    pub fn master_split(&self, id: u64) -> Option<(f32, u32)> {
+    pub fn grip_tile(&self, id: u64, edges: Edges, at: (f64, f64)) -> Option<TileGrip> {
         if !self.is_shown_tile(id) {
             return None;
         }
-        let name = &self.windows.get(&id)?.output;
-        let out = self.outputs.get(name)?;
+        let out = self.outputs.get(&self.windows.get(&id)?.output)?;
+        let info = self.layout_info(out.layout)?;
+        let across = |axis| match axis {
+            Axis::Horizontal => edges.left() || edges.right(),
+            Axis::Vertical => edges.top() || edges.bottom(),
+        };
+        let master = self.grip_master(out, info.master, at);
+        let pair = info
+            .shares
+            .filter(|&axis| master.is_none() || across(axis))
+            .and_then(|axis| self.grip_pair(id, axis, edges));
+        let master = master.filter(|master| pair.is_none() || across(master.axis));
+        (master.is_some() || pair.is_some()).then_some(TileGrip {
+            window: id,
+            from: at,
+            master,
+            pair,
+        })
+    }
+
+    /// The border of the master area of `out`, if there is something on both sides of it.
+    fn grip_master(
+        &self,
+        out: &ManagedOutput,
+        place: Option<MasterAt>,
+        at: (f64, f64),
+    ) -> Option<MasterGrip> {
         let tiles = self
             .windows
-            .values()
-            .filter(|win| &win.output == name && !win.floating && self.is_on_display(win.id))
+            .keys()
+            .filter(|&&id| self.is_shown_tile(id) && self.is_on(id, &out.name))
             .count();
-        (tiles > usize::from(out.nmaster)).then(|| {
-            // What the layout divides: the area `trellis-layout` tiles before it takes the
-            // gaps off, so the divider follows the pointer.
-            let tiling = &self.config.tiling;
-            let gaps = trellis_layout::Gaps {
-                inner: tiling.inner_gap_px,
-                outer: tiling.outer_gap_px,
-            };
-            let area = gaps.area(self.work_area_for(out.geometry, out.insets));
-            (out.mfact, area.width)
+        let others = tiles.checked_sub(usize::from(out.nmaster))?;
+        if others == 0 {
+            return None;
+        }
+        // What the layout divides: the area `trellis-layout` tiles before it takes the gaps
+        // off, so the border follows the pointer.
+        let tiling = &self.config.tiling;
+        let gaps = trellis_layout::Gaps {
+            inner: tiling.inner_gap_px,
+            outer: tiling.outer_gap_px,
+        };
+        let area = gaps.area(self.work_area_for(out.geometry, out.insets));
+        let middle = f64::from(area.width).mul_add(0.5, f64::from(area.x));
+        let (axis, length, reversed) = match place? {
+            MasterAt::Middle if others > 1 => (Axis::Horizontal, area.width / 2, at.0 < middle),
+            MasterAt::Left | MasterAt::Middle => (Axis::Horizontal, area.width, false),
+            MasterAt::Right => (Axis::Horizontal, area.width, true),
+            MasterAt::Top => (Axis::Vertical, area.height, false),
+            MasterAt::Bottom => (Axis::Vertical, area.height, true),
+        };
+        Some(MasterGrip {
+            share: out.mfact,
+            axis,
+            length,
+            reversed,
         })
+    }
+
+    fn is_on(&self, id: u64, output: &str) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|win| win.output == output)
+    }
+
+    /// The border between tile `id` and the one beside it in its row or column along `axis`.
+    fn grip_pair(&self, id: u64, axis: Axis, edges: Edges) -> Option<PairGrip> {
+        let own = self.windows.get(&id)?;
+        // Start and length along the axis, and what tiles of one row or column have in common.
+        let line = |rect: Rect| match axis {
+            Axis::Horizontal => ((rect.x, rect.width), (rect.y, rect.height)),
+            Axis::Vertical => ((rect.y, rect.height), (rect.x, rect.width)),
+        };
+        let ((start, length), common) = line(own.geometry);
+        let beside: Vec<(i32, u32, u64)> = self
+            .windows
+            .values()
+            .filter(|win| win.id != id && win.output == own.output && self.is_shown_tile(win.id))
+            .map(|win| (line(win.geometry), win.id))
+            .filter(|((_, theirs), _)| *theirs == common)
+            .map(|(((start, length), _), other)| (start, length, other))
+            .collect();
+        let before = beside.iter().filter(|(at, ..)| *at < start).max();
+        let after = beside.iter().filter(|(at, ..)| *at > start).min();
+        let backwards = match axis {
+            Axis::Horizontal => edges.left(),
+            Axis::Vertical => edges.top(),
+        };
+        let (one, other) = if backwards {
+            (before, after)
+        } else {
+            (after, before)
+        };
+        let &(at, theirs, neighbour) = one.or(other)?;
+        let (first, second) = if at < start {
+            (neighbour, id)
+        } else {
+            (id, neighbour)
+        };
+        let weight = |id: u64| self.windows.get(&id).map(|win| win.weight);
+        Some(PairGrip {
+            axis,
+            first,
+            second,
+            weights: (weight(first)?, weight(second)?),
+            length: length
+                .saturating_add(theirs)
+                .saturating_add(u32::from(self.config.tiling.inner_gap_px).saturating_mul(2)),
+        })
+    }
+
+    /// Moves what `grip` holds to where the pointer is now. Neither side of a border gets less
+    /// than a tenth of what the two have. `true` if that changed anything.
+    pub fn pull_grip(&mut self, grip: &TileGrip, to: (f64, f64)) -> bool {
+        let along = |axis| match axis {
+            Axis::Horizontal => (grip.from.0, to.0),
+            Axis::Vertical => (grip.from.1, to.1),
+        };
+        let mut changed = false;
+        if let Some(pair) = grip.pair {
+            let (from, to) = along(pair.axis);
+            let both = pair.weights.0 + pair.weights.1;
+            let share = split_ratio(pair.weights.0 / both, from, to, pair.length);
+            let first = share.clamp(0.1, 0.9) * both;
+            changed = self.set_weight(pair.first, first);
+            changed |= self.set_weight(pair.second, both - first);
+            if changed {
+                self.relayout_all();
+            }
+        }
+        if let Some(master) = grip.master {
+            let (from, to) = along(master.axis);
+            let (from, to) = if master.reversed {
+                (to, from)
+            } else {
+                (from, to)
+            };
+            let share = split_ratio(master.share, from, to, master.length);
+            changed |= self.set_master_share(grip.window, share);
+        }
+        changed
+    }
+
+    /// Without arranging again. `true` if that changed it.
+    fn set_weight(&mut self, id: u64, weight: f32) -> bool {
+        let Some(win) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        if !weight.is_finite() || weight <= 0.0 || (win.weight - weight).abs() < f32::EPSILON {
+            return false;
+        }
+        win.weight = weight;
+        true
     }
 
     /// Sets the share of the master area on the output of window `id`, within the same limits
@@ -167,7 +362,7 @@ mod tests {
         let (a, b) = pair(&ids)?;
         core.set_layout(LayoutId::MONOCLE);
         assert!(!core.swap_tiles(a, b));
-        assert_eq!(core.master_split(a), None);
+        assert_eq!(core.grip_tile(a, Edges::RIGHT, (0.0, 0.0)), None);
         core.set_layout(LayoutId::TILE);
         assert!(core.set_fullscreen(b, true));
         assert!(!core.swap_tiles(a, b));
@@ -176,22 +371,16 @@ mod tests {
         core.focus_window(Some(b));
         core.send_focused_to_tags(TagMask::from_raw(2));
         assert!(!core.swap_tiles(a, b));
-        assert_eq!(core.master_split(a), None, "no stack area is left");
+        let grip = core.grip_tile(a, Edges::RIGHT, (0.0, 0.0));
+        assert_eq!(grip, None, "no stack area is left");
         Ok(())
     }
 
     #[test]
     fn the_master_share_is_set_within_its_limits() -> Result<(), ProtoError> {
         let (mut core, ids) = core_with(2)?;
-        let (a, b) = pair(&ids)?;
-        let share = |core: &CompositorCore| core.master_split(b).map_or(0.0, |(share, _)| share);
-        let tiles = [a, b].map(|id| at(&core, id).map_or(0, |rect| rect.width));
-        // What the layout divides: both tiles, each with the gap taken off it added again.
-        let gap = u32::from(core.config().tiling.inner_gap_px);
-        assert_eq!(
-            core.master_split(a).map(|(_, width)| width),
-            Some(tiles.iter().sum::<u32>() + 2 * gap)
-        );
+        let (a, _) = pair(&ids)?;
+        let share = |core: &CompositorCore| core.outputs.get("one").map_or(0.0, |out| out.mfact);
         assert!(core.set_master_share(a, 0.7));
         assert!((share(&core) - 0.7).abs() < 1e-6);
         assert!(!core.set_master_share(a, 0.7), "nothing changed");
@@ -201,6 +390,82 @@ mod tests {
         assert!((share(&core) - 0.1).abs() < 1e-6);
         assert!(!core.set_master_share(a, f32::NAN));
         assert!(!core.set_master_share(999, 0.5));
+        Ok(())
+    }
+
+    /// Drags tile `id` at `edges` by `by`, and says by how much its size changed.
+    fn pull(
+        core: &mut CompositorCore,
+        id: u64,
+        edges: Edges,
+        by: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        let size = |core: &CompositorCore| {
+            let rect = at(core, id)?;
+            Some((rect.width.cast_signed(), rect.height.cast_signed()))
+        };
+        let before = size(core)?;
+        let from = at(core, id).map(|r| (f64::from(r.x), f64::from(r.y)))?;
+        let grip = core.grip_tile(id, edges, from)?;
+        core.pull_grip(&grip, (from.0 + f64::from(by.0), from.1 + f64::from(by.1)));
+        let after = size(core)?;
+        Some((after.0 - before.0, after.1 - before.1))
+    }
+
+    fn close(got: Option<(i32, i32)>, want: (i32, i32)) -> bool {
+        got.is_some_and(|got| (got.0 - want.0).abs() <= 1 && (got.1 - want.1).abs() <= 1)
+    }
+
+    #[test]
+    fn every_border_between_tiles_follows_the_pointer() -> Result<(), ProtoError> {
+        // Layout, tile, the edge it is taken at, the way of the pointer, what the tile gains.
+        for (name, tile, edges, by, want) in [
+            ("tile", 0, Edges::RIGHT, (60, 0), (60, 0)),
+            ("tile", 2, Edges::BOTTOM, (0, 40), (0, 40)),
+            ("tile", 2, Edges::TOP, (0, 40), (0, -40)),
+            ("tile", 2, Edges::BOTTOM_LEFT, (-50, 40), (50, 40)),
+            // Only up and down, though the hand is not steady.
+            ("tile", 2, Edges::BOTTOM, (9, 40), (0, 40)),
+            // Nothing below the last one: its upper border.
+            ("tile", 3, Edges::BOTTOM, (0, -40), (0, 40)),
+            // Nothing above the master: its one border.
+            ("tile", 0, Edges::TOP, (60, 0), (60, 0)),
+            ("tile_left", 0, Edges::LEFT, (-60, 0), (60, 0)),
+            ("tile_bottom", 0, Edges::BOTTOM, (0, 40), (0, 40)),
+            ("tile_bottom", 2, Edges::RIGHT, (40, 0), (40, 0)),
+            ("tile_top", 0, Edges::TOP, (0, -40), (0, 40)),
+            ("columns", 1, Edges::RIGHT, (40, 0), (40, 0)),
+            ("rows", 1, Edges::BOTTOM, (0, 40), (0, 40)),
+        ] {
+            let (mut core, _) = core_with(4)?;
+            let id = LayoutId::parse(name).map_err(|err| ProtoError::Validation {
+                field: name.to_owned(),
+                reason: err.to_string(),
+            })?;
+            core.set_layout(id);
+            let order = core.window_order.clone();
+            let window = order.get(tile).copied().unwrap_or_default();
+            let got = pull(&mut core, window, edges, by);
+            assert!(close(got, want), "{name} {tile} {edges:?}: {got:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_tile_keeps_a_tenth_and_a_swap_keeps_the_sizes() -> Result<(), ProtoError> {
+        let (mut core, _) = core_with(3)?;
+        let order = core.window_order.clone();
+        let [_, upper, lower] = *order else {
+            return Ok(());
+        };
+        let tall = |core: &CompositorCore, id| at(core, id).map_or(0, |rect| rect.height);
+        let both = tall(&core, upper) + tall(&core, lower);
+        pull(&mut core, upper, Edges::BOTTOM, (0, 5000));
+        assert!(tall(&core, lower) >= both / 20, "{}", tall(&core, lower));
+        assert!(tall(&core, upper) > 5 * tall(&core, lower));
+        let (one, other) = (at(&core, upper), at(&core, lower));
+        assert!(core.swap_tiles(upper, lower));
+        assert_eq!((at(&core, upper), at(&core, lower)), (other, one));
         Ok(())
     }
 

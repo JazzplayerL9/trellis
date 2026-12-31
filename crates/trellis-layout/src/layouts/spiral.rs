@@ -15,7 +15,7 @@ use trellis_proto::LayoutId;
 
 use crate::geometry::{Axis, share_px, split};
 use crate::registry::Layout;
-use crate::types::{Info, Input, LayoutError, Placement};
+use crate::types::{Info, Input, LayoutError, MasterAt, Placement};
 
 /// The `dwindle` and `spiral` layouts; see the [module docs](self).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,9 +32,10 @@ pub const SPIRAL: LayoutId = super::id("spiral");
 impl Layout for Spiral {
     fn info(&self) -> Info {
         if self.winding {
-            Info::new(SPIRAL, "Spiral: halves winding inward", "[@]")
+            Info::new(SPIRAL, "Spiral: halves winding inward", "[@]").with_master(MasterAt::Left)
         } else {
             Info::new(DWINDLE, "Dwindle: halves toward the corner", "[\\]")
+                .with_master(MasterAt::Left)
         }
     }
 

@@ -18,7 +18,7 @@ use trellis_proto::{LayoutId, Rect};
 
 use crate::geometry::{Axis, centered, mirrored_x, mirrored_y, share_px, split_both, stack_equal};
 use crate::registry::Layout;
-use crate::types::{Fill, Info, Input, LayoutError, Placement};
+use crate::types::{Fill, Info, Input, LayoutError, MasterAt, Placement};
 
 /// The corner the master is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,22 +97,26 @@ impl Layout for CornerLayout {
                 CORNER_NW,
                 "Corner top left: the others beside and below",
                 "[`]",
-            ),
+            )
+            .with_master(MasterAt::Left),
             Corner::NorthEast => Info::new(
                 CORNER_NE,
                 "Corner top right: the others beside and below",
                 "[']",
-            ),
+            )
+            .with_master(MasterAt::Right),
             Corner::SouthWest => Info::new(
                 CORNER_SW,
                 "Corner bottom left: the others beside and above",
                 "[,]",
-            ),
+            )
+            .with_master(MasterAt::Left),
             Corner::SouthEast => Info::new(
                 CORNER_SE,
                 "Corner bottom right: the others beside and above",
                 "[.]",
-            ),
+            )
+            .with_master(MasterAt::Right),
         }
     }
 

@@ -76,9 +76,10 @@ pub mod layouts;
 mod registry;
 mod types;
 
+pub use geometry::Axis;
 pub use host::{Arranged, Gaps, Request};
 pub use registry::{Layout, Registry};
 pub use trellis_proto::LayoutId;
 pub use types::{
-    Change, Edges, Fill, Info, Input, LayoutError, Memory, Params, Placement, Tile, Value,
+    Change, Edges, Fill, Info, Input, LayoutError, MasterAt, Memory, Params, Placement, Tile, Value,
 };

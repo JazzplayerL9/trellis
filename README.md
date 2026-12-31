@@ -178,7 +178,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super+Shift+Space` | Float this window, or put it back into the tiling |
 | `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto |
-| `Super` + right drag | Resize a floating window at the nearest corner or side; between tiles, move the divider |
+| `Super` + right drag | Resize a floating window at the nearest corner or side; between tiles, move the borders there |
 | `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
 | `Super+Ctrl+D` | Show the desktop: the windows step out of view, and come back at the next press. Held, each further tap of `D` goes one step on: widgets only, wallpaper only, windows again |
 | **Tags** | |

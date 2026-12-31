@@ -24,9 +24,9 @@ pub const ROWS: LayoutId = super::id("rows");
 impl Layout for Lines {
     fn info(&self) -> Info {
         if self.rows {
-            Info::new(ROWS, "Rows: one above the other", "=-=")
+            Info::new(ROWS, "Rows: one above the other", "=-=").with_shares(Axis::Vertical)
         } else {
-            Info::new(COLUMNS, "Columns: side by side", "|||")
+            Info::new(COLUMNS, "Columns: side by side", "|||").with_shares(Axis::Horizontal)
         }
     }
 

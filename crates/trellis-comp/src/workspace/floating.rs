@@ -427,7 +427,12 @@ mod tests {
             tiles,
             "entering moves nothing"
         );
-        assert!(!core.swap_tiles(a, b) && core.master_split(a).is_none());
+        assert!(
+            !core.swap_tiles(a, b)
+                && core
+                    .grip_tile(a, trellis_pointer::Edges::RIGHT, (0.0, 0.0))
+                    .is_none()
+        );
 
         assert_eq!(core.set_floating_geometry(a, PLACE), Some(PLACE));
         // Another tag has its own layout; this one's windows float on, unseen.

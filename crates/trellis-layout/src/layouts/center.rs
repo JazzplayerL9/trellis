@@ -13,7 +13,7 @@ use trellis_proto::{LayoutId, Rect};
 use super::master_stack::masters_left;
 use crate::geometry::{Axis, share_px, split, stack};
 use crate::registry::Layout;
-use crate::types::{Info, Input, LayoutError, Placement, Tile};
+use crate::types::{Info, Input, LayoutError, MasterAt, Placement, Tile};
 
 /// The `center` layout; see the [module docs](self).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub const CENTER: LayoutId = super::id("center");
 impl Layout for Center {
     fn info(&self) -> Info {
         Info::new(CENTER, "Centre: master in the middle", "|M|")
+            .with_master(MasterAt::Middle)
+            .with_shares(Axis::Vertical)
     }
 
     fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {

@@ -25,7 +25,7 @@ use crate::geometry::{
     transposed,
 };
 use crate::registry::Layout;
-use crate::types::{Fill, Info, Input, LayoutError, Placement, Tile};
+use crate::types::{Fill, Info, Input, LayoutError, MasterAt, Placement, Tile};
 
 /// The side of the area the others are on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -90,12 +90,39 @@ pub fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
 
 impl Layout for MasterStack {
     fn info(&self) -> Info {
-        match self.0 {
-            Side::Right => Info::new(LayoutId::TILE, "Tile: master on the left", "[]="),
-            Side::Left => Info::new(TILE_LEFT, "Tile left: master on the right", "=[]"),
-            Side::Bottom => Info::new(TILE_BOTTOM, "Tile bottom: master at the top", "TTT"),
-            Side::Top => Info::new(TILE_TOP, "Tile top: master at the bottom", "LLL"),
-        }
+        let (id, name, symbol, master, shares) = match self.0 {
+            Side::Right => (
+                LayoutId::TILE,
+                "Tile: master on the left",
+                "[]=",
+                MasterAt::Left,
+                Axis::Vertical,
+            ),
+            Side::Left => (
+                TILE_LEFT,
+                "Tile left: master on the right",
+                "=[]",
+                MasterAt::Right,
+                Axis::Vertical,
+            ),
+            Side::Bottom => (
+                TILE_BOTTOM,
+                "Tile bottom: master at the top",
+                "TTT",
+                MasterAt::Top,
+                Axis::Horizontal,
+            ),
+            Side::Top => (
+                TILE_TOP,
+                "Tile top: master at the bottom",
+                "LLL",
+                MasterAt::Bottom,
+                Axis::Horizontal,
+            ),
+        };
+        Info::new(id, name, symbol)
+            .with_master(master)
+            .with_shares(shares)
     }
 
     fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {

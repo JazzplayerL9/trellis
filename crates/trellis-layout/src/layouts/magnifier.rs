@@ -14,7 +14,7 @@ use trellis_proto::LayoutId;
 
 use crate::geometry::{Axis, centered, share_px, stack_equal};
 use crate::registry::Layout;
-use crate::types::{Info, Input, LayoutError, Placement};
+use crate::types::{Info, Input, LayoutError, MasterAt, Placement};
 
 /// The `magnifier` layout; see the [module docs](self).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,7 +25,9 @@ pub const MAGNIFIER: LayoutId = super::id("magnifier");
 
 impl Layout for Magnifier {
     fn info(&self) -> Info {
-        Info::new(MAGNIFIER, "Magnifier: the focused window in front", "[+]").with_focus()
+        Info::new(MAGNIFIER, "Magnifier: the focused window in front", "[+]")
+            .with_master(MasterAt::Middle)
+            .with_focus()
     }
 
     fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {

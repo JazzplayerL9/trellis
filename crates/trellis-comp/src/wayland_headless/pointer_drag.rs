@@ -11,7 +11,7 @@
 //! | | left | right |
 //! | :-- | :-- | :-- |
 //! | floating | moves, sticking to the edges of the free area | resizes |
-//! | tiled | swaps places with the tile the pointer enters | sets the share of the master area |
+//! | tiled | swaps places with the tile the pointer enters | moves the borders at the nearest corner or edge |
 //!
 //! Tiles stay tiles: `dwl` would make a dragged tile float, which takes it out of the layout by
 //! accident; sway swaps, as here. A fullscreen window is never dragged.
@@ -50,12 +50,13 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{
     SurfaceCachedState, ToplevelState, ToplevelSurface, XdgToplevelSurfaceData,
 };
-use trellis_pointer::{Edges, Move, Resize, SizeLimits, snap_to_area, split_ratio};
+use trellis_pointer::{Edges, Move, Resize, SizeLimits, snap_to_area};
 use trellis_proto::{Rect, WindowSummary};
 
 use super::HeadlessWaylandState;
 use crate::cursor::CursorShape;
 use crate::transaction::{ReadyWhen, serial_reached};
+use crate::workspace::TileGrip;
 use crate::xwayland_bridge::x11_size_limits;
 
 /// `BTN_LEFT`.
@@ -108,8 +109,8 @@ enum What {
     Resize(Edges),
     /// Swap a tile with the one the pointer enters.
     Swap,
-    /// Drag the divider between the master and the stack area.
-    Split { share: f32, from: f64, width: u32 },
+    /// Drag the borders between tiles.
+    Split { grip: TileGrip, edges: Edges },
 }
 
 impl What {
@@ -168,7 +169,11 @@ impl HeadlessWaylandState {
         self.drag.active.map(|drag| match drag.what {
             What::Move { .. } | What::Swap => CursorShape::Move,
             What::Resize(edges) => CursorShape::for_edges(edges),
-            What::Split { .. } => CursorShape::ResizeEw,
+            What::Split { grip, edges } => CursorShape::for_edges(match grip.moves() {
+                (true, false) => Edges::RIGHT,
+                (false, true) => Edges::BOTTOM,
+                _ => edges,
+            }),
         })
     }
 
@@ -240,14 +245,12 @@ impl HeadlessWaylandState {
                 let (x, y) = self.pointer_pos;
                 Some(self.start_resize(window, frame.rect, Edges::nearest(frame.rect, x, y)))
             }
-            (_, false) => self
-                .core
-                .master_split(window)
-                .map(|(share, width)| What::Split {
-                    share,
-                    from: self.pointer_pos.0,
-                    width,
-                }),
+            (_, false) => {
+                let at = self.pointer_pos;
+                let edges = Edges::nearest(frame.rect, at.0, at.1);
+                let grip = self.core.grip_tile(window, edges, at);
+                grip.map(|grip| What::Split { grip, edges })
+            }
         };
         if let Some(what) = what {
             self.begin_drag(window, button, what);
@@ -444,9 +447,8 @@ impl HeadlessWaylandState {
         }
     }
 
-    fn split_step(&mut self, window: u64, share: f32, from: f64, width: u32) {
-        let share = split_ratio(share, from, self.pointer_pos.0, width);
-        if self.core.set_master_share(window, share) {
+    fn split_step(&mut self, grip: &TileGrip) {
+        if self.core.pull_grip(grip, self.pointer_pos) {
             self.after_core_change();
         }
     }
@@ -490,8 +492,8 @@ impl HeadlessWaylandState {
                 }
             }
             What::Resize(_) => self.resize_step(now, last),
-            What::Split { share, from, width } if last || !self.layout_txn.is_pending() => {
-                self.split_step(drag.window, share, from, width);
+            What::Split { grip, .. } if last || !self.layout_txn.is_pending() => {
+                self.split_step(&grip);
             }
             What::Split { .. } | What::Swap => {}
         }

@@ -258,7 +258,7 @@ Hold `Super` and drag anywhere in a window.
 | | Left button | Right button |
 | :-- | :-- | :-- |
 | Floating window | Moves it. It sticks to the edges of the screen and the bar. | Resizes it at the nearest corner; near the middle of a side, only that side. |
-| Tiled window | Swaps it with the tile you drag it onto. | Moves the divider between the master area and the stack, like `Super+H` and `Super+L`. |
+| Tiled window | Swaps it with the tile you drag it onto. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
 
 A tiled window stays tiled. In the one-window layout, and for a fullscreen window, dragging does
 nothing. Programs that draw their own title bar can be moved by it while they float.

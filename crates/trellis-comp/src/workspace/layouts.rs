@@ -125,7 +125,13 @@ impl CompositorCore {
         work_area: Rect,
         ids: &[u64],
     ) -> Vec<Rect> {
-        let tiles: Vec<Tile> = ids.iter().copied().map(Tile::new).collect();
+        let tiles: Vec<Tile> = ids
+            .iter()
+            .map(|&id| Tile {
+                weight: self.windows.get(&id).map_or(1.0, |win| win.weight),
+                ..Tile::new(id)
+            })
+            .collect();
         let focused = self
             .focused_window
             .and_then(|focused| ids.iter().position(|id| *id == focused));

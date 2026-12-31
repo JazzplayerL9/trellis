@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use trellis_proto::{LayoutId, Rect};
 
+use crate::geometry::Axis;
+
 /// One tiled window, as a layout sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tile {
@@ -256,6 +258,22 @@ pub struct Change {
     pub memory: Option<Memory>,
 }
 
+/// Where a layout has its master area, and so which way [`Params::master_share`] moves the border
+/// between it and the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MasterAt {
+    /// On the left: more moves the border right.
+    Left,
+    /// On the right.
+    Right,
+    /// At the top.
+    Top,
+    /// At the bottom.
+    Bottom,
+    /// In the middle, growing to both sides, once there are two others; before that on the left.
+    Middle,
+}
+
 /// What a layout says about itself.
 #[allow(
     clippy::struct_excessive_bools,
@@ -284,6 +302,11 @@ pub struct Info {
     pub single: bool,
     /// The tile on top covers the whole output, bar included, like a fullscreen window.
     pub covers_output: bool,
+    /// Where the master area is; `None` if [`Params::master_share`] means nothing here.
+    pub master: Option<MasterAt>,
+    /// The direction in which windows that lie in one row or column share it by
+    /// [`Tile::weight`]; `None` if weights mean nothing here.
+    pub shares: Option<Axis>,
 }
 
 impl Info {
@@ -300,7 +323,23 @@ impl Info {
             gaps: true,
             single: false,
             covers_output: false,
+            master: None,
+            shares: None,
         }
+    }
+
+    /// The same with [`Self::master`] set.
+    #[must_use]
+    pub const fn with_master(mut self, at: MasterAt) -> Self {
+        self.master = Some(at);
+        self
+    }
+
+    /// The same with [`Self::shares`] set.
+    #[must_use]
+    pub const fn with_shares(mut self, along: Axis) -> Self {
+        self.shares = Some(along);
+        self
     }
 
     /// [`Self::name`] without the explanation after its colon: `Fair` of `Fair: a grid, column
