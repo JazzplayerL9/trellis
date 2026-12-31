@@ -18,8 +18,24 @@
 //! terminals = ["~/Projects"]                   # one terminal in each folder
 //! ```
 //!
-//! It names installed applications (by desktop-file id) and folders, never a command line, so
-//! starting one can do no more than the launcher.
+//! A scene may belong to a project and open its files, folders and pages:
+//!
+//! ```toml
+//! project = "~/Projects/lamp"
+//!
+//! [[workspace]]
+//! number = 1
+//! open = [
+//!     { path = "lamp.3mf", with = "com.orcaslicer.OrcaSlicer" },   # in the project
+//!     { path = "." },                                              # the project's folder
+//!     { page = "https://example.org/lamps" },
+//! ]
+//! ```
+//!
+//! It names installed applications (by desktop-file id), files, folders and pages, never a
+//! command line, so starting one can do no more than the launcher and a file manager. The file
+//! is the user's own and never read from a project's folder: a project from somebody else must
+//! not start programs.
 //!
 //! # Research (Rule #5; behaviour only)
 //! - **i3/sway** `append_layout` and **Hyprland** `exec [workspace 2 silent]`: a program belongs
@@ -29,8 +45,7 @@
 //! - **KDE Activities**: separate worlds that have to be set up by hand. A scene uses the
 //!   workspaces there are.
 
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +73,10 @@ pub struct Scene {
     /// The workspace shown when it has started; the one shown before if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show: Option<u8>,
+    /// The folder of the project it is for: absolute, or below the home folder. Paths in the
+    /// scene that begin with neither `/` nor `~` are in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// What belongs where.
     #[serde(rename = "workspace")]
     pub workspaces: Vec<SceneWorkspace>,
@@ -82,23 +101,130 @@ pub struct SceneWorkspace {
     /// Desktop-file ids of applications.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<String>,
-    /// Folders to open a terminal in: absolute, or below the home folder (`~`, `~/…`).
+    /// Folders to open a terminal in: absolute, below the home folder (`~`, `~/…`), or in the
+    /// scene's project (`.` is the project itself).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminals: Vec<String>,
-    /// Which of them has the master area: one of [`Self::apps`], or [`TERMINAL`] for the first
-    /// terminal. The first application if absent, or else the first terminal.
+    /// Which of them has the master area: one of [`Self::apps`], the path or address of one of
+    /// [`Self::open`], or [`TERMINAL`] for the first terminal. The first application if absent, or else the first of [`Self::open`], or else the first terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master: Option<String>,
     /// How much of its row or column a tile takes, in percent of an equal share, by what is in
     /// [`Self::apps`] or [`Self::terminals`]. What is not here has an equal share.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sizes: BTreeMap<String, u16>,
+    /// Files, folders and web pages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<SceneItem>,
+}
+
+/// A file, folder or web page that a scene opens: one of [`Self::path`] and [`Self::page`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneItem {
+    /// A file or folder: absolute, below the home folder, or in the scene's project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The address of a web page, `https://` or `http://`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    /// The desktop-file id of the application that opens it; the user's default if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+}
+
+impl SceneItem {
+    /// What it is called in [`SceneWorkspace::master`] and [`SceneWorkspace::sizes`]: its path or
+    /// address.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        let text = self.path.as_deref().or(self.page.as_deref());
+        text.unwrap_or_default()
+    }
+
+    /// Why it cannot be opened, if that can be seen without looking.
+    fn problem(&self, in_project: bool) -> Option<String> {
+        match (&self.path, &self.page) {
+            (Some(path), None) if !is_path_text(path, in_project) => {
+                return Some(path_problem(path));
+            }
+            (None, Some(page)) if !is_page(page) => {
+                return Some(format!("{page:?} must begin with https:// or http://"));
+            }
+            (Some(_), None) | (None, Some(_)) => {}
+            _ => return Some("each needs either a path or a page".to_owned()),
+        }
+        let with = self.with.as_ref().filter(|id| !is_app_id(id))?;
+        Some(format!("{with:?} is no application id"))
+    }
+}
+
+/// Whether `text` is the address of a web page, as one argument that is no option.
+fn is_page(text: &str) -> bool {
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"));
+    rest.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        && !text.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 /// What [`SceneWorkspace::master`] calls a terminal.
 pub const TERMINAL: &str = "terminal";
 
 impl SceneWorkspace {
+    /// Whether `what` names something that opens here, as in [`Self::sizes`].
+    fn has(&self, what: &str) -> bool {
+        self.apps
+            .iter()
+            .chain(&self.terminals)
+            .any(|one| one == what)
+            || self.open.iter().any(|item| item.text() == what)
+    }
+
+    /// The first field that is wrong, and why. `in_project`: the scene has a project.
+    fn problem(&self, in_project: bool) -> Option<(&'static str, String)> {
+        let bad = |field, reason: &str| Some((field, reason.to_owned()));
+        if !(1..=9).contains(&self.number) {
+            return bad("number", "workspaces are numbered 1 to 9");
+        }
+        if self
+            .master_size
+            .is_some_and(|size| !(10..=90).contains(&size))
+        {
+            return bad("master_size", "a percentage from 10 to 90");
+        }
+        if self.masters.is_some_and(|count| !(1..=16).contains(&count)) {
+            return bad("masters", "1 to 16 windows");
+        }
+        if let Some(app) = self.apps.iter().find(|app| !is_app_id(app)) {
+            let reason = format!(
+                "{app:?} is no application id, the name of its .desktop file without the ending"
+            );
+            return Some(("apps", reason));
+        }
+        let wrong_folder = |folder: &&String| !is_path_text(folder, in_project);
+        if let Some(folder) = self.terminals.iter().find(wrong_folder) {
+            return Some(("terminals", path_problem(folder)));
+        }
+        if let Some(reason) = self.open.iter().find_map(|item| item.problem(in_project)) {
+            return Some(("open", reason));
+        }
+        let elsewhere = |what: &str| format!("{what:?} is not among what opens on this workspace");
+        for (what, size) in &self.sizes {
+            if !(1..=1000).contains(size) {
+                return bad("sizes", "a percentage from 1 to 1000");
+            }
+            if !self.has(what) {
+                return Some(("sizes", elsewhere(what)));
+            }
+        }
+        let master = self.master.as_deref()?;
+        let known = self.apps.iter().any(|app| app == master)
+            || self.open.iter().any(|item| item.text() == master)
+            || (master == TERMINAL && !self.terminals.is_empty());
+        (!known).then(|| ("master", elsewhere(master)))
+    }
+
     /// The size of `what`, as in [`Self::sizes`].
     #[must_use]
     pub fn size_of(&self, what: &str) -> u16 {
@@ -112,6 +238,7 @@ impl SceneWorkspace {
         self.master
             .as_deref()
             .or_else(|| self.apps.first().map(String::as_str))
+            .or_else(|| self.open.first().map(SceneItem::text))
             .or_else(terminal)
     }
 }
@@ -149,53 +276,18 @@ impl Scene {
                 format!("a name of 1 to {MAX_NAME_CHARS} characters in one line is needed"),
             ));
         }
+        if let Some(project) = self.project.as_ref().filter(|p| !is_path_text(p, false)) {
+            let reason = format!("{project:?} must begin with / or ~/ and have no .. in it");
+            return Err(wrong("project", reason));
+        }
         let mut seen = BTreeSet::new();
         for (index, place) in self.workspaces.iter().enumerate() {
-            let field = |of: &str| format!("workspace[{index}].{of}");
-            if !(1..=9).contains(&place.number) {
-                return Err(wrong(field("number"), "workspaces are numbered 1 to 9"));
-            }
             if !seen.insert(place.number) {
                 let reason = format!("workspace {} is there twice", place.number);
-                return Err(wrong(field("number"), reason));
+                return Err(wrong(format!("workspace[{index}].number"), reason));
             }
-            if place
-                .master_size
-                .is_some_and(|size| !(10..=90).contains(&size))
-            {
-                return Err(wrong(field("master_size"), "a percentage from 10 to 90"));
-            }
-            if place
-                .masters
-                .is_some_and(|count| !(1..=16).contains(&count))
-            {
-                return Err(wrong(field("masters"), "1 to 16 windows"));
-            }
-            for (what, size) in &place.sizes {
-                if !(1..=1000).contains(size) {
-                    return Err(wrong(field("sizes"), "a percentage from 1 to 1000"));
-                }
-                if !place.apps.contains(what) && !place.terminals.contains(what) {
-                    let reason = format!("{what:?} is not among what opens on this workspace");
-                    return Err(wrong(field("sizes"), reason));
-                }
-            }
-            if let Some(app) = place.apps.iter().find(|app| !is_app_id(app)) {
-                let reason = format!(
-                    "{app:?} is no application id, the name of its .desktop file without the ending"
-                );
-                return Err(wrong(field("apps"), reason));
-            }
-            if let Some(folder) = place.terminals.iter().find(|f| !is_folder_text(f)) {
-                let reason = format!("{folder:?} must begin with / or ~/ and have no .. in it");
-                return Err(wrong(field("terminals"), reason));
-            }
-            if let Some(master) = &place.master
-                && !place.apps.contains(master)
-                && (master != TERMINAL || place.terminals.is_empty())
-            {
-                let reason = format!("{master:?} is not among what opens on this workspace");
-                return Err(wrong(field("master"), reason));
+            if let Some((field, reason)) = place.problem(self.project.is_some()) {
+                return Err(wrong(format!("workspace[{index}].{field}"), reason));
             }
         }
         if self.starts() == 0 || self.starts() > MAX_SCENE_STARTS {
@@ -210,21 +302,41 @@ impl Scene {
         Ok(())
     }
 
-    /// How many programs and terminals it has.
+    /// The place that `text` in it means: [`folder_path`], or in its project.
+    #[must_use]
+    pub fn path_of(&self, text: &str, home: &Path) -> PathBuf {
+        let whole = text.starts_with('/') || text.starts_with('~');
+        match self.project.as_deref().filter(|_| !whole) {
+            // `components` takes the `.` out.
+            Some(project) => folder_path(project, home).join(text).components().collect(),
+            None => folder_path(text, home),
+        }
+    }
+
+    /// How many programs, documents and terminals it has.
     #[must_use]
     pub fn starts(&self) -> usize {
-        let each = |place: &SceneWorkspace| place.apps.len().saturating_add(place.terminals.len());
+        let each = |place: &SceneWorkspace| {
+            let programs = place.apps.len().saturating_add(place.open.len());
+            programs.saturating_add(place.terminals.len())
+        };
         self.workspaces.iter().map(each).sum()
     }
 }
 
-fn is_folder_text(text: &str) -> bool {
-    let below_home = text == "~" || text.starts_with("~/");
-    (below_home || text.starts_with('/'))
+/// Whether `text` names a place: absolute, below the home folder or, `in_project`, relative.
+fn is_path_text(text: &str, in_project: bool) -> bool {
+    let whole = text == "~" || text.starts_with("~/") || text.starts_with('/');
+    let relative = in_project && !text.is_empty() && !text.starts_with('~');
+    (whole || relative)
         && !text.chars().any(char::is_control)
         && !Path::new(text)
             .components()
             .any(|part| part == std::path::Component::ParentDir)
+}
+
+fn path_problem(text: &str) -> String {
+    format!("{text:?} must begin with / or ~/, or be in the scene's project, and have no .. in it")
 }
 
 /// The folder that `text` in [`SceneWorkspace::terminals`] means.
@@ -396,6 +508,68 @@ terminals = ["~", "/srv/prints"]
         }
         // No command can be smuggled in.
         assert!(Scene::parse(&with("number = 1\ncommands = [\"rm\"]")).is_err());
+    }
+
+    const PROJECT: &str = r#"
+name = "Lamp"
+project = "~/Projects/lamp"
+[[workspace]]
+number = 1
+terminals = ["."]
+sizes = { "lamp.3mf" = 150 }
+open = [
+    { path = "lamp.3mf", with = "com.orcaslicer.OrcaSlicer" },
+    { path = "~/notes.md" },
+    { page = "https://example.org/lamps?a=b" },
+]
+"#;
+
+    #[test]
+    fn a_project_has_files_folders_and_pages() -> TestResult {
+        let scene = Scene::parse(PROJECT)?;
+        assert_eq!(scene.starts(), 4);
+        let place = scene.workspaces.first().ok_or("no workspace")?;
+        assert_eq!(place.master(), Some("lamp.3mf"));
+        assert_eq!(place.size_of("lamp.3mf"), 150);
+        let home = Path::new("/home/someone");
+        for (text, path) in [
+            (".", "/home/someone/Projects/lamp"),
+            ("parts/a b.3mf", "/home/someone/Projects/lamp/parts/a b.3mf"),
+            ("~/notes.md", "/home/someone/notes.md"),
+            ("/srv", "/srv"),
+        ] {
+            let found = scene.path_of(text, home);
+            assert_eq!(found.as_os_str(), path, "{text}");
+        }
+        assert_eq!(Scene::parse(&toml::to_string(&scene)?)?, scene);
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_wrong_in_a_project_is_named() {
+        for (from, to, field) in [
+            ("~/Projects/lamp", "lamp", "project"),
+            ("~/Projects/lamp", "~/../x", "project"),
+            ("project = ", "# ", "workspace[0].terminals"),
+            ("\"lamp.3mf\",", "\"../lamp.3mf\",", "workspace[0].open"),
+            ("\"~/notes.md\"", "\"~other/x\"", "workspace[0].open"),
+            ("\"~/notes.md\"", "\"\"", "workspace[0].open"),
+            ("https://", "file:///", "workspace[0].open"),
+            ("https://", "javascript:", "workspace[0].open"),
+            ("https://", "--new-window ", "workspace[0].open"),
+            ("lamps?", "lamps ?", "workspace[0].open"),
+            ("page = ", "path = \"a\", page = ", "workspace[0].open"),
+            ("com.orcaslicer", "../com", "workspace[0].open"),
+            ("{ \"lamp.3mf\"", "{ \"other\"", "workspace[0].sizes"),
+        ] {
+            let text = PROJECT.replacen(from, to, 1);
+            assert_ne!(text, PROJECT, "{from}");
+            let named = match Scene::parse(&text) {
+                Err(ProtoError::Validation { field, .. }) => field,
+                other => format!("{other:?}"),
+            };
+            assert_eq!(named, field, "{text}");
+        }
     }
 
     #[test]

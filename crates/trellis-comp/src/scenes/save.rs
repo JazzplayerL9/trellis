@@ -73,6 +73,7 @@ pub(super) fn scene_of(
             terminals: Vec::new(),
             master: None,
             sizes: BTreeMap::new(),
+            open: Vec::new(),
         };
         // A window on several workspaces belongs to the first.
         for window in open.iter().filter(|w| first_tag(w.tag_mask) == Some(tags)) {
@@ -124,6 +125,7 @@ pub(super) fn scene_of(
     let scene = Scene {
         name: name.trim().to_owned(),
         show,
+        project: None,
         workspaces,
     };
     (scene, problems)
