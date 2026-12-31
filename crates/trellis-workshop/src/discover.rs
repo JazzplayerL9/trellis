@@ -256,7 +256,8 @@ fn attached_session(cmdline: &[u8]) -> Option<&[u8]> {
     (program == b"shpool" && !name.starts_with(b"-")).then_some(name)
 }
 
-/// The shell `shpool` keeps for the session `name`.
+/// The shell `shpool` keeps for the session `name`. With several daemons a name could be there twice;
+/// those of Trellis are one of a kind.
 fn session_shell(name: &[u8], parents: &BTreeMap<u32, u32>) -> Option<u32> {
     let wanted = [b"SHPOOL_SESSION_NAME=", name].concat();
     let is_shpool = |pid: u32| {

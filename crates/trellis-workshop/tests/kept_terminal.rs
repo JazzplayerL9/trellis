@@ -48,12 +48,14 @@ fn soon(mut done: impl FnMut() -> bool) -> bool {
     false
 }
 
-/// A terminal with the session `name`, whose shell starts in `at`.
+/// A terminal with a session of its own, whose shell starts in `at`. A name is looked for in every
+/// daemon of the user, so it has to be one of a kind, as those of Trellis are.
 fn terminal(dir: &Path, name: &str, at: &Path) -> std::io::Result<Killer> {
     let attach = format!(
-        "shpool --socket {}/s attach --dir {} {name}",
+        "shpool --socket {}/s attach --dir {} {name}-{}",
         dir.display(),
-        at.display()
+        at.display(),
+        std::process::id()
     );
     isolated("script", dir)
         .args(["-qfc", &attach, "/dev/null"])
@@ -97,7 +99,8 @@ fn each_kept_terminal_has_the_project_its_shell_is_in() -> TestResult {
         let mut found = None;
         soon(|| {
             found = project_of_process(pid, Some(&dir)).map(|m| (m.root, m.evidence));
-            found.is_some()
+            // Until the shell is there, only the folder in the command line is.
+            matches!(found, Some((_, Evidence::WorkingDirectory)))
         });
         assert_eq!(found, Some((wanted.clone(), Evidence::WorkingDirectory)));
     }
