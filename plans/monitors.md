@@ -12,7 +12,7 @@ State: wanted (2026-12-26), not started. A gap in the daily-driver basics, large
 ## Wanted
 1. **Works on plugging in.** The new screen extends the desktop to the right, best resolution and refresh rate, scale from its
    size. The bar, the wallpaper, the lock and Privacy Blackout are on every screen.
-2. **Each screen has its own nine tags.** Shortcuts: focus the other screen, send a window there; dragging across works too. A new
+2. **Each screen has its own nine tags.** Shortcuts: focus the other screen, send a window there; dragging across works too, for tiles as well (outline: `landing_place`). A new
    window opens where the focus is. Chat panel, launcher, volume display and cards appear on the screen in use.
 3. **Unplugging loses nothing.** Windows move to a remaining screen and go back when the monitor returns.
 4. **Remembered per set of monitors** (home, office, projector), recognised by make, model and serial number, not by the socket.
