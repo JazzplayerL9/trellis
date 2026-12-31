@@ -134,6 +134,11 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 
 **Security and AI**
 - If `trellis-ai` is ended while a provider takes more than a second to start, that program can be left running (`watch.rs`).
+- Put off: `trellis-comp` does not protect its own memory (`trellis_sandbox::harden`), as the
+  clipboard keeper does. With Yama's `ptrace_scope = 1`, the default of most distributions, only a
+  parent process can read it. Without that setting any program of the same user can. Hardening it
+  would cost crash dumps, and `role_verify.rs` could not read its `/proc/<pid>/exe` any more; that
+  check needs another way first. `/proc/self` would belong to root, too: ask `getuid` instead.
 - Programs of the same user outside a sandbox can use the capture socket and can defeat the supervisor's check of who is connecting (`role_verify.rs`).
 - Window ids start again after a compositor restart.
 - Of the deliberate breaks prepared for the AI actions (62 left) and the chat panel (33 of 34 left), the rest had not been reported as run.
