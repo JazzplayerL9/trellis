@@ -18,10 +18,12 @@ use crate::state::{PrivacyState, WmState};
 /// number says so and the handshake refuses the pair.
 ///
 /// 0.2.1: [`crate::state::WmState::layout_keys`]; empty from older compositors.
+///
+/// 0.2.2: [`crate::state::WmState::hidden_tabs`]; empty from older compositors.
 pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 0,
     minor: 2,
-    patch: 1,
+    patch: 2,
 };
 
 /// Semantic version negotiated during [`crate::ipc::IpcRequest::Hello`] handshakes.

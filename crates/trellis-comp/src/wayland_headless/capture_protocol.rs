@@ -329,8 +329,8 @@ impl HeadlessWaylandState {
                 if !self.window_has_surface(id) {
                     return None;
                 }
-                let wm = self.core.export_wm_state();
-                let summary = wm.windows.iter().find(|w| w.id == id)?;
+                let shared = self.core.windows_with_tabs().contains(&id);
+                let summary = self.core.window_summary(id).filter(|_| shared)?;
                 let content = self.content_rect(summary.geometry);
                 capture_size((content.width, content.height), self.output_scale)
             }
@@ -662,16 +662,17 @@ impl HeadlessWaylandState {
     }
 
     /// Brings every bound `ext_foreign_toplevel_list_v1` up to date with the mapped windows
-    /// (or with no windows when `allowed` is false).
+    /// (or with no windows when `allowed` is false). One behind a tab stays in it: a window that
+    /// is shared goes on being shared while its user looks at another tab.
     fn sync_toplevel_list(&mut self, allowed: bool) {
         if self.capture.lists.is_empty() && self.capture.published.is_empty() {
             return;
         }
         let desired: BTreeMap<u64, (String, String)> = if allowed {
             self.core
-                .export_wm_state()
-                .windows
+                .windows_with_tabs()
                 .into_iter()
+                .filter_map(|id| self.core.window_summary(id))
                 .filter(|w| self.window_has_surface(w.id))
                 .map(|w| (w.id, (w.title, w.app_id)))
                 .collect()

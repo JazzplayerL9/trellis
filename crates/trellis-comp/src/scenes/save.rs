@@ -21,11 +21,11 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use trellis_proto::desktop_apps::InstalledApp;
-use trellis_proto::scene::{Scene, SceneItem, SceneWorkspace, TERMINAL};
+use trellis_proto::scene::{Scene, SceneGroup, SceneItem, SceneWorkspace, TERMINAL};
 
 use super::short;
 use crate::tags::TagMask;
-use crate::workspace::TagLayoutState;
+use crate::workspace::{SavedTab, TagLayoutState};
 
 /// What stands above a saved scene.
 const HEADER: &str = "\
@@ -42,6 +42,34 @@ pub(super) struct Open {
     pub floating: bool,
     /// Its share of the row or column it is tiled in.
     pub share: f32,
+    /// Which tab of a group it is.
+    pub tab: Option<SavedTab>,
+}
+
+/// The tabs found so far on one workspace, and what a scene calls them.
+#[derive(Default)]
+struct Tabs(Vec<(SavedTab, String)>);
+
+impl Tabs {
+    fn note(&mut self, window: &Open, name: &str) {
+        self.0.extend(window.tab.map(|tab| (tab, name.to_owned())));
+    }
+
+    /// The groups with more than one window that a scene can start.
+    fn groups(mut self) -> Vec<SceneGroup> {
+        self.0.sort_by_key(|(tab, _)| (tab.group, tab.index));
+        self.0
+            .chunk_by(|(one, _), (other, _)| one.group == other.group)
+            .filter(|tabs| tabs.len() > 1)
+            .map(|tabs| {
+                let mut shown = tabs.iter().skip(1).filter(|(tab, _)| tab.shown);
+                SceneGroup {
+                    tabs: tabs.iter().map(|(_, name)| name.clone()).collect(),
+                    shown: shown.next().map(|(_, name)| name.clone()),
+                }
+            })
+            .collect()
+    }
 }
 
 /// What an open window is.
@@ -163,7 +191,9 @@ pub(super) fn scene_of(
             master: None,
             sizes: BTreeMap::new(),
             open: Vec::new(),
+            groups: Vec::new(),
         };
+        let mut grouped = Tabs::default();
         // A window on several workspaces belongs to the first.
         for window in open.iter().filter(|w| first_tag(w.tag_mask) == Some(tags)) {
             let (id, sized) = match &window.what {
@@ -171,6 +201,7 @@ pub(super) fn scene_of(
                     // One that cannot be written there becomes the home folder.
                     let folder = making.text_of(folder).unwrap_or_else(|| "~".to_owned());
                     place.terminals.push(folder.clone());
+                    grouped.note(window, &folder);
                     (TERMINAL.to_owned(), folder)
                 }
                 What::App {
@@ -193,6 +224,7 @@ pub(super) fn scene_of(
                             continue;
                         };
                         place.open.extend(new);
+                        grouped.note(window, &text);
                         note(&mut place, window, text.clone(), text);
                         continue;
                     }
@@ -206,6 +238,7 @@ pub(super) fn scene_of(
                     }
                     if !known(&place) {
                         place.apps.push(app.id.clone());
+                        grouped.note(window, &app.id);
                     }
                     (app.id.clone(), app.id.clone())
                 }
@@ -215,6 +248,7 @@ pub(super) fn scene_of(
         if place.apps.is_empty() && place.terminals.is_empty() && place.open.is_empty() {
             continue;
         }
+        place.groups = grouped.groups();
         if let Some(now) = arrangement_of(tags) {
             place.layout = Some(now.layout);
             place.master_size = percent(now.mfact);
@@ -405,6 +439,7 @@ mod tests {
             what,
             floating: false,
             share: 1.0,
+            tab: None,
         }
     }
 
@@ -414,6 +449,7 @@ mod tests {
             what: What::Terminal(folder.into()),
             floating: false,
             share: 1.456,
+            tab: None,
         }
     }
 
@@ -472,6 +508,47 @@ mod tests {
                 "only one window of web can have a workspace"
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn tabs_are_saved_as_groups() -> Result<(), Box<dyn std::error::Error>> {
+        let apps = [app("web", None, "web"), app("cad", None, "cad")];
+        let tab = |mut window: Open, group, index, shown| {
+            window.tab = Some(SavedTab {
+                group,
+                index,
+                shown,
+            });
+            window
+        };
+        let mut open = [
+            tab(terminal(1, "/home/a"), 7, 2, false),
+            tab(window(1, "web", "web"), 7, 1, true),
+            // A second window of a program is no tab of its own.
+            tab(window(1, "web", "web"), 7, 3, false),
+            tab(terminal(1, "/home/a"), 7, 0, false),
+            // Nothing else of this group can be started.
+            tab(window(1, "cad", "cad"), 9, 0, false),
+            tab(window(1, "unknown", "x"), 9, 1, true),
+        ];
+        for window in &mut open {
+            window.share = 1.0;
+        }
+        let making = Making {
+            apps: &apps,
+            home: Path::new("/home/a"),
+            project: None,
+            can_open: &|_, _| true,
+        };
+        let (scene, _) = scene_of("Tabs", &open, None, |_| None, &making);
+        scene.validate()?;
+        let expected = Scene::parse(
+            "name = \"Tabs\"\n[[workspace]]\nnumber = 1\napps = [\"web\", \"cad\"]\n\
+             terminals = [\"~\", \"~\"]\nmaster = \"terminal\"\n\
+             groups = [{ tabs = [\"~\", \"web\", \"~\"], shown = \"web\" }]\n",
+        )?;
+        assert_eq!(scene, expected);
         Ok(())
     }
 

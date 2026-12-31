@@ -404,6 +404,49 @@ impl CompositorCore {
         true
     }
 
+    /// Makes window `id` tab number `index` of its group, from 0. `false` if it is that already,
+    /// or in none.
+    pub fn move_tab(&mut self, id: u64, index: usize) -> bool {
+        let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|group| group.tabs.contains(&id))
+        else {
+            return false;
+        };
+        let index = index.min(group.tabs.len().saturating_sub(1));
+        if group.tabs.get(index) == Some(&id) {
+            return false;
+        }
+        group.tabs.retain(|&tab| tab != id);
+        group.tabs.insert(index, id);
+        true
+    }
+
+    /// Takes tab `id` out of its group; it comes after it. `false` if it is alone there.
+    pub fn lift_tab(&mut self, id: u64) -> bool {
+        let lifted = self.take_out(id, true);
+        if lifted {
+            self.relayout_all();
+        }
+        lifted
+    }
+
+    /// Window `id`, which is in no group, becomes tab number `slot` of the group of `member`
+    /// and is shown. `false`, changing nothing, if that cannot be.
+    pub fn drop_on_tabs(&mut self, id: u64, member: u64, slot: usize) -> bool {
+        if self.group_index(id).is_some()
+            || self.group_index(member).is_none()
+            || !self.may_be_grouped(id)
+        {
+            return false;
+        }
+        self.join(id, member);
+        let _ = self.move_tab(id, slot);
+        self.relayout_all();
+        true
+    }
+
     /// [`Self::take_out`] for a dialog that joined a group by mistake: a group that waits for
     /// its second window goes on waiting.
     pub(super) fn take_out_dialog(&mut self, id: u64) {
@@ -441,6 +484,76 @@ impl CompositorCore {
         }
         self.relayout_all();
         true
+    }
+
+    /// Window `id` of a scene goes into one tile with those of `others` that are tiled on its
+    /// tags. Each has its place among the tabs, and `id` has `index`. It is seen if `shown`,
+    /// and else stays behind the one that is. Nothing happens if none of the others is there: a
+    /// group begins with its second window.
+    pub fn gather_tab(&mut self, id: u64, index: usize, shown: bool, others: &[(u64, usize)]) {
+        let Some(win) = self.windows.get(&id) else {
+            return;
+        };
+        let (output, tags) = (win.output.clone(), win.tags);
+        let tiled = |core: &Self, id: u64| {
+            core.may_be_grouped(id)
+                && core
+                    .windows
+                    .get(&id)
+                    .is_some_and(|win| !win.floating && win.output == output && win.tags == tags)
+        };
+        let there: Vec<(u64, usize)> = others
+            .iter()
+            .copied()
+            .filter(|&(other, _)| other != id && tiled(self, other))
+            .collect();
+        // One in a group rather than one that was taken out of it.
+        let grouped = there
+            .iter()
+            .find(|(other, _)| self.group_index(*other).is_some());
+        let Some(&(anchor, _)) = grouped.or_else(|| there.first()) else {
+            return;
+        };
+        if !tiled(self, id) {
+            return;
+        }
+        let had_focus = self.focused_window == Some(id);
+        let own = self.group_index(id);
+        if own.is_some() && own != self.group_index(anchor) {
+            let _ = self.take_out(id, true);
+            let _ = self.leave_group(id);
+        }
+        let at = self.group_index(anchor).unwrap_or_else(|| {
+            self.groups.push(Group {
+                tabs: vec![anchor],
+                shown: anchor,
+                restored: None,
+            });
+            self.groups.len().saturating_sub(1)
+        });
+        let Some(group) = self.groups.get_mut(at) else {
+            return;
+        };
+        if !group.tabs.contains(&id) {
+            let place_of = |tab: &u64| there.iter().find(|(other, _)| other == tab).map(|o| o.1);
+            // Tabs that are not of the scene stay beside the one they were opened from.
+            let before = group
+                .tabs
+                .iter()
+                .position(|tab| place_of(tab).is_some_and(|other| other > index));
+            let slot = before.unwrap_or(group.tabs.len());
+            group.tabs.insert(slot, id);
+            if let Some(win) = self.windows.get_mut(&id) {
+                win.behind_tab = true;
+            }
+        }
+        if shown {
+            let _ = self.show_tab(id);
+        }
+        if had_focus {
+            self.focus_window(self.group_of(id).map(|group| group.shown));
+        }
+        self.relayout_all();
     }
 
     /// Window `id` came back after a reload and was `tab`.
@@ -579,6 +692,14 @@ impl CompositorCore {
     #[must_use]
     pub const fn has_groups(&self) -> bool {
         !self.groups.is_empty()
+    }
+
+    /// Every tab of every group, and whether it waits behind another.
+    pub fn all_tabs(&self) -> impl Iterator<Item = (u64, bool)> {
+        self.groups.iter().flat_map(|group| {
+            let tabs = group.tabs.iter();
+            tabs.map(|&tab| (tab, tab != group.shown))
+        })
     }
 
     /// The groups on screen: their tabs in order, and the one that is shown.

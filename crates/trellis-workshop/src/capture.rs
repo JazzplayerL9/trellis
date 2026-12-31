@@ -159,6 +159,7 @@ pub fn target_window(
                 .wm
                 .windows
                 .iter()
+                .chain(&snapshot.wm.hidden_tabs)
                 .find(|w| w.id == id)
                 .map(Some)
                 .ok_or(WorkshopError::UnknownWindow(id))

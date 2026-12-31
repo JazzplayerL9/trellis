@@ -16,7 +16,7 @@
 //! Tiles stay tiles: `dwl` would make a dragged tile float, which takes it out of the layout by
 //! accident; sway swaps, as here. A fullscreen window is never dragged. While a tile is dragged,
 //! an outline shows the place it has if the button is let go of now; it starts once the pointer
-//! has moved [`LIFT_PX`], so that a click changes nothing.
+//! has moved [`LIFT_PX`], so that a click changes nothing. Groups and their tabs: `tabs`.
 //!
 //! # While it lasts
 //! No client has the pointer, and other buttons do nothing. The drag ends when the button that
@@ -40,6 +40,8 @@
 //! requests only for floating windows. sway (`seatop_move_tiling.c`, read 2026-12-31): a tile is
 //! lifted after 9 pixels, and a rectangle shows where it goes. **dwl** (`moveresize`, GPL, behaviour only): refuses
 //! fullscreen windows, snaps to the usable area. No code was copied.
+
+mod tabs;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -104,14 +106,21 @@ struct ActiveDrag {
     what: What,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum What {
     /// Move a floating window. `told` is where its X11 client last heard it is.
     Move { from: Move, told: Rect },
     /// Resize a floating window; the rest is in [`PointerDrag::resize`], which outlives this.
     Resize(Edges),
     /// Swap a tile with the one the pointer enters, once it is `lifted`.
-    Swap { from: (f64, f64), lifted: bool },
+    /// `landing` is where the outline was drawn last.
+    Swap {
+        from: (f64, f64),
+        lifted: bool,
+        landing: Option<Rect>,
+    },
+    /// A tab pressed at `from`: moves it along its strip, or takes its window out.
+    Tab { from: (f64, f64) },
     /// Drag the borders between tiles.
     Split { grip: TileGrip, edges: Edges },
 }
@@ -169,14 +178,15 @@ impl HeadlessWaylandState {
 
     /// The image for the pointer while a window is dragged.
     pub(super) fn drag_cursor(&self) -> Option<CursorShape> {
-        self.drag.active.map(|drag| match drag.what {
-            What::Move { .. } | What::Swap { .. } => CursorShape::Move,
-            What::Resize(edges) => CursorShape::for_edges(edges),
-            What::Split { grip, edges } => CursorShape::for_edges(match grip.moves() {
+        self.drag.active.and_then(|drag| match drag.what {
+            What::Move { .. } | What::Swap { .. } => Some(CursorShape::Move),
+            What::Resize(edges) => Some(CursorShape::for_edges(edges)),
+            What::Split { grip, edges } => Some(CursorShape::for_edges(match grip.moves() {
                 (true, false) => Edges::RIGHT,
                 (false, true) => Edges::BOTTOM,
                 _ => edges,
-            }),
+            })),
+            What::Tab { .. } => None,
         })
     }
 
@@ -189,6 +199,7 @@ impl HeadlessWaylandState {
             return self.is_dragging();
         }
         if self.drag.active.is_some_and(|drag| drag.button == button) {
+            self.drop_lifted();
             self.end_drag();
         }
         let held = self.drag.swallowed.iter().position(|b| *b == button);
@@ -246,6 +257,7 @@ impl HeadlessWaylandState {
             (LEFT_BUTTON, false) => Some(What::Swap {
                 from: self.pointer_pos,
                 lifted: false,
+                landing: None,
             }),
             (_, true) => {
                 let (x, y) = self.pointer_pos;
@@ -385,8 +397,13 @@ impl HeadlessWaylandState {
 
     /// The window of `drag` is still there to be dragged in the same way.
     fn drag_has_window(&self, drag: ActiveDrag) -> bool {
-        self.draggable(drag.window)
-            .is_some_and(|frame| frame.floating == drag.what.is_floating())
+        self.draggable(drag.window).is_some_and(|frame| {
+            if matches!(drag.what, What::Tab { .. }) {
+                self.core.tabs_of(drag.window).is_some()
+            } else {
+                frame.floating == drag.what.is_floating()
+            }
+        })
     }
 
     /// Whether the drag may go on. See the module docs.
@@ -407,7 +424,8 @@ impl HeadlessWaylandState {
         }
         match drag.what {
             What::Move { from, .. } => self.move_step(drag.window, from),
-            What::Swap { from, lifted } => self.swap_step(drag.window, from, lifted),
+            What::Swap { from, lifted, .. } => self.swap_step(drag.window, from, lifted),
+            What::Tab { from } => self.tab_step(drag.window, from),
             // The client has to answer these: once per tick is enough.
             What::Resize(_) | What::Split { .. } => {}
         }
@@ -427,7 +445,7 @@ impl HeadlessWaylandState {
     pub(super) fn landing_place(&self) -> Option<Rect> {
         let drag = self.drag.active?;
         matches!(drag.what, What::Swap { lifted: true, .. })
-            .then(|| self.core.tile_place(drag.window))
+            .then(|| self.landing_of(drag.window))
             .flatten()
     }
 
@@ -437,15 +455,22 @@ impl HeadlessWaylandState {
             if (x - from.0).hypot(y - from.1) < LIFT_PX {
                 return;
             }
-            if let Some(active) = &mut self.drag.active {
-                active.what = What::Swap { from, lifted: true };
-            }
-            self.surface_dirty = true;
         }
         if let Some(other) = self.window_id_under_pointer()
+            && !self.swaps_at_the_end(other)
             && self.core.swap_tiles(window, other)
         {
             self.after_core_change();
+        }
+        let landing = self.landing_of(window);
+        if let Some(active) = &mut self.drag.active {
+            let now = What::Swap {
+                from,
+                lifted: true,
+                landing,
+            };
+            self.surface_dirty |= active.what != now;
+            active.what = now;
         }
     }
 
@@ -497,7 +522,7 @@ impl HeadlessWaylandState {
             What::Split { grip, .. } if last || !self.layout_txn.is_pending() => {
                 self.split_step(&grip);
             }
-            What::Split { .. } | What::Swap { .. } => {}
+            What::Split { .. } | What::Swap { .. } | What::Tab { .. } => {}
         }
     }
 

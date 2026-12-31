@@ -32,6 +32,12 @@
 //! ]
 //! ```
 //!
+//! What shares one tile, as tabs, is named as in `sizes`:
+//!
+//! ```toml
+//! groups = [{ tabs = ["org.kde.kate", "~/Projects"], shown = "~/Projects" }]
+//! ```
+//!
 //! It names installed applications (by desktop-file id), files, folders and pages, never a
 //! command line, so starting one can do no more than the launcher and a file manager. The file
 //! is the user's own and never read from a project's folder: a project from somebody else must
@@ -116,6 +122,32 @@ pub struct SceneWorkspace {
     /// Files, folders and web pages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open: Vec<SceneItem>,
+    /// What shares one tile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<SceneGroup>,
+}
+
+/// Windows that share one tile, as tabs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneGroup {
+    /// In their order, named as in [`SceneWorkspace::sizes`]. A folder with two terminals may be
+    /// there twice.
+    pub tabs: Vec<String>,
+    /// The one of [`Self::tabs`] that is seen; the first if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+}
+
+/// Which tab something is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SceneTab {
+    /// The number of its group, from 0.
+    pub group: usize,
+    /// Its place among the tabs, from 0.
+    pub index: usize,
+    /// Whether it is the one that is seen.
+    pub shown: bool,
 }
 
 /// A file, folder or web page that a scene opens: one of [`Self::path`] and [`Self::page`].
@@ -181,6 +213,76 @@ impl SceneWorkspace {
             || self.open.iter().any(|item| item.text() == what)
     }
 
+    /// How often `what` opens here.
+    fn count_of(&self, what: &str) -> usize {
+        let programs = self.apps.iter().chain(&self.terminals);
+        let documents = self.open.iter().map(SceneItem::text);
+        programs
+            .map(String::as_str)
+            .chain(documents)
+            .filter(|&one| one == what)
+            .count()
+    }
+
+    /// Why [`Self::groups`] cannot be made.
+    fn group_problem(&self) -> Option<String> {
+        for group in &self.groups {
+            if group.tabs.len() < 2 {
+                return Some("a group needs two tabs or more".to_owned());
+            }
+            if let Some(shown) = &group.shown
+                && !group.tabs.contains(shown)
+            {
+                return Some(format!("{shown:?} is shown but is not among the tabs"));
+            }
+        }
+        let all = || self.groups.iter().flat_map(|group| &group.tabs);
+        let too_often = all().find(|&tab| {
+            let count = all().filter(|&other| other == tab).count();
+            count > self.count_of(tab)
+        })?;
+        Some(if self.has(too_often) {
+            format!("{too_often:?} is a tab more often than it opens on this workspace")
+        } else {
+            format!("{too_often:?} is not among what opens on this workspace")
+        })
+    }
+
+    /// The tab that the `nth` (from 0) of what is called `what` here is, if it is one.
+    #[must_use]
+    pub fn tab_of(&self, what: &str, nth: usize) -> Option<SceneTab> {
+        let tabs = self.groups.iter().enumerate().flat_map(|(group, one)| {
+            let shown = one.shown.as_ref().or_else(|| one.tabs.first());
+            let shown = one.tabs.iter().position(|tab| Some(tab) == shown);
+            let tabs = one.tabs.iter().enumerate();
+            tabs.map(move |(index, tab)| {
+                let shown = shown == Some(index);
+                (
+                    tab,
+                    SceneTab {
+                        group,
+                        index,
+                        shown,
+                    },
+                )
+            })
+        });
+        let mut meant = tabs.filter(|(tab, _)| *tab == what);
+        meant.nth(nth).map(|(_, tab)| tab)
+    }
+
+    /// The group that has the master area, if one has.
+    #[must_use]
+    pub fn master_group(&self) -> Option<usize> {
+        let master = self.master()?;
+        let name = if master == TERMINAL {
+            self.terminals.first()?
+        } else {
+            master
+        };
+        self.tab_of(name, 0).map(|tab| tab.group)
+    }
+
     /// The first field that is wrong, and why. `in_project`: the scene has a project.
     fn problem(&self, in_project: bool) -> Option<(&'static str, String)> {
         let bad = |field, reason: &str| Some((field, reason.to_owned()));
@@ -217,6 +319,9 @@ impl SceneWorkspace {
             if !self.has(what) {
                 return Some(("sizes", elsewhere(what)));
             }
+        }
+        if let Some(reason) = self.group_problem() {
+            return Some(("groups", reason));
         }
         let master = self.master.as_deref()?;
         let known = self.apps.iter().any(|app| app == master)
@@ -413,6 +518,43 @@ apps = ["brave-browser"]
 number = 4
 terminals = ["~", "/srv/prints"]
 "#;
+
+    #[test]
+    fn groups_are_told_apart_by_name_and_number() -> TestResult {
+        let with = |groups: &str| {
+            Scene::parse(&format!(
+                "name = \"x\"\n[[workspace]]\nnumber = 1\napps = [\"a\", \"b\"]\n\
+                 terminals = [\"~\", \"/srv\", \"~\"]\nmaster = \"terminal\"\ngroups = [{groups}]\n"
+            ))
+        };
+        let scene =
+            with("{ tabs = [\"b\", \"/srv\"] }, { tabs = [\"~\", \"a\", \"~\"], shown = \"a\" }")?;
+        assert_eq!(Scene::parse(&toml::to_string(&scene)?)?, scene);
+        let place = scene.workspaces.first().ok_or("no workspace")?;
+        let tab = |group, index, shown| {
+            Some(SceneTab {
+                group,
+                index,
+                shown,
+            })
+        };
+        assert_eq!(place.tab_of("b", 0), tab(0, 0, true));
+        assert_eq!(place.tab_of("~", 0), tab(1, 0, false));
+        assert_eq!(place.tab_of("a", 0), tab(1, 1, true));
+        assert_eq!(place.tab_of("~", 1), tab(1, 2, false));
+        assert_eq!(place.tab_of("~", 2), None);
+        assert_eq!(place.master_group(), Some(1));
+        for wrong in [
+            "{ tabs = [\"a\"] }",
+            "{ tabs = [\"a\", \"c\"] }",
+            "{ tabs = [\"a\", \"a\"] }",
+            "{ tabs = [\"a\", \"b\"] }, { tabs = [\"a\", \"~\"] }",
+            "{ tabs = [\"a\", \"b\"], shown = \"~\" }",
+        ] {
+            assert!(with(wrong).is_err(), "{wrong}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_scene_reads_and_writes() -> TestResult {

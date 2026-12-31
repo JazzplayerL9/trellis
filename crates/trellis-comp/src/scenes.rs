@@ -35,7 +35,7 @@ use trellis_proto::desktop_apps::{
     InstalledApp, application_dirs, find_app, find_app_for_file, list_apps,
 };
 use trellis_proto::runtime_paths::{verify_private_dir, write_private_atomic};
-use trellis_proto::scene::{self, Scene, SceneWorkspace, TERMINAL};
+use trellis_proto::scene::{self, Scene, SceneTab, SceneWorkspace, TERMINAL};
 
 use crate::ai_actions::{TERMINAL as APP_TERMINAL, app_command, app_env};
 use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component};
@@ -44,8 +44,8 @@ use crate::open_document::handler::Handlers;
 use crate::stay_awake::{read_capped, take_capped};
 use crate::tags::TagMask;
 use crate::terminal_app::RUNNER_PROGRAM;
-use crate::wayland_headless::HeadlessWaylandServer;
 use crate::wayland_headless::scene_windows::{SCENE_SCOPE_PREFIX, ScenePlace, Started, Wanted};
+use crate::wayland_headless::{HeadlessWaylandServer, HeadlessWaylandState};
 
 /// Name of the request file in `$XDG_RUNTIME_DIR/trellis`.
 pub const REQUEST_FILE: &str = "scene.request";
@@ -400,18 +400,14 @@ impl SceneServer {
                 .push(format!("{} is not installed", short(id)));
             return;
         };
-        let here = ScenePlace {
-            tags,
-            master: place.master() == Some(id),
-            size: place.size_of(id),
-        };
+        let state = server.state_mut();
+        let here = place_for(state, place, tags, (id, 0), told.may);
         let what = Wanted {
             id: id.to_owned(),
             names: app.window_names(),
             argv: app.argv.clone(),
         };
         let name = short(&app.name);
-        let state = server.state_mut();
         if let Some(window) = state.window_for_scene(&what, tags) {
             if told.may.arrange {
                 state.core.set_tile_share(window, here.share());
@@ -420,6 +416,9 @@ impl SceneServer {
                 state
                     .core
                     .settle_in_scene(window, here.tags, here.master, &[]);
+                if let Some(tab) = here.tab {
+                    state.gather_scene_tab(window, tab);
+                }
                 told.there.push(format!("{name} on {}", place.number));
             } else {
                 told.there.push(format!("{name} (not moved)"));
@@ -494,7 +493,6 @@ impl SceneServer {
                 core.set_tile_share(window, f32::from(place.size_of(folder)) / 100.0);
             }
         }
-        let master = place.master() == Some(TERMINAL);
         for (index, text) in place.terminals.iter().enumerate().skip(there) {
             let folder = scene.path_of(text, &self.home);
             if !folder.is_dir() {
@@ -507,11 +505,10 @@ impl SceneServer {
                     .push("no terminal program was found".to_owned());
                 return;
             };
-            let here = ScenePlace {
-                tags,
-                master: master && index == 0,
-                size: place.size_of(text),
-            };
+            let earlier = place.terminals.iter().take(index);
+            let nth = earlier.filter(|&other| other == text).count();
+            let mut here = place_for(server.state_mut(), place, tags, (text, nth), told.may);
+            here.master |= index == 0 && place.master() == Some(TERMINAL);
             let what = Wanted {
                 id: TERMINAL.to_owned(),
                 names: names.clone(),
@@ -525,13 +522,36 @@ impl SceneServer {
     }
 }
 
+/// Where the `nth` (from 0) of what is called `text` in `place` belongs.
+fn place_for(
+    state: &mut HeadlessWaylandState,
+    place: &SceneWorkspace,
+    tags: TagMask,
+    (text, nth): (&str, usize),
+    may: May,
+) -> ScenePlace {
+    let own = place.tab_of(text, nth).filter(|_| may.arrange);
+    let tab = own.and_then(|tab| {
+        let group = state.scene_group(tags, &place.groups.get(tab.group)?.tabs);
+        Some(SceneTab { group, ..tab })
+    });
+    let with_master = own.is_some_and(|tab| place.master_group() == Some(tab.group));
+    ScenePlace {
+        tags,
+        master: with_master || place.master() == Some(text),
+        size: place.size_of(text),
+        tab,
+    }
+}
+
 /// The windows a scene could have, in tiling order.
 fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
     let all = server.build_reload_checkpoint();
-    let windows = server.wm_state().windows;
+    // As the checkpoint counts them.
+    let windows = server.state().core.windows_with_tabs();
     // What a scene opened in the window at `slot`, if that is one of process `pid`.
     let by_scene = |slot: usize, pid: Option<i32>| {
-        let id = windows.get(slot)?.id;
+        let id = *windows.get(slot)?;
         let (app, what) = server.state().scene_item_of(id)?;
         let what = if what.starts_with('/') {
             save::Document::Path(what.into())
@@ -547,8 +567,14 @@ fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
             .as_deref()
             .and_then(crate::power_losses::session_folder)
             .unwrap_or(one.cwd);
-        let what = save::What::Terminal(folder);
-        (one.slot_index, one.tag_mask, one.floating, one.share, what)
+        let open = save::Open {
+            tag_mask: one.tag_mask,
+            what: save::What::Terminal(folder),
+            floating: one.floating,
+            share: one.share,
+            tab: one.tab,
+        };
+        (one.slot_index, open)
     });
     let apps = all.apps.into_iter().map(|one| {
         let mut args = one.argv;
@@ -561,18 +587,18 @@ fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
                 given: save::files_in(&args, one.cwd.as_deref()),
             },
         };
-        (one.slot_index, one.tag_mask, one.floating, one.share, what)
+        let open = save::Open {
+            tag_mask: one.tag_mask,
+            what,
+            floating: one.floating,
+            share: one.share,
+            tab: one.tab,
+        };
+        (one.slot_index, open)
     });
     let mut open: Vec<_> = terminals.chain(apps).collect();
-    open.sort_by_key(|(slot, ..)| *slot);
-    open.into_iter()
-        .map(|(_, tag_mask, floating, share, what)| save::Open {
-            tag_mask,
-            what,
-            floating,
-            share,
-        })
-        .collect()
+    open.sort_by_key(|(slot, _)| *slot);
+    open.into_iter().map(|(_, open)| open).collect()
 }
 
 /// Writes a menu entry for each usable scene in `scenes` below `runtime` and returns the
@@ -713,9 +739,9 @@ workspace. A scene is a file, ~/.config/trellis/scenes/NAME.toml.
   start NAME   Start one. What runs already is moved to its workspace, not
                opened again, and nothing is closed.
   save NAME    Make one of what is open now: programs, folders of terminals,
-               layouts, masters and sizes. With --replace over the one of that name,
-               which is kept as NAME.toml.old. With --project for the project in
-               FOLDER: also its files that programs were started with.
+               layouts, masters, groups and sizes. With --replace over the one of
+               that name, which is kept as NAME.toml.old. With --project for the
+               project in FOLDER: also its files that programs were started with.
 ";
 
 /// Runs `trellis-scene` with `args` (without the program name): what to print, and whether it

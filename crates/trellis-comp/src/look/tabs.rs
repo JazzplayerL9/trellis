@@ -26,7 +26,7 @@ pub const STRIP_HEIGHT: u32 = 24;
 /// Free space between the strip and its window, logical pixels.
 pub const STRIP_GAP: u32 = 4;
 /// Free space between two tabs, logical pixels.
-const BETWEEN: u32 = 4;
+pub const BETWEEN: u32 = 4;
 /// The largest text that fits, in points.
 const LARGEST_TEXT_PT: f32 = 11.0;
 /// More of a title is never looked at.
@@ -120,6 +120,17 @@ impl StripColors {
             urgent: color(&theme.urgent, &usual.urgent),
         }
     }
+}
+
+/// Where among `count` tabs a new one goes that is dropped at `x` on a strip `width` wide:
+/// between the two whose middles are to its left and right.
+#[must_use]
+pub fn slot_at(width: u32, count: usize, x: f64) -> usize {
+    let middle = |index: usize| {
+        let (start, wide) = tab_span(width, BETWEEN, count, index);
+        f64::from(start) + f64::from(wide) / 2.0
+    };
+    (0..count).filter(|&index| middle(index) < x).count()
 }
 
 /// Start and width of tab `index` of `count` in a strip `width` wide, with `between` free
@@ -256,6 +267,21 @@ mod tests {
     fn pixel(picture: &[u8], strip: &Strip, x: u32, y: u32) -> Option<[u8; 4]> {
         let at = usize::try_from((y * strip.width + x) * 4).ok()?;
         picture.get(at..at + 4)?.try_into().ok()
+    }
+
+    #[test]
+    fn a_dropped_tab_goes_between_the_middles() {
+        for (x, slot) in [
+            (-5.0, 0),
+            (40.0, 0),
+            (60.0, 1),
+            (140.0, 1),
+            (170.0, 2),
+            (999.0, 2),
+        ] {
+            assert_eq!(slot_at(204, 2, x), slot, "{x}");
+        }
+        assert_eq!(slot_at(100, 0, 50.0), 0);
     }
 
     #[test]

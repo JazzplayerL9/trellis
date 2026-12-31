@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 use smithay::reexports::wayland_server::Resource as _;
 
+use trellis_proto::scene::SceneTab;
+
 use super::HeadlessWaylandState;
 use crate::autostart::escape_unit_component;
 use crate::tags::TagMask;
@@ -69,6 +71,8 @@ pub struct ScenePlace {
     pub master: bool,
     /// Its share of the row or column it is tiled in, in percent of an equal one.
     pub size: u16,
+    /// Which tab it is there, with the number from `scene_group`.
+    pub tab: Option<SceneTab>,
 }
 
 impl ScenePlace {
@@ -99,8 +103,19 @@ struct Program {
     windows: Vec<u64>,
 }
 
+/// A group of tabs of a scene.
+#[derive(Debug)]
+struct TabGroup {
+    tags: TagMask,
+    tabs: Vec<String>,
+    /// The windows that came for it, each with its place among the tabs.
+    windows: Vec<(u64, usize)>,
+}
+
 /// The programs that scenes started.
 pub struct SceneWindows {
+    /// By number. Never taken out, but the same one is not there twice.
+    groups: Vec<TabGroup>,
     scope_of: ScopeLookup,
     programs: Vec<Program>,
     /// The scene whose shortcut was pressed, until [`crate::scenes::SceneServer`] takes it.
@@ -113,6 +128,7 @@ impl Default for SceneWindows {
             scope_of: Box::new(|pid| {
                 crate::ai_actions::scope_of_process_named(pid, SCENE_SCOPE_PREFIX)
             }),
+            groups: Vec::new(),
             programs: Vec::new(),
             asked: None,
         }
@@ -240,6 +256,37 @@ impl HeadlessWaylandState {
         });
     }
 
+    /// The number of the group with the tabs `names` on `tags`, the same one each time a scene is
+    /// started. So a program that is started again finds the others.
+    pub(crate) fn scene_group(&mut self, tags: TagMask, names: &[String]) -> usize {
+        let groups = &mut self.scene_windows.groups;
+        let known = groups
+            .iter()
+            .position(|one| one.tags == tags && one.tabs == names);
+        known.unwrap_or_else(|| {
+            groups.push(TabGroup {
+                tags,
+                tabs: names.to_vec(),
+                windows: Vec::new(),
+            });
+            groups.len().saturating_sub(1)
+        })
+    }
+
+    /// Puts window `id`, which is on its workspace, into one tile with the others of its group
+    /// that are there.
+    pub(crate) fn gather_scene_tab(&mut self, id: u64, tab: SceneTab) {
+        let Some(group) = self.scene_windows.groups.get_mut(tab.group) else {
+            return;
+        };
+        let core = &mut self.core;
+        group
+            .windows
+            .retain(|&(window, _)| window != id && core.has_window(window));
+        core.gather_tab(id, tab.index, tab.shown, &group.windows);
+        group.windows.push((id, tab.index));
+    }
+
     /// How many programs `id` were started for `tags` and have not opened a window yet.
     pub(crate) fn scene_windows_to_come(&self, id: &str, tags: TagMask) -> usize {
         let programs = self.scene_windows.programs.iter();
@@ -340,6 +387,9 @@ impl HeadlessWaylandState {
                 return;
             }
             self.core.settle_in_scene(id, tags, master, &one.windows);
+            if let Some(tab) = one.place.tab {
+                self.gather_scene_tab(id, tab);
+            }
         }
     }
 }
@@ -376,6 +426,7 @@ mod tests {
                 tags: TagMask::TAG_ONE,
                 master: true,
                 size: 100,
+                tab: None,
             },
             known_as: None,
             windows: Vec::new(),
@@ -401,6 +452,7 @@ mod tests {
         let mut windows = SceneWindows {
             scope_of: Box::new(|pid| (pid == 7).then(|| "slicer.scope".to_owned())),
             asked: None,
+            groups: Vec::new(),
             programs: vec![
                 program(app("slicer.scope"), "slicer", ago(PLACED_FOR)?),
                 program(app("web.scope"), "web", now),
@@ -439,6 +491,7 @@ mod tests {
         let mut windows = SceneWindows {
             scope_of: Box::new(|_| None),
             asked: None,
+            groups: Vec::new(),
             programs: vec![program(Started::Terminal(parent), "foot", Instant::now())],
         };
         let through_us = windows.find(Some(pid), "x", None);

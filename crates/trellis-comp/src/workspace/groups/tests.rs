@@ -472,3 +472,55 @@ fn a_group_comes_back_after_a_reload_in_any_order() -> Result<(), ProtoError> {
     }
     Ok(())
 }
+
+#[test]
+fn windows_of_a_scene_gather_in_any_order() -> Result<(), ProtoError> {
+    let mut core = core()?;
+    let beside = open(&mut core);
+    let (last, first, seen) = (open(&mut core), open(&mut core), open(&mut core));
+    let place = at(&core, last);
+    core.gather_tab(last, 2, false, &[]);
+    assert_eq!(tabs(&core, last), None, "a group of one");
+    core.gather_tab(first, 0, false, &[(last, 2)]);
+    assert_eq!(tabs(&core, last), Some((vec![first, last], last)));
+    core.gather_tab(seen, 1, true, &[(last, 2), (first, 0)]);
+    let all = Some((vec![first, seen, last], seen));
+    assert_eq!(tabs(&core, last), all);
+    assert_eq!(core.focused_window_id(), Some(seen));
+    assert_eq!(listed(&core).len(), 2);
+    assert_ne!(at(&core, seen), place, "no room for the strip");
+    // Started again, nothing changes.
+    core.gather_tab(first, 0, false, &[(last, 2), (seen, 1)]);
+    assert_eq!(tabs(&core, last), all);
+
+    // Not one that floats or that the user took to another tag.
+    core.focus_window(Some(beside));
+    let _ = core.toggle_floating();
+    core.gather_tab(beside, 3, true, &[(last, 2)]);
+    assert_eq!(tabs(&core, beside), None);
+    let away = open(&mut core);
+    core.settle_in_scene(away, TagMask::from_raw(4), false, &[]);
+    core.gather_tab(away, 3, true, &[(last, 2)]);
+    assert_eq!(tabs(&core, away), None);
+    Ok(())
+}
+
+#[test]
+fn tabs_change_places_and_windows_drop_between_them() -> Result<(), ProtoError> {
+    let mut core = core()?;
+    let (a, [b, c, d]) = one_and_three(&mut core);
+    assert!(core.move_tab(d, 0));
+    assert!(!core.move_tab(d, 0), "it is there already");
+    assert!(!core.move_tab(a, 0), "in no group");
+    assert_eq!(tabs(&core, d), Some((vec![d, b, c], d)));
+    assert!(core.move_tab(d, 9));
+    assert_eq!(tabs(&core, d), Some((vec![b, c, d], d)));
+    assert!(!core.drop_on_tabs(b, d, 0), "a tab already");
+    assert!(core.drop_on_tabs(a, d, 1));
+    assert_eq!(tabs(&core, d), Some((vec![b, a, c, d], a)));
+    assert_eq!(listed(&core), [a]);
+    assert!(core.lift_tab(a));
+    assert_eq!(tabs(&core, d), Some((vec![b, c, d], b)));
+    assert_eq!(listed(&core), [b, a]);
+    Ok(())
+}

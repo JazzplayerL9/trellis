@@ -123,6 +123,32 @@ fn a_new_window_fades_and_grows_in_around_its_centre() -> TestResult {
 }
 
 #[test]
+fn another_tab_is_there_at_once_and_a_tag_switch_still_slides() -> TestResult {
+    let start = Instant::now();
+    let mut motions = resting(start);
+    let tile = rect(0, 100);
+    let _ = motions.observe(start, 1, &[shown(1, tile)], false);
+    let _ = motions.observe(start + LEN, 1, &[shown(1, tile)], false);
+    // Tab 7 is new; then back to 1, then 1 closes and leaves 7 alone in a larger place.
+    motions.note_tabs([(1, true), (7, false)].into_iter(), |_| true);
+    let _ = motions.observe(start + LEN, 1, &[shown(7, tile)], false);
+    check(!motions.active(), "a new tab moves")?;
+    motions.note_tabs([(1, false), (7, true)].into_iter(), |_| true);
+    let _ = motions.observe(start + LEN, 1, &[shown(1, tile)], false);
+    check(!motions.active(), "a tab shown again moves")?;
+    motions.note_tabs(std::iter::empty(), |id| id == 7);
+    let _ = motions.close(start + LEN, 1, tile, "last frame");
+    let wide = rect(0, 200);
+    let _ = motions.observe(start + LEN, 1, &[shown(7, wide)], false);
+    check(motions.pose(7, wide).is_none(), "the uncovered tab moves")?;
+    // To another tag and back, a tab slides like any window.
+    motions.note_tabs(std::iter::once((7, false)), |_| true);
+    let _ = motions.observe(start + LEN, 2, &[], false);
+    let _ = motions.observe(start + LEN, 1, &[shown(7, wide)], false);
+    check(motions.pose(7, wide).is_some(), "no slide with its tag")
+}
+
+#[test]
 fn a_closed_window_fades_out_and_its_snapshot_is_freed_once() -> TestResult {
     let t0 = Instant::now();
     let mut m = resting(t0);

@@ -317,10 +317,11 @@ Hold `Super` and drag anywhere in a window.
 | | Left button | Right button |
 | :-- | :-- | :-- |
 | Floating window | Moves it. It sticks to the edges of the screen and the bar. | Resizes it at the nearest corner; near the middle of a side, only that side. |
-| Tiled window | Swaps it with the tile you drag it onto. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
+| Tiled window | Swaps it with the tile you drag it onto. With a group, once you let go; on the tabs of the group it becomes one of them. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
 
 A tiled window stays tiled. While you drag it, an outline shows the place it gets when you let
-go. In the one-window layout, and for a fullscreen window, dragging does
+go. A tab dragged off its strip, without `Super`, takes its window out of the group in the same
+way. In the one-window layout, and for a fullscreen window, dragging does
 nothing. Programs that draw their own title bar can be moved by it while they float.
 
 `Super+Shift+Space` floats the focused window, or puts it back into the tiling. In the floating
@@ -640,6 +641,7 @@ sizes = { "org.gnome.Calculator" = 50 }    # its part of its row or column, 100 
 [[workspace]]
 number = 4
 terminals = ["~", "~/Projects"]            # one terminal in each folder
+groups = [{ tabs = ["~", "~/Projects"], shown = "~/Projects" }]   # share one tile, as tabs; may be left out
 ```
 
 A scene can also belong to a project and open its files, folders and web pages. `lamp.toml`:
@@ -667,7 +669,7 @@ open = [
 - `with` is a desktop-file id, like those in `apps`. Without it, text, PDF, pictures and office files
   open in your default program, folders in your file manager and pages in your browser. Any other
   file needs `with`, because opening it may run something.
-- `master` and `sizes` name a file or page by its `path` or `page`, as written there.
+- `master`, `sizes` and the `tabs` of `groups` name a file or page by its `path` or `page`, as written there.
 - A file that is missing is named, and the rest starts. A file that is open already is not opened
   again if the scene opened it, or if its program was started with it. If you opened it from the
   program's own menu, Trellis cannot know; it is handed to the program once more.
@@ -683,7 +685,7 @@ open = [
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
-| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters and the sizes of the tiles. Not what runs in a terminal. |
+| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters, the groups and the sizes of the tiles. Not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`. |
 | `trellis-scene save --project ~/Projects/lamp Lamp` | A scene for that project: also the files and folders in it that programs were started with, for instance from your file manager. What a scene opened is saved in every case. |
 

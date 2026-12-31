@@ -229,6 +229,43 @@ fn check_saved_for_project(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -
 }
 
 /// A scene with a project opens its files, folder and page once each, where they belong.
+/// Two programs that are open and a terminal that is not, as tabs of one tile.
+fn check_groups(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    std::fs::write(
+        dir.join("scenes/tabs.toml"),
+        "name = \"Tabs\"\n[[workspace]]\nnumber = 5\napps = [\"web\", \"cad\"]\n\
+         terminals = [\"~\"]\ngroups = [{ tabs = [\"cad\", \"~\", \"web\"], shown = \"web\" }]\n",
+    )?;
+    let (cad, web) = (window_id(desk, "cad")?, window_id(desk, "web")?);
+    let tabs = || -> Result<_, String> {
+        let server = desk.server()?;
+        let core = &server.state().core;
+        let name = |id: &u64| core.window_app_id(*id).unwrap_or_default().to_owned();
+        let found = core.tabs_of(cad);
+        let found = found.map(|(all, shown)| (all.iter().map(name).collect::<Vec<_>>(), shown));
+        drop(server);
+        found.ok_or_else(|| "no group".to_owned())
+    };
+    for _ in 0..2 {
+        let told = command(desk, scenes, dir, &["start", "tabs"])??;
+        check(!told.contains("Did not work"), told)?;
+        wait_until("the terminal's tab", || Ok(tabs()?.0.len() == 3))?;
+        let now = tabs()?;
+        check(
+            now.0 == ["cad", "foot", "web"] && now.1 == web,
+            format!("{now:?}"),
+        )?;
+    }
+    let saved = command(desk, scenes, dir, &["save", "Tabs", "again"])??;
+    let folder = dir.join("scenes");
+    let groups = |id| -> Result<_, Box<dyn std::error::Error>> {
+        let scene = trellis_proto::scene::load(&folder, id)?;
+        let fifth = scene.workspaces.into_iter().find(|place| place.number == 5);
+        Ok(fifth.ok_or("no 5")?.groups)
+    };
+    check(groups("tabs")? == groups("tabs-again")?, saved)
+}
+
 fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
     let project = dir.join("home/Projects/lamp");
     std::fs::create_dir_all(&project)?;
@@ -411,6 +448,7 @@ fn inside() -> TestResult {
     check(refused.is_err(), "a pipe was read")?;
     check(starts().lines().count() == 2, starts())?;
     check_project(&mut desk, &mut scenes, &dir)?;
+    check_groups(&desk, &mut scenes, &dir)?;
     desk.close(&slicer)?;
     desk.close(&mine)?;
     Ok(())
