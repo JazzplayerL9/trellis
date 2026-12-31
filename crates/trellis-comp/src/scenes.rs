@@ -251,10 +251,11 @@ impl SceneServer {
         let core = &server.state().core;
         let (output, shown) = core.output_view(None).ok_or("There is no screen.")?;
         let show = (1..=9).find(|&number| TagMask::from_tag(number) == Some(shown));
-        let layout_of = |tags| Some(core.tag_arrangement(&output, tags)?.layout);
+        let arrangement_of = |tags| core.tag_arrangement(&output, tags);
         let apps = list_apps(&self.app_dirs);
         let open = open_windows(server);
-        let (scene, problems) = save::scene_of(name, &open, show, layout_of, &apps, &self.home);
+        let (scene, problems) =
+            save::scene_of(name, &open, show, arrangement_of, &apps, &self.home);
         if scene.workspaces.is_empty() {
             return Err("Nothing is open that a scene could start.".to_owned());
         }
@@ -309,6 +310,14 @@ impl SceneServer {
                 && !server.state_mut().core.set_layout_of(&output, tags, layout)
             {
                 told.problems.push(format!("there is no layout {layout}"));
+            }
+            if may.arrange && (place.master_size.is_some() || place.masters.is_some()) {
+                server.state_mut().core.arrange_tags(
+                    &output,
+                    tags,
+                    place.master_size,
+                    place.masters,
+                );
             }
             for app in &place.apps {
                 self.app(server, app, place, tags, &mut told);
@@ -610,7 +619,7 @@ workspace. A scene is a file, ~/.config/trellis/scenes/NAME.toml.
   start NAME   Start one. What runs already is moved to its workspace, not
                opened again, and nothing is closed.
   save NAME    Make one of what is open now: programs, folders of terminals,
-               layouts and masters. With --replace over the one of that name,
+               layouts, masters and their size. With --replace over the one of that name,
                which is kept as NAME.toml.old.
 ";
 

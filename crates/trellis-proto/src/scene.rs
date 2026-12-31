@@ -9,6 +9,7 @@
 //! [[workspace]]
 //! number = 1
 //! layout = "monocle"                           # optional
+//! master_size = 60                             # percent of the screen; optional
 //! apps = ["com.orcaslicer.OrcaSlicer", "org.gnome.Calculator"]
 //! master = "com.orcaslicer.OrcaSlicer"         # the first one if left out
 //!
@@ -70,6 +71,13 @@ pub struct SceneWorkspace {
     /// Its layout; unchanged if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<LayoutId>,
+    /// How much of the screen the master area takes, in percent: its width, or its height where
+    /// the layout puts it above or below the others. Unchanged if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_size: Option<u8>,
+    /// How many windows share the master area. Unchanged if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masters: Option<u8>,
     /// Desktop-file ids of applications.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<String>,
@@ -139,6 +147,18 @@ impl Scene {
             if !seen.insert(place.number) {
                 let reason = format!("workspace {} is there twice", place.number);
                 return Err(wrong(field("number"), reason));
+            }
+            if place
+                .master_size
+                .is_some_and(|size| !(10..=90).contains(&size))
+            {
+                return Err(wrong(field("master_size"), "a percentage from 10 to 90"));
+            }
+            if place
+                .masters
+                .is_some_and(|count| !(1..=16).contains(&count))
+            {
+                return Err(wrong(field("masters"), "1 to 16 windows"));
             }
             if let Some(app) = place.apps.iter().find(|app| !is_app_id(app)) {
                 let reason = format!(
@@ -298,6 +318,14 @@ terminals = ["~", "/srv/prints"]
             ),
             (PRINTING.replace("3D printing", "a\\nb"), "name"),
             (PRINTING.replace("show = 1", "show = 10"), "show"),
+            (
+                with("number = 1\nterminals = [\"~\"]\nmaster_size = 95"),
+                "workspace[0].master_size",
+            ),
+            (
+                with("number = 1\nterminals = [\"~\"]\nmasters = 0"),
+                "workspace[0].masters",
+            ),
             (
                 PRINTING.replace("number = 2", "number = 1"),
                 "workspace[1].number",

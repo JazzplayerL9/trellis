@@ -561,6 +561,8 @@ number = 1
 apps = ["com.orcaslicer.OrcaSlicer", "org.gnome.Calculator"]
 master = "com.orcaslicer.OrcaSlicer"       # has the master area; default: the first program
 layout = "tile"                            # may be left out
+master_size = 60                           # percent of the screen, 10 to 90; may be left out
+masters = 1                                # windows that share the master area; may be left out
 
 [[workspace]]
 number = 4
@@ -571,7 +573,7 @@ terminals = ["~", "~/Projects"]            # one terminal in each folder
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
-| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts and the masters. Not the documents, and not what runs in a terminal. |
+| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters and the size of the master area. Not the documents, and not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`. |
 
 The launcher (`Super+R`) lists them too, as "Scene: 3D printing". A scene can have a shortcut, by the

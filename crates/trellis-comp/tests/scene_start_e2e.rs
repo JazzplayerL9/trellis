@@ -107,6 +107,18 @@ fn check_focus_and_layout(desk: &Scene) -> TestResult {
 }
 
 fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    // With another size of the master area on a workspace out of sight.
+    let output = desk.server()?.state().core.output_view(None);
+    let (output, _) = output.ok_or("no screen")?;
+    let third = TagMask::from_tag(3).ok_or("no 3")?;
+    let resize = |to| -> Result<bool, String> {
+        let mut server = desk.server()?;
+        Ok(server
+            .state_mut()
+            .core
+            .arrange_tags(&output, third, Some(to), None))
+    };
+    check(resize(70)?, "not resized")?;
     // Saved, it is the same scene, with what was opened since.
     let saved = command(desk, scenes, dir, &["save", "My", "Print"])??;
     check(saved.starts_with("Saved as my-print\n  1: slicer"), &saved)?;
@@ -133,7 +145,8 @@ fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Pat
     check(twice.is_err(), "saved over the first one")?;
     let again = command(desk, scenes, dir, &["start", "my-print"])??;
     check(!again.contains("Starting:"), again)?;
-    // By its shortcut: the workspace it shows is back.
+    // By its shortcut: the workspace it shows and the size are back.
+    check(resize(40)?, "not resized")?;
     let shown = || -> Result<_, String> { Ok(desk.server()?.state().core.output_view(None)) };
     desk.server()?
         .state_mut()
@@ -145,6 +158,11 @@ fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Pat
     check(
         shown()?.is_some_and(|(_, tags)| tags == TagMask::TAG_ONE),
         "the shortcut did nothing",
+    )?;
+    let now = desk.server()?.state().core.tag_arrangement(&output, third);
+    check(
+        now.is_some_and(|now| (now.mfact - 0.7).abs() < 0.001),
+        "the size of the master area",
     )?;
     Ok(())
 }

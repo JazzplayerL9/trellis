@@ -15,12 +15,12 @@ use std::fs::OpenOptions;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use trellis_proto::LayoutId;
 use trellis_proto::desktop_apps::InstalledApp;
 use trellis_proto::scene::{Scene, SceneWorkspace, TERMINAL};
 
 use super::short;
 use crate::tags::TagMask;
+use crate::workspace::TagLayoutState;
 
 /// What stands above a saved scene.
 const HEADER: &str = "\
@@ -51,7 +51,7 @@ pub(super) fn scene_of(
     name: &str,
     open: &[Open],
     show: Option<u8>,
-    layout_of: impl Fn(TagMask) -> Option<LayoutId>,
+    arrangement_of: impl Fn(TagMask) -> Option<TagLayoutState>,
     apps: &[InstalledApp],
     home: &Path,
 ) -> (Scene, Vec<String>) {
@@ -64,6 +64,8 @@ pub(super) fn scene_of(
         let mut place = SceneWorkspace {
             number,
             layout: None,
+            master_size: None,
+            masters: None,
             apps: Vec::new(),
             terminals: Vec::new(),
             master: None,
@@ -101,7 +103,11 @@ pub(super) fn scene_of(
         if place.apps.is_empty() && place.terminals.is_empty() {
             continue;
         }
-        place.layout = layout_of(tags);
+        if let Some(now) = arrangement_of(tags) {
+            place.layout = Some(now.layout);
+            place.master_size = percent(now.mfact);
+            place.masters = Some(now.nmaster).filter(|count| (1..=16).contains(count));
+        }
         workspaces.push(place);
     }
     problems.dedup();
@@ -111,6 +117,14 @@ pub(super) fn scene_of(
         workspaces,
     };
     (scene, problems)
+}
+
+/// A master share as a scene has it.
+fn percent(share: f32) -> Option<u8> {
+    (10..=90_u8).min_by(|a, b| {
+        let off = |pct: &u8| (f32::from(*pct) / 100.0 - share).abs();
+        off(a).total_cmp(&off(b))
+    })
 }
 
 fn first_tag(mask: u16) -> Option<TagMask> {
@@ -213,6 +227,8 @@ pub(super) fn write(dir: &Path, id: &str, scene: &Scene, replace: bool) -> Resul
 mod tests {
     use trellis_test_support::scratch::ScratchDir;
 
+    use trellis_proto::LayoutId;
+
     use super::*;
 
     fn app(id: &str, class: Option<&str>, program: &str) -> InstalledApp {
@@ -268,16 +284,22 @@ mod tests {
             window(0b1000, "unknown", "/usr/bin/flatpak"),
             window(0b1_0000, "web-browser", "x"),
         ];
-        let layout = |tags: TagMask| (tags.bits() == 0b10).then_some(LayoutId::MONOCLE);
+        let arranged = |tags: TagMask| {
+            (tags.bits() == 0b10).then_some(TagLayoutState {
+                layout: LayoutId::MONOCLE,
+                mfact: 0.649_999,
+                nmaster: 2,
+            })
+        };
         let home = Path::new("/home/a");
-        let (scene, problems) = scene_of(" Work ", &open, Some(2), layout, &apps, home);
+        let (scene, problems) = scene_of(" Work ", &open, Some(2), arranged, &apps, home);
         scene.validate()?;
         let expected = Scene::parse(
             "name = \"Work\"\nshow = 2\n\
              [[workspace]]\nnumber = 1\napps = [\"org.slicer\"]\nterminals = [\"~/work\"]\n\
              master = \"terminal\"\n\
              [[workspace]]\nnumber = 2\napps = [\"web\"]\nmaster = \"web\"\n\
-             layout = \"monocle\"\n\
+             layout = \"monocle\"\nmaster_size = 65\nmasters = 2\n\
              [[workspace]]\nnumber = 4\napps = [\"cad\"]\nterminals = [\"~\", \"/srv\"]\n\
              master = \"cad\"\n",
         )?;
