@@ -24,8 +24,9 @@
 //!
 //! # Gaps give way
 //! If a window gets less than its least size, the gaps are halved, and then left out, if that is
-//! enough for it. The same if one would be smaller than `SMALLEST`. sway does this with the
-//! second rule alone (`sway/tree/arrange.c`; behaviour only). Where it would not help, the gaps stay.
+//! not enough for it. The same if one would be smaller than `SMALLEST`. sway does this with the
+//! second rule alone (`sway/tree/arrange.c`; behaviour only). Where the windows do not fit even
+//! then, the gaps stay out: they must not come back as more windows are opened.
 //!
 //! # The answer is checked
 //! A wrong number of rectangles, an empty one or one that is nowhere on the output: the answer
@@ -319,7 +320,7 @@ impl Registry {
                 outer: less(gaps.outer),
             };
             let next = self.arrange_once(id, &Request { gaps, ..*request });
-            if next.problem.is_none() && good(&next) > how_good {
+            if next.problem.is_none() && good(&next) >= how_good {
                 how_good = good(&next);
                 best = next;
             }
@@ -664,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn gaps_give_way_only_where_that_helps() {
+    fn gaps_give_way_as_far_as_the_windows_need() {
         let (params, memory) = (Params::default(), Memory::default());
         let gaps = Gaps {
             inner: 40,
@@ -682,7 +683,30 @@ mod tests {
         assert_eq!(left_edge(900), Some(40), "2 x 900 + 3 x 40 is all there is");
         assert_eq!(left_edge(910), Some(20));
         assert_eq!(left_edge(960), Some(0));
-        assert_eq!(left_edge(961), Some(40), "too large even without gaps");
+        assert_eq!(left_edge(961), Some(0), "too large even without gaps");
+    }
+
+    #[test]
+    fn gaps_never_come_back_as_windows_are_opened() -> Result<(), LayoutIdError> {
+        let (params, memory) = (Params::default(), Memory::default());
+        let gaps = Gaps {
+            inner: 40,
+            outer: 40,
+        };
+        for id in ["tile", "columns", "rows"] {
+            let mut last = 40;
+            for count in 1..=60 {
+                let tiles = tiles(count);
+                let asked = request(&tiles, &params, &memory, gaps);
+                let arranged = Registry::builtin().arrange(LayoutId::parse(id)?, &asked);
+                let edge = arranged.rects.iter().map(|rect| rect.x).min();
+                let edge = edge.unwrap_or_default() - WORK.x;
+                assert!(edge <= last, "{id}: {edge} after {last} with {count}");
+                last = edge;
+            }
+            assert_eq!(last, 0, "{id}");
+        }
+        Ok(())
     }
 
     #[test]
