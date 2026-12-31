@@ -83,6 +83,14 @@ struct Cli {
     #[arg(long, requires = "drm")]
     clip_fd: Option<i32>,
 
+    /// Internal: where to tell `--session` whether the screen is locked (requires `--drm`).
+    #[arg(long, requires = "drm")]
+    guard_fd: Option<i32>,
+
+    /// Internal: the compositor before this one crashed, and what to put back.
+    #[arg(long, requires = "guard_fd")]
+    after_crash: Option<trellis_comp::crash_recovery::AfterCrash>,
+
     /// Modifier key for `--nested` mode (defaults to `alt` to avoid fighting host `Super`).
     #[arg(long, value_enum, default_value_t = NestedModArg::Alt)]
     nested_mod: NestedModArg,
@@ -339,6 +347,47 @@ async fn main() -> ExitCode {
     }
 }
 
+/// `--drm`: the compositor on real screens, until a logout or a reload.
+#[cfg(feature = "drm-libseat")]
+fn run_drm(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let runtime_dir = resolve_runtime_dir(cli.runtime_dir, None)?;
+    let inherited = cli
+        .wayland_fd
+        .map(trellis_comp::session_wrapper::adopt_inherited_listener)
+        .transpose()?;
+    let clip_channel = cli
+        .clip_fd
+        .map(trellis_comp::session_wrapper::adopt_inherited_socket)
+        .transpose()?;
+    let guard_channel = cli
+        .guard_fd
+        .map(trellis_comp::session_wrapper::adopt_inherited_socket)
+        .transpose()?;
+    let user_cfg = if cli.after_crash.is_some_and(|after| after.safe_mode) {
+        TrellisConfig::default()
+    } else {
+        load_config_or_default(default_user_config_path().as_deref())
+    };
+    let exit = trellis_comp::wayland_drm::run_drm_session(
+        &runtime_dir,
+        &cli.wayland_display,
+        &user_cfg,
+        cli.scale,
+        trellis_comp::wayland_drm::Inherited {
+            listener: inherited,
+            clip_channel,
+            guard_channel,
+            after_crash: cli.after_crash,
+        },
+    )?;
+    Ok(match exit {
+        trellis_comp::wayland_drm::SessionExit::Logout => ExitCode::SUCCESS,
+        trellis_comp::wayland_drm::SessionExit::Reload => {
+            ExitCode::from(trellis_comp::reload::EXIT_CODE_RELOAD)
+        }
+    })
+}
+
 async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
@@ -378,32 +427,7 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if cli.drm {
         #[cfg(feature = "drm-libseat")]
         {
-            let runtime_dir = resolve_runtime_dir(cli.runtime_dir, None)?;
-            let inherited = cli
-                .wayland_fd
-                .map(trellis_comp::session_wrapper::adopt_inherited_listener)
-                .transpose()?;
-            let clip_channel = cli
-                .clip_fd
-                .map(trellis_comp::session_wrapper::adopt_inherited_socket)
-                .transpose()?;
-            let user_cfg = load_config_or_default(default_user_config_path().as_deref());
-            let exit = trellis_comp::wayland_drm::run_drm_session(
-                &runtime_dir,
-                &cli.wayland_display,
-                &user_cfg,
-                cli.scale,
-                trellis_comp::wayland_drm::Inherited {
-                    listener: inherited,
-                    clip_channel,
-                },
-            )?;
-            return Ok(match exit {
-                trellis_comp::wayland_drm::SessionExit::Logout => ExitCode::SUCCESS,
-                trellis_comp::wayland_drm::SessionExit::Reload => {
-                    ExitCode::from(trellis_comp::reload::EXIT_CODE_RELOAD)
-                }
-            });
+            return run_drm(cli);
         }
         #[cfg(not(feature = "drm-libseat"))]
         {

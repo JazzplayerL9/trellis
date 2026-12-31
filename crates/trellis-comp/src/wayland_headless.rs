@@ -139,6 +139,7 @@ use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 mod bar_request;
 mod command_terminal;
 mod content;
+mod crash_guard;
 mod daylight_state;
 mod dialogs;
 mod frame_pacing;
@@ -450,6 +451,8 @@ pub struct HeadlessWaylandState {
     lock_surfaces: Vec<LockSurface>,
     /// Whether an `ext-session-lock-v1` lock is currently active (fail-closed until unlock).
     session_locked: bool,
+    /// Tells the session's process what guards the user ([`crash_guard`]).
+    guard: crash_guard::GuardState,
     /// Held shortcut keys and the `Super+Tab` cycle; see `window_keys`.
     window_keys: window_keys::WindowKeyState,
     /// The keyboard shortcuts in effect.
@@ -533,9 +536,7 @@ impl HeadlessWaylandState {
         output_scale: u32,
     ) -> Result<Self, HeadlessError> {
         let scale = output_scale.clamp(1, 4);
-        let logical_width = (phys_width / scale).max(1);
-        let logical_height = (phys_height / scale).max(1);
-
+        let (logical_width, logical_height) = logical_size(phys_width, phys_height, scale);
         let core = new_headless_core(config, logical_width, logical_height)?;
 
         let compositor_state = CompositorState::new::<Self>(dh);
@@ -546,7 +547,6 @@ impl HeadlessWaylandState {
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
-
         let output = create_headless_output(dh, phys_width, phys_height, scale);
 
         Ok(Self {
@@ -602,6 +602,7 @@ impl HeadlessWaylandState {
             popups: PopupManager::default(),
             lock_surfaces: Vec::new(),
             session_locked: false,
+            guard: crash_guard::GuardState::default(),
             window_keys: window_keys::WindowKeyState::default(),
             confirmed_lock: None,
             lock_surface_committed: false,
@@ -750,6 +751,7 @@ impl HeadlessWaylandState {
         // Clears only the ScreenLock trigger; any independent UserHotkey blackout & clipboard
         // mask remain strictly preserved inside PrivacyGate.
         let _ = self.core.privacy_gate_mut().set_screen_locked(false);
+        self.lock_is_over();
         // Re-arm inactivity tracking on unlock (e.g., after fingerprint unlock with no keyboard events).
         self.idle_tracker.last_input_activity = Instant::now();
         self.idle_tracker.lock_triggered = false;
@@ -2852,6 +2854,11 @@ struct IdleNotificationEntry {
     ignore_inhibit: bool,
 }
 
+/// The size in logical pixels, never empty.
+fn logical_size(width: u32, height: u32, scale: u32) -> (u32, u32) {
+    ((width / scale).max(1), (height / scale).max(1))
+}
+
 /// Builds the tiling core with its single logical output.
 fn new_headless_core(
     config: TrellisConfig,
@@ -2974,6 +2981,7 @@ pub struct HeadlessWaylandServer {
     chat_panel: chat_panel::ChatPanelLink,
     /// Program that locks the session, and the power menu's state.
     locker_program: PathBuf,
+    crash_guard: crash_guard::CrashGuard,
     power_menu: power_menu::PowerMenuLink,
     /// The list of shortcuts, while it is open.
     key_sheet: key_sheet::KeySheetLink,
@@ -3114,6 +3122,7 @@ impl HeadlessWaylandServer {
             shpool_program: PathBuf::from("shpool"),
             chat_panel: chat_panel::ChatPanelLink::default(),
             locker_program: PathBuf::from("trellis-shell"),
+            crash_guard: crash_guard::CrashGuard::default(),
             power_menu: power_menu::PowerMenuLink::default(),
             key_sheet: key_sheet::KeySheetLink::default(),
             clipboard_list: clipboard_list::ClipboardListLink::default(),
@@ -3686,20 +3695,25 @@ impl HeadlessWaylandServer {
             .and_then(crate::xwayland_bridge::TrackedX11Window::process)
     }
 
+    /// Switches Privacy Blackout, or only the mask that follows one, on again.
+    const fn restore_privacy(&mut self, blackout: bool, clipboard_masked: bool) {
+        let gate = self.state.core.privacy_gate_mut();
+        if blackout {
+            if !gate.is_active() {
+                let _ = gate.toggle_user_hotkey();
+            }
+        } else if clipboard_masked && !gate.state().clipboard_masked {
+            // The mask is what is left of a blackout.
+            let _ = gate.toggle_user_hotkey();
+            let _ = gate.toggle_user_hotkey();
+        }
+    }
+
     /// Applies a [`ReloadCheckpoint`] captured moments before an in-session compositor reload:
     /// restores tag/layout state, re-engages Privacy Blackout fail-closed if it was active,
     /// and re-launches saved terminals and GUI apps in their exact pre-reload slots and tags.
     pub fn apply_reload_checkpoint(&mut self, ckpt: &ReloadCheckpoint) {
-        let gate = self.state.core.privacy_gate_mut();
-        if ckpt.user_privacy_blackout {
-            if !gate.is_active() {
-                let _ = gate.toggle_user_hotkey();
-            }
-        } else if ckpt.clipboard_masked && !gate.state().clipboard_masked {
-            // Preserve post-blackout clipboard mask across reload by toggling cleanly.
-            let _ = gate.toggle_user_hotkey();
-            let _ = gate.toggle_user_hotkey();
-        }
+        self.restore_privacy(ckpt.user_privacy_blackout, ckpt.clipboard_masked);
 
         self.state.core.restore_output_view(
             TagMask::from_raw(ckpt.selected_tags),
@@ -4200,6 +4214,7 @@ impl HeadlessWaylandServer {
         if self.spawns_frozen || self.state.is_session_locked() {
             return;
         }
+        self.state.want_lock();
         let locker = self.locker_program.clone();
         if !self.spawn_locker_binary(&locker) {
             warn!("falling back to trellis-safe-shell --lock after primary locker spawn failure");
@@ -4556,6 +4571,7 @@ impl HeadlessWaylandServer {
         self.drop_copies_of_closed_programs();
         self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
+        self.tend_crash_guard(Instant::now());
         if let Some(hint) = &mut self.locked_hint {
             hint.sync(self.state.is_session_locked(), Instant::now());
         }

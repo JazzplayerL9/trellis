@@ -266,6 +266,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | :-- | :-- |
 | Tiling, tags, window rules, X11 apps, clipboard | Used daily |
 | Bar, launcher, live settings, volume and brightness keys | Used daily |
+| After a crash of the compositor another one starts, locked if the screen was locked; default settings after the second crash | Tested, not yet used on hardware; new |
 | `trellis-reload`, terminals that survive it | Used daily |
 | Lock screen with password and fingerprint, idle lock | Used daily |
 | Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit, times and the cup's clicks are only tested |

@@ -113,7 +113,7 @@ With `trellis-comp --drm` the colour is set in the display's gamma table: screen
 screen capture stay neutral, the lock screen is warm too, and an idle screen costs nothing. A
 display without a gamma table is drawn warm instead (`trellis-night status` says which), which
 costs a little on every frame. Logging out sets the screen back to neutral. After a crash of
-the compositor the screen stays warm until Trellis or another desktop starts. In a window on
+the compositor the screen stays warm until Trellis has started again. In a window on
 another desktop (`--nested`) the night light does nothing.
 
 ## Display
@@ -323,7 +323,16 @@ window or a terminal. A program that blocks sleep or shutdown (`systemd-inhibit 
 respected, and the menu says which one it is.
 
 With `power_button_menu = false`, and on another virtual terminal, `systemd-logind` decides
-(`HandlePowerKey=` in `logind.conf`). It also does if Trellis crashes.
+(`HandlePowerKey=` in `logind.conf`). It also does in the moment after a crash of Trellis.
+
+## After a crash
+If the compositor crashes, `trellis-session` starts another one. Terminals come back with what runs in
+them. Programs that can connect again (many Qt 6 programs) stay; others end, as with every Wayland
+desktop. A screen that was locked is locked again, and so is one that was about to lock; Privacy Blackout
+stays on. A notification says what happened, and `journalctl --user -b` has the details.
+
+The second crash within ten minutes brings the default settings, in case yours are the cause. Your file
+is not changed: `Super+Ctrl+R` loads it again, and so does saving it. The third ends the session.
 
 ## Window rules
 
