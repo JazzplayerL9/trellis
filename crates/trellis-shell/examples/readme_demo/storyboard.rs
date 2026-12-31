@@ -20,6 +20,10 @@ pub enum Clip {
     Scenes,
     /// Tiles change places, by keyboard and by mouse.
     Tiles,
+    /// From window to window, the last used first.
+    Switch,
+    /// Tiles get larger and smaller by keyboard, and equal again.
+    Sizes,
     /// The windows go away and come back.
     Desktop,
     /// The list of shortcuts, and a search in it.
@@ -52,6 +56,8 @@ impl Clip {
             Self::Layouts => layouts(desk),
             Self::Scenes => scenes(desk),
             Self::Tiles => tiles(desk),
+            Self::Switch => switch(desk),
+            Self::Sizes => sizes(desk),
             Self::Desktop => desktop(desk),
             Self::Keys => keys(desk),
         }
@@ -136,6 +142,55 @@ fn tiles(desk: &mut Desk) -> Result<(), AnyError> {
     desk.rest(1200);
     desk.reel.caption("")?;
     desk.rest(900);
+    Ok(())
+}
+
+fn switch(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["cad", "browser", "slicer"])?;
+    desk.rest(900);
+    for words in [
+        "Super + Tab   the window before",
+        "Super + Tab   and back again",
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER, KeySymbol::Tab)?;
+        desk.rest(1200);
+    }
+    let words = "hold Super, tap Tab   through all windows";
+    desk.hold_and_tap(words, KeySymbol::Tab, 3, 800)?;
+    desk.rest(900);
+    desk.reel.caption("")?;
+    desk.rest(700);
+    Ok(())
+}
+
+fn sizes(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["cad", "browser", "slicer"])?;
+    desk.rest(900);
+    let (wider, taller) = (
+        "Super + Ctrl + \u{2192}   wider",
+        "Super + Ctrl + \u{2193}   taller",
+    );
+    for (words, key) in [
+        (wider, KeySymbol::Right),
+        (wider, KeySymbol::Right),
+        (wider, KeySymbol::Right),
+        (taller, KeySymbol::Down),
+        (taller, KeySymbol::Down),
+        (taller, KeySymbol::Down),
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER_CTRL, key)?;
+        desk.rest(350);
+    }
+    desk.rest(700);
+    for words in [
+        "Super + Ctrl + E   the column shared equally",
+        "Super + Ctrl + E   again: the master as before",
+    ] {
+        desk.shortcut(words, KeyModifiers::SUPER_CTRL, KeySymbol::Letter('e'))?;
+        desk.rest(1200);
+    }
+    desk.reel.caption("")?;
+    desk.rest(700);
     Ok(())
 }
 

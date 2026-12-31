@@ -52,11 +52,19 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 ![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
 
 <details>
-<summary><b>More clips:</b> moving tiles, showing the desktop, the list of shortcuts</summary>
+<summary><b>More clips:</b> moving and resizing tiles, switching windows, showing the desktop, the list of shortcuts</summary>
 
 Tiles change places by keyboard and by mouse:
 
 ![Super and an arrow key moves the focus, with Shift the window changes places, Super+L makes the master area wider, and dragging with Super held puts a window in the place of another.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/tiles.webp)
+
+Tiles get larger and smaller by keyboard, and equal again:
+
+![Super+Ctrl and an arrow key makes the window wider and then taller. Super+Ctrl+E gives all windows of its column the same height, and pressed again puts the master area back to its usual width.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/sizes.webp)
+
+From window to window:
+
+![Super+Tab goes to the window used before, and back. With Super held, each Tab goes one window further.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/switch.webp)
 
 Show the desktop, and get everything back:
 

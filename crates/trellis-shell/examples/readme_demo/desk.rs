@@ -200,6 +200,25 @@ impl Desk {
         Ok(())
     }
 
+    /// Keeps Super down and taps `key` `times`, with `ms` milliseconds after each.
+    pub fn hold_and_tap(
+        &self,
+        words: &str,
+        key: KeySymbol,
+        times: usize,
+        ms: u64,
+    ) -> Result<(), AnyError> {
+        self.reel.caption(words)?;
+        self.rest(250);
+        self.lock()?.inject_evdev_key(SUPER, true)?;
+        for _ in 0..times {
+            self.lock()?.simulate_key(KeyModifiers::SUPER, key)?;
+            self.rest(ms);
+        }
+        self.lock()?.inject_evdev_key(SUPER, false)?;
+        Ok(())
+    }
+
     /// Where the bar has the picture of the layout.
     pub fn layout_picture(&self) -> Result<(i32, i32), AnyError> {
         let snapshot = StateSnapshot {
