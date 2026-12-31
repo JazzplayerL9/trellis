@@ -3660,8 +3660,8 @@ impl HeadlessWaylandServer {
     /// Resolves the owning process ID of a managed window for reload checkpointing.
     ///
     /// Wayland toplevels use the client socket's `SO_PEERCRED` PID. `XWayland` windows cannot
-    /// (their Wayland client is `Xwayland` itself, which must never be relaunched), so they use
-    /// the X11 `_NET_WM_PID` property instead; windows without it are skipped.
+    /// (their Wayland client is `Xwayland` itself, which must never be relaunched), so the X
+    /// server says whose they are. Many programs, games above all, set no `_NET_WM_PID`.
     fn client_pid_for_window(&self, window_id: u64) -> Option<i32> {
         if let Some(tracked) = self
             .state
@@ -3683,8 +3683,7 @@ impl HeadlessWaylandServer {
             .x11_windows
             .values()
             .find(|x| x.window_id == Some(window_id))
-            .and_then(|x| x.surface.pid())
-            .and_then(|pid| i32::try_from(pid).ok())
+            .and_then(crate::xwayland_bridge::TrackedX11Window::process)
     }
 
     /// Applies a [`ReloadCheckpoint`] captured moments before an in-session compositor reload:

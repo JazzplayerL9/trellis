@@ -605,6 +605,10 @@ fn an_x11_window_the_ai_opened_does_not_take_the_focus() -> TestResult {
         let mapped = fx.pump_until(Duration::from_secs(10), |s| probe_count(s) == count)?;
         assert!(mapped, "windows = {}", fx.windows_debug());
         assert_eq!(focused(&fx)? == users_own, scope.is_some(), "{scope:?}");
+        // Whose window it is, for a note about it and for a reload.
+        let pid = windows.last().map(|child| child.0.id());
+        let known = fx.server()?.wm_state().windows;
+        assert!(known.iter().any(|win| win.pid == pid), "{pid:?}: {known:?}");
     }
     Ok(())
 }

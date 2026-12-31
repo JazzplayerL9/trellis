@@ -42,6 +42,17 @@ pub struct TrackedX11Window {
     pub surface: X11Surface,
     /// `true` for unmanaged X11 override-redirect windows (context menus, dropdowns, tooltips).
     pub override_redirect: bool,
+    /// The process behind it ([`client_pid`]), asked for once, when it maps.
+    pub pid: Option<i32>,
+}
+
+impl TrackedX11Window {
+    /// The process behind it: as the X server knows it, or else as the window says.
+    #[must_use]
+    pub fn process(&self) -> Option<i32> {
+        let said = || i32::try_from(self.surface.pid()?).ok();
+        self.pid.or_else(said)
+    }
 }
 
 /// A second connection to `Xwayland` that reads `_NET_WM_STATE` of windows about to map.
@@ -402,6 +413,7 @@ impl XwmHandler for HeadlessWaylandState {
                 window_id: None,
                 surface: window,
                 override_redirect: false,
+                pid: None,
             },
         );
     }
@@ -414,6 +426,7 @@ impl XwmHandler for HeadlessWaylandState {
                 window_id: None,
                 surface: window,
                 override_redirect: true,
+                pid: None,
             },
         );
         self.x11_menus.in_front(xid);
@@ -437,8 +450,8 @@ impl XwmHandler for HeadlessWaylandState {
             class
         };
         let pid = window.pid().and_then(|p| i32::try_from(p).ok());
-        let (may_focus, owner) = self.focus_on_map(client_pid(&window).or(pid), &app_id);
         let real_pid = client_pid(&window);
+        let (may_focus, owner) = self.focus_on_map(real_pid.or(pid), &app_id);
         let user_opened = owner.is_none();
         let win_id = if let Some(id) = existing_win_id {
             id
@@ -475,6 +488,7 @@ impl XwmHandler for HeadlessWaylandState {
                     window_id: Some(id),
                     surface: window.clone(),
                     override_redirect: false,
+                    pid: real_pid,
                 },
             );
             self.note_least_size(id);
@@ -507,6 +521,7 @@ impl XwmHandler for HeadlessWaylandState {
                 window_id: None,
                 surface: window,
                 override_redirect: true,
+                pid: None,
             },
         );
         self.x11_menus.in_front(xid);
