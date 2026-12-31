@@ -13,7 +13,8 @@
 //!   Windows go to the columns in order; of the `q` columns still to fill, the next takes
 //!   `left / q` windows rounded down, so the last columns get the extra ones.
 //! - Inside the block and inside a column the height is shared by weight.
-//! - The block and every column are as wide as the widest least size in them, if there is room.
+//! - The block and every column are as wide as the widest least size in them, if there is room,
+//!   and no wider than their windows can be, if others can use the rest.
 //!
 //! That is `tile`, whose **others** are on the right. The name says where the others are, as
 //! in Awesome: `tile_left` is its mirror image, and `tile_bottom` and `tile_top` exchange x and
@@ -22,8 +23,8 @@
 use trellis_proto::{LayoutId, Rect};
 
 use crate::geometry::{
-    Axis, centered, first_at_least, least_for, mirrored_x, mirrored_y, share_px, split, split_both,
-    stack_at_least, stack_tiles, transposed,
+    Axis, Span, centered, first_within, mirrored_x, mirrored_y, share_px, span_for, split,
+    split_both, stack_tiles, stack_within, transposed,
 };
 use crate::registry::Layout;
 use crate::types::{Fill, Info, Input, LayoutError, MasterAt, Placement, Tile};
@@ -71,24 +72,24 @@ pub fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
             here
         })
         .collect();
-    let least: Vec<u32> = columns
+    let spans: Vec<Span> = columns
         .iter()
-        .map(|column| least_for(Axis::Horizontal, *column))
+        .map(|column| span_for(Axis::Horizontal, *column))
         .collect();
 
     let block_width = share_px(area.width, input.params.master_share);
     let (block, rest) = if masters == 0 {
         split(area, Axis::Horizontal, 0)
     } else if others > 0 {
-        let block_width = first_at_least(
+        let block_width = first_within(
             area.width,
             block_width,
-            least_for(Axis::Horizontal, master_tiles),
-            least.iter().copied().fold(0, u32::saturating_add),
+            span_for(Axis::Horizontal, master_tiles),
+            spans.iter().copied().reduce(Span::then).unwrap_or_default(),
         );
         split_both(area, Axis::Horizontal, block_width)
     } else if input.params.fill == Fill::Keep {
-        let least = least_for(Axis::Horizontal, master_tiles);
+        let least = span_for(Axis::Horizontal, master_tiles).least;
         (centered(area, block_width.max(least), area.height), area)
     } else {
         (area, area)
@@ -96,7 +97,7 @@ pub fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
 
     let mut rects = stack_tiles(block, Axis::Vertical, master_tiles);
     let equal = vec![1.0; columns.len()];
-    let places = stack_at_least(rest, Axis::Horizontal, &equal, &least);
+    let places = stack_within(rest, Axis::Horizontal, &equal, &spans);
     for (place, tiles) in places.into_iter().zip(columns) {
         rects.extend(stack_tiles(place, Axis::Vertical, tiles));
     }

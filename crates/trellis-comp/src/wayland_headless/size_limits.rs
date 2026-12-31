@@ -1,10 +1,11 @@
-//! The least sizes that clients declare, for the tiling layouts.
+//! The least and greatest sizes that clients declare, for the tiling layouts.
 //!
 //! A tile smaller than its window is cut off: buttons at the right or bottom edge are out of
 //! reach. So the layout is told how small a window can be, and gives it that much if there is
-//! room (`trellis_layout::geometry::shares_at_least`, niri's rule).
+//! room (`trellis_layout::geometry::shares_within`). A window that cannot fill its tile leaves
+//! the rest to the others.
 //!
-//! A Wayland client may change its least size with any commit, an X11 client with
+//! A Wayland client may change its limits with any commit, an X11 client with
 //! `WM_NORMAL_HINTS`; the tiles follow.
 
 use smithay::reexports::wayland_server::Resource as _;
@@ -36,27 +37,27 @@ impl HeadlessWaylandState {
         Some(x11_size_limits(&window.surface))
     }
 
-    /// Tells the core how small the frame of window `id` may be. `true` if tiles moved.
-    pub(crate) fn note_least_size(&mut self, id: u64) -> bool {
-        let Some((least, _)) = self.declared_limits(id) else {
+    /// Tells the core how small and how large the frame of window `id` may be. `true` if tiles moved.
+    pub(crate) fn note_size_limits(&mut self, id: u64) -> bool {
+        let Some((least, most)) = self.declared_limits(id) else {
             return false;
         };
-        let both = u32::from(self.core.config().theme.border_px).saturating_mul(2);
+        let borders = u32::from(self.core.config().theme.border_px).saturating_mul(2);
         let frame = |side: u32| {
             if side == 0 {
                 0
             } else {
-                side.saturating_add(both)
+                side.saturating_add(borders)
             }
         };
-        self.core
-            .set_least_size(id, (frame(least.0), frame(least.1)))
+        let both = |(width, height): Sides| (frame(width), frame(height));
+        self.core.set_frame_limits(id, both(least), both(most))
     }
 
-    /// `surface` committed: its client may have changed the least size.
-    pub(super) fn note_least_size_commit(&mut self, surface: &WlSurface) {
+    /// `surface` committed: its client may have changed the limits.
+    pub(super) fn note_size_limits_commit(&mut self, surface: &WlSurface) {
         if let Some(id) = self.toplevels.get(&surface.id()).map(|t| t.window_id)
-            && self.note_least_size(id)
+            && self.note_size_limits(id)
         {
             self.after_core_change();
         }

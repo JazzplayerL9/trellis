@@ -31,6 +31,8 @@ pub(super) struct LayoutHost {
     pub(super) registry: Registry,
     /// Per output, the tile its layout wants drawn above the other tiles.
     tops: BTreeMap<String, u64>,
+    /// The place of each tile; see [`CompositorCore::place_of`].
+    places: BTreeMap<u64, Rect>,
     /// Layout names already complained about, so the log has each once.
     reported: BTreeSet<LayoutId>,
 }
@@ -40,6 +42,7 @@ impl Default for LayoutHost {
         Self {
             registry: Registry::builtin(),
             tops: BTreeMap::new(),
+            places: BTreeMap::new(),
             reported: BTreeSet::new(),
         }
     }
@@ -159,6 +162,7 @@ impl CompositorCore {
                 min: self.windows.get(&id).map_or(LEAST_TILE, |win| {
                     (win.least.0.max(LEAST_TILE.0), win.least.1.max(LEAST_TILE.1))
                 }),
+                max: self.windows.get(&id).map_or((0, 0), |win| win.most),
                 ..Tile::new(id)
             })
             .collect();
@@ -209,16 +213,31 @@ impl CompositorCore {
                 self.layouts.tops.remove(&out.name);
             }
         }
+        self.layouts
+            .places
+            .retain(|id, _| self.windows.contains_key(id));
+        self.layouts
+            .places
+            .extend(ids.iter().copied().zip(arranged.places));
         arranged.rects
     }
 
-    /// Says how small the frame of window `id` may be when it is tiled, `0` for any size.
-    /// `true` if that moved a tile.
-    pub fn set_least_size(&mut self, id: u64, least: (u32, u32)) -> bool {
-        let Some(win) = self.windows.get_mut(&id).filter(|win| win.least != least) else {
+    /// The place the layout gave window `id`: its frame, or more if it cannot fill it.
+    pub(super) fn place_of(&self, id: u64) -> Option<Rect> {
+        let own = self.windows.get(&id)?.geometry;
+        Some(self.layouts.places.get(&id).copied().unwrap_or(own))
+    }
+
+    /// Says how small and how large the frame of window `id` may be when it is tiled, `0` for
+    /// any size. `true` if that moved a tile.
+    pub fn set_frame_limits(&mut self, id: u64, least: (u32, u32), most: (u32, u32)) -> bool {
+        let Some(win) = self.windows.get_mut(&id) else {
             return false;
         };
-        win.least = least;
+        if (win.least, win.most) == (least, most) {
+            return false;
+        }
+        (win.least, win.most) = (least, most);
         let output = win.output.clone();
         let before = self.tiles_in_view(&output);
         self.relayout_all();

@@ -491,7 +491,7 @@ impl XwmHandler for HeadlessWaylandState {
                     pid: real_pid,
                 },
             );
-            self.note_least_size(id);
+            self.note_size_limits(id);
             id
         };
 
@@ -644,7 +644,7 @@ impl XwmHandler for HeadlessWaylandState {
         if matches!(property, WmWindowProperty::NormalHints) {
             let managed = self.x11_windows.get(&window.window_id());
             if let Some(id) = managed.and_then(|tracked| tracked.window_id)
-                && self.note_least_size(id)
+                && self.note_size_limits(id)
             {
                 self.after_core_change();
             }

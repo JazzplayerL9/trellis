@@ -163,6 +163,8 @@ struct ManagedWindow {
     weight: f32,
     /// How small its frame may be when it is tiled; `0` for any size.
     least: (u32, u32),
+    /// The greatest size of the frame, `0` for none.
+    most: (u32, u32),
     /// The scene it came with gave it the master area; see [`scene_place`].
     scene_master: bool,
     scratchpad: Option<ScratchpadSlot>,
@@ -453,6 +455,7 @@ impl CompositorCore {
             has_drawn,
             weight: 1.0,
             least: (0, 0),
+            most: (0, 0),
             scene_master: false,
             scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
                 name,

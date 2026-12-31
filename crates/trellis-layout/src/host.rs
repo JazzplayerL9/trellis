@@ -17,6 +17,16 @@
 //! niri shares again within one column, and in Awesome the windows after the large one get what is
 //! left (behaviour only); this goes across the whole screen, for every layout alike.
 //!
+//! # A window that cannot fill its place
+//! A window may have a greatest size ([`Tile::max`]). It stays tiled, and the others get what it
+//! cannot use, as in niri. What nobody can use stays free around it, and it stands in the middle,
+//! as in sway. (Hyprland makes such a window float, which takes it out of the order.)
+//!
+//! # Gaps give way
+//! If a window gets less than its least size, the gaps are halved, and then left out, if that is
+//! enough for it. The same if one would be smaller than `SMALLEST`. sway does this with the
+//! second rule alone (`sway/tree/arrange.c`; behaviour only). Where it would not help, the gaps stay.
+//!
 //! # The answer is checked
 //! A wrong number of rectangles, an empty one or one that is nowhere on the output: the answer
 //! is thrown away, the built-in tile layout arranges instead, and [`Arranged::problem`] says why
@@ -25,7 +35,7 @@
 
 use trellis_proto::{LayoutId, Rect};
 
-use crate::geometry::{clipped, union};
+use crate::geometry::{centered, clipped, union};
 use crate::layouts::MasterStack;
 use crate::registry::{Layout, Registry};
 use crate::types::{Info, Input, LayoutError, Memory, Params, Placement, Tile};
@@ -100,6 +110,9 @@ fn shifted(start: i32, by: i64) -> i32 {
 /// What a window keeps when another one needs room, if there is enough: a few lines of text.
 const COMFORTABLE: (u32, u32) = (300, 160);
 
+/// A window smaller than this is of no use. As in sway.
+const SMALLEST: (u32, u32) = (100, 60);
+
 /// [`Layout::arrange`], with the room for large windows taken from those who have it; see the
 /// [module docs](self).
 fn arrange_fairly(layout: &dyn Layout, input: &Input<'_>) -> Result<Placement, LayoutError> {
@@ -132,10 +145,13 @@ fn arrange_fairly(layout: &dyn Layout, input: &Input<'_>) -> Result<Placement, L
     for part in [1, 2] {
         let placement = asking(&|index, tile| {
             let own = free.rects.get(index).copied().unwrap_or_default();
-            let kept = |own: u32, comfortable: u32, min: u32| own.min(comfortable / part).max(min);
+            let kept = |own: u32, comfortable: u32, (min, max): (u32, u32)| {
+                let most = if max == 0 { u32::MAX } else { max };
+                own.min(comfortable / part).min(most).max(min)
+            };
             (
-                kept(own.width, COMFORTABLE.0, tile.min.0),
-                kept(own.height, COMFORTABLE.1, tile.min.1),
+                kept(own.width, COMFORTABLE.0, (tile.min.0, tile.max.0)),
+                kept(own.height, COMFORTABLE.1, (tile.min.1, tile.max.1)),
             )
         })?;
         if fits(&placement) {
@@ -199,6 +215,8 @@ pub struct Arranged {
     /// One rectangle per tile, gaps taken off, none empty. Empty if there are no tiles or the
     /// layout places nothing ([`Info::floating`]).
     pub rects: Vec<Rect>,
+    /// The place of each tile: its rectangle, or more where the window cannot fill it.
+    pub places: Vec<Rect>,
     /// Index of the tile to draw above the others.
     pub top: Option<usize>,
     /// New memory of the layout, if it changed and fits [`Memory::MAX_BYTES`].
@@ -212,11 +230,18 @@ impl Arranged {
         Self {
             layout,
             rects: Vec::new(),
+            places: Vec::new(),
             top: None,
             memory: None,
             problem: None,
         }
     }
+}
+
+/// `rect`, or as much of its middle as a window with the greatest size `max` can fill.
+fn filled(rect: Rect, max: (u32, u32)) -> Rect {
+    let side = |own: u32, max: u32| if max == 0 { own } else { max };
+    centered(rect, side(rect.width, max.0), side(rect.height, max.1))
 }
 
 /// Checks a layout's answer against `input` and cuts it to `limit`.
@@ -251,6 +276,59 @@ impl Registry {
     /// layout is a floating one.
     #[must_use]
     pub fn arrange(&self, id: LayoutId, request: &Request<'_>) -> Arranged {
+        let first = self.arrange_once(id, request);
+        let gaps = request.gaps;
+        let has_gaps = self.info(first.layout).is_some_and(|info| info.gaps);
+        if first.problem.is_some() || !has_gaps || gaps == Gaps::default() {
+            return first;
+        }
+        // Every window its least size counts more than none too small to use.
+        let good = |arranged: &Arranged| {
+            let all = |least: &dyn Fn(&Tile) -> (u32, u32)| {
+                let mut pairs = arranged.rects.iter().zip(request.tiles);
+                pairs.all(|(rect, tile)| {
+                    let least = least(tile);
+                    rect.width >= least.0 && rect.height >= least.1
+                })
+            };
+            let usable = |most: u32, smallest: u32| match most {
+                0 => smallest,
+                most => smallest.min(most),
+            };
+            (
+                all(&|tile| tile.min),
+                all(&|tile| {
+                    (
+                        usable(tile.max.0, SMALLEST.0),
+                        usable(tile.max.1, SMALLEST.1),
+                    )
+                }),
+            )
+        };
+        let (mut best, mut how_good) = {
+            let how_good = good(&first);
+            (first, how_good)
+        };
+        for part in [2, 0] {
+            if how_good == (true, true) {
+                break;
+            }
+            let less = |gap: u16| gap.checked_div(part).unwrap_or(0);
+            let gaps = Gaps {
+                inner: less(gaps.inner),
+                outer: less(gaps.outer),
+            };
+            let next = self.arrange_once(id, &Request { gaps, ..*request });
+            if next.problem.is_none() && good(&next) > how_good {
+                how_good = good(&next);
+                best = next;
+            }
+        }
+        best
+    }
+
+    /// [`Self::arrange`] with just these gaps.
+    fn arrange_once(&self, id: LayoutId, request: &Request<'_>) -> Arranged {
         let fallback = MasterStack::default();
         let fallback_info = fallback.info();
         let found = self.get(id).map(|layout| &**layout).zip(self.info(id));
@@ -280,25 +358,34 @@ impl Registry {
                 side.saturating_add(inner)
             }
         };
-        let wider: Vec<Tile> = request
+        // A client may say that its greatest size is below its least; the least counts.
+        let most = |max: u32, min: u32| if max == 0 { 0 } else { max.max(min) };
+        let bare: Vec<Tile> = request
             .tiles
             .iter()
             .map(|tile| Tile {
+                max: (most(tile.max.0, tile.min.0), most(tile.max.1, tile.min.1)),
+                ..*tile
+            })
+            .collect();
+        let wider: Vec<Tile> = bare
+            .iter()
+            .map(|tile| Tile {
                 min: (with_gap(tile.min.0), with_gap(tile.min.1)),
+                max: (with_gap(tile.max.0), with_gap(tile.max.1)),
                 ..*tile
             })
             .collect();
         let input_for = |info: &Info| Input {
             area: area_for(info),
             output,
-            tiles: if info.gaps { &wider } else { request.tiles },
+            tiles: if info.gaps { &wider } else { &bare },
             focused: request.focused.filter(|at| *at < request.tiles.len()),
             params: &params,
             memory: request.memory,
         };
-        let finish = |info: &Info, placement: Placement, problem: Option<LayoutError>| Arranged {
-            layout: info.id,
-            rects: placement
+        let finish = |info: &Info, placement: Placement, problem: Option<LayoutError>| {
+            let places: Vec<Rect> = placement
                 .rects
                 .into_iter()
                 .map(|rect| {
@@ -314,10 +401,19 @@ impl Registry {
                         rect
                     }
                 })
-                .collect(),
-            top: placement.top,
-            memory: placement.memory,
-            problem,
+                .collect();
+            Arranged {
+                layout: info.id,
+                rects: places
+                    .iter()
+                    .zip(&bare)
+                    .map(|(place, tile)| filled(*place, tile.max))
+                    .collect(),
+                places,
+                top: placement.top,
+                memory: placement.memory,
+                problem,
+            }
         };
 
         let input = input_for(info);
@@ -469,6 +565,141 @@ mod tests {
         }
         assert_eq!(tested, 14 * 14);
         Ok(())
+    }
+
+    const ALL: [&str; 16] = [
+        "tile",
+        "tile_left",
+        "tile_bottom",
+        "tile_top",
+        "center",
+        "columns",
+        "rows",
+        "fair",
+        "fair_horizontal",
+        "dwindle",
+        "spiral",
+        "corner_nw",
+        "corner_se",
+        "magnifier",
+        "monocle",
+        "fullscreen",
+    ];
+
+    #[test]
+    fn a_window_is_never_larger_than_it_can_be_and_stands_in_its_place() -> Result<(), LayoutIdError>
+    {
+        let (params, memory) = (Params::default(), Memory::default());
+        let gaps = Gaps {
+            inner: 8,
+            outer: 10,
+        };
+        let registry = Registry::builtin();
+        for id in ALL {
+            for count in 1..=5_u64 {
+                for small in 0..usize::try_from(count).unwrap_or_default() {
+                    let mut tiles = tiles(count);
+                    if let Some(tile) = tiles.get_mut(small) {
+                        // Below the least, which then counts.
+                        (tile.min, tile.max) = ((320, 50), (300, 200));
+                    }
+                    let asked = request(&tiles, &params, &memory, gaps);
+                    let arranged = registry.arrange(LayoutId::parse(id)?, &asked);
+                    assert_eq!(arranged.problem, None);
+                    let label = format!("{id}, {small} of {count}: {:?}", arranged.rects);
+                    let got = arranged.rects.get(small).copied().unwrap_or_default();
+                    assert!(got.width == 320 && got.height == 200, "{label}");
+                    for (index, one) in arranged.rects.iter().enumerate() {
+                        assert_eq!(clipped(*one, OUTPUT), Some(*one), "{label}");
+                        for other in arranged.rects.iter().skip(index + 1) {
+                            let apart = clipped(*one, *other).is_none();
+                            let layered = ["magnifier", "monocle", "fullscreen"].contains(&id);
+                            assert!(apart || layered, "{label}");
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn others_get_what_a_window_cannot_use() -> Result<(), LayoutIdError> {
+        let (params, memory) = (Params::default(), Memory::default());
+        let registry = Registry::builtin();
+        let rects = |id: &str, small: usize, count: u64| -> Result<Vec<Rect>, LayoutIdError> {
+            let mut tiles = tiles(count);
+            if let Some(tile) = tiles.get_mut(small) {
+                tile.max = (400, 300);
+            }
+            let asked = request(&tiles, &params, &memory, Gaps::default());
+            Ok(registry.arrange(LayoutId::parse(id)?, &asked).rects)
+        };
+        let size = |rect: Option<&Rect>| rect.map(|rect| (rect.width, rect.height));
+        for id in [
+            "tile",
+            "tile_left",
+            "columns",
+            "fair",
+            "dwindle",
+            "corner_nw",
+        ] {
+            for small in [0, 1] {
+                let two = rects(id, small, 2)?;
+                assert_eq!(size(two.get(small)), Some((400, 300)), "{id}");
+                assert_eq!(size(two.get(1 - small)), Some((1520, 1052)), "{id}");
+            }
+        }
+        // In a column the others of the column get the height, and it stays in the middle of its
+        // place, since the column is wider for them.
+        let four = rects("tile", 2, 4)?;
+        assert_eq!(
+            size(four.get(1)),
+            Some((four.get(1).map_or(0, |r| r.width), 376))
+        );
+        assert_eq!(four.get(1).map(|r| r.height), four.get(3).map(|r| r.height));
+        let middle = |r: Option<&Rect>| r.map(|r| r.x + i32::try_from(r.width / 2).unwrap_or(0));
+        assert_eq!(middle(four.get(1)), middle(four.get(2)));
+        Ok(())
+    }
+
+    #[test]
+    fn gaps_give_way_only_where_that_helps() {
+        let (params, memory) = (Params::default(), Memory::default());
+        let gaps = Gaps {
+            inner: 40,
+            outer: 40,
+        };
+        let left_edge = |least: u32| {
+            let mut tiles = tiles(2);
+            for tile in &mut tiles {
+                tile.min = (least, 50);
+            }
+            let asked = request(&tiles, &params, &memory, gaps);
+            let arranged = Registry::builtin().arrange(LayoutId::TILE, &asked);
+            arranged.rects.first().map(|rect| rect.x)
+        };
+        assert_eq!(left_edge(900), Some(40), "2 x 900 + 3 x 40 is all there is");
+        assert_eq!(left_edge(910), Some(20));
+        assert_eq!(left_edge(960), Some(0));
+        assert_eq!(left_edge(961), Some(40), "too large even without gaps");
+    }
+
+    #[test]
+    fn gaps_give_way_before_windows_get_too_small_to_use() {
+        let (params, memory) = (Params::default(), Memory::default());
+        let gaps = Gaps {
+            inner: 40,
+            outer: 10,
+        };
+        let least_height = |count: u64| {
+            let tiles = tiles(count);
+            let asked = request(&tiles, &params, &memory, gaps);
+            let arranged = Registry::builtin().arrange(LayoutId::TILE, &asked);
+            arranged.rects.iter().map(|rect| rect.height).min()
+        };
+        assert!(least_height(11).is_some_and(|height| height >= 60));
+        assert!(least_height(16).is_some_and(|height| height >= 60));
     }
 
     #[test]

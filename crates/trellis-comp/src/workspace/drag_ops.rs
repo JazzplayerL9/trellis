@@ -197,12 +197,12 @@ impl CompositorCore {
             Axis::Horizontal => ((rect.x, rect.width), (rect.y, rect.height)),
             Axis::Vertical => ((rect.y, rect.height), (rect.x, rect.width)),
         };
-        let ((start, length), common) = line(own.geometry);
+        let ((start, length), common) = line(self.place_of(id)?);
         let beside: Vec<(i32, u32, u64)> = self
             .windows
             .values()
             .filter(|win| win.id != id && win.output == own.output && self.is_shown_tile(win.id))
-            .map(|win| (line(win.geometry), win.id))
+            .filter_map(|win| Some((line(self.place_of(win.id)?), win.id)))
             .filter(|((_, theirs), _)| *theirs == common)
             .map(|(((start, length), _), other)| (start, length, other))
             .collect();
@@ -618,6 +618,24 @@ mod tests {
         assert!(core.even_out());
         assert_eq!(places(&core, &ids), even);
         assert!(!core.even_out());
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_that_cannot_fill_its_place_is_still_a_neighbour() -> Result<(), ProtoError> {
+        let (mut core, ids) = core_with(4)?;
+        let [_, top, middle, bottom] = ids[..] else {
+            return pair(&[]).map(|_| ());
+        };
+        assert!(core.set_frame_limits(middle, (0, 0), (200, 100)));
+        let small = at(&core, middle);
+        assert_eq!(small.map(|r| (r.width, r.height)), Some((200, 100)));
+        let grip = core.grip_tile(middle, Edges::BOTTOM, (0.0, 0.0));
+        let held = grip.and_then(|grip| grip.pair).map(|p| (p.first, p.second));
+        assert_eq!(held, Some((middle, bottom)));
+        let grip = core.grip_tile(top, Edges::BOTTOM, (0.0, 0.0));
+        let held = grip.and_then(|grip| grip.pair).map(|p| (p.first, p.second));
+        assert_eq!(held, Some((top, middle)), "not the one behind it");
         Ok(())
     }
 

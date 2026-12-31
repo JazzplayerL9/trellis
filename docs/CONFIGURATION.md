@@ -184,6 +184,10 @@ more the master area the size of `mfact`. The sizes are kept over a reload and s
 A window that says it needs more room than its tile gets it, if the screen has enough. The others make
 room together: each keeps about 300 × 160 pixels while that is possible, or its size if it was smaller.
 
+A window that says it cannot get larger than some size gets no more than that, and the others get what is
+left. If no other can use it, the window stands in the middle of its place. Where the gaps are what makes a
+window too small, they are halved or left out on that workspace until there is room again.
+
 A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`, or `Super+]` and `Super+[` for the
 next and previous one) or in the bar stays on that workspace until you
 log out, also over a reload. Changing `tag_layouts` in the

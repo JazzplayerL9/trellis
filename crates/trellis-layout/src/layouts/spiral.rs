@@ -14,9 +14,9 @@
 
 use trellis_proto::LayoutId;
 
-use crate::geometry::{Axis, first_at_least, share_px, split};
+use crate::geometry::{Axis, Span, first_within, share_px, span_for, split};
 use crate::registry::Layout;
-use crate::types::{Info, Input, LayoutError, MasterAt, Placement};
+use crate::types::{Info, Input, LayoutError, MasterAt, Placement, Tile};
 
 /// The `dwindle` and `spiral` layouts; see the [module docs](self).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,17 +42,25 @@ impl Layout for Spiral {
 
     fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {
         let count = input.tiles.len();
-        // For each window, the least width and height of it and all that follow, together.
-        let mut needs = vec![(0, 0); count];
-        let mut after = (0_u32, 0_u32);
+        let own = |tile: &Tile, axis: Axis| {
+            let span = span_for(axis, [tile]);
+            Span {
+                least: span.least.max(1),
+                ..span
+            }
+        };
+        // For each window, the width and height that it and all that follow can have together.
+        let mut needs = vec![(Span::default(), Span::default()); count];
+        let mut after: Option<(Span, Span)> = None;
         for (index, (tile, need)) in input.tiles.iter().zip(&mut needs).enumerate().rev() {
-            let (width, height) = (tile.min.0.max(1), tile.min.1.max(1));
-            after = if index % 2 == 0 {
-                (width.saturating_add(after.0), height.max(after.1))
-            } else {
-                (width.max(after.0), height.saturating_add(after.1))
+            let (width, height) = (own(tile, Axis::Horizontal), own(tile, Axis::Vertical));
+            let both = match after {
+                None => (width, height),
+                Some(after) if index % 2 == 0 => (width.then(after.0), height.beside(after.1)),
+                Some(after) => (width.beside(after.0), height.then(after.1)),
             };
-            *need = after;
+            after = Some(both);
+            *need = both;
         }
         let mut later = needs.into_iter().skip(1);
         let mut rest = input.area;
@@ -73,11 +81,11 @@ impl Layout for Spiral {
                 Axis::Vertical
             };
             let need = later.next().unwrap_or_default();
-            let (length, own, need) = match axis {
-                Axis::Horizontal => (rest.width, tile.min.0, need.0),
-                Axis::Vertical => (rest.height, tile.min.1, need.1),
+            let (length, need) = match axis {
+                Axis::Horizontal => (rest.width, need.0),
+                Axis::Vertical => (rest.height, need.1),
             };
-            let taken = first_at_least(length, share_px(length, share), own, need);
+            let taken = first_within(length, share_px(length, share), own(tile, axis), need);
             // The window takes the far part on the third and fourth step of a winding round.
             let far = self.winding && index % 4 >= 2;
             let (window, other) = if far {

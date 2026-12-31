@@ -150,7 +150,6 @@ mod keyboard_focus;
 mod layer_shell;
 mod layout_folder;
 mod layout_txn;
-mod least_size;
 mod motion_state;
 mod newcomer;
 mod night_light_state;
@@ -167,6 +166,7 @@ mod selection_policy;
 mod selections;
 mod shm_store;
 mod show_desktop;
+mod size_limits;
 mod stacking;
 mod terminal_apps;
 mod wake_fds;
@@ -2106,7 +2106,7 @@ impl HeadlessWaylandState {
                     .then(|| newcomer::Newcomer::now(focused_before)),
             },
         );
-        self.note_least_size(window_id);
+        self.note_size_limits(window_id);
 
         if let Some(restore) = pending_restore {
             self.restore_placement(window_id, &restore);
@@ -2401,7 +2401,7 @@ impl CompositorHandler for HeadlessWaylandState {
         self.note_window_commit(surface);
         self.note_resize_commit(surface);
         self.note_dialog_commit(surface);
-        self.note_least_size_commit(surface);
+        self.note_size_limits_commit(surface);
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self

@@ -685,3 +685,12 @@ No code was copied.
 | Project / Reference | License | Role / Influence in Trellis |
 | :--- | :--- | :--- |
 | **Awesome** (`lib/awful/hotkeys_popup/widget.lua`, `awful.key`) | GPL-2.0-or-later *(behaviour only)* | The model followed: a shortcut is declared with its group and description, and the window is made from the shortcuts in effect. `Super+S` opens it, groups are in columns, a long group goes on in the next column, shortcuts with one description share an entry, one without a description is left out, a click closes it, and another shortcut closes it and runs. Different here: it scrolls instead of turning pages, and typing filters. |
+
+## Windows that do not fit their tile, and gaps (`trellis-layout`: `host`, `geometry::shares_within`, 2026-12-31)
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **CSS Flexible Box Layout** (W3C, section 9.7 "Resolving Flexible Lengths") | W3C specification | The rule for sharing a length among pieces with least and greatest lengths: those off by more in all are settled first, then the rest is shared again. Written from the description. |
+| **niri** | GPL-3.0-or-later *(behaviour only; zero code copied)* | A window with a greatest size stays tiled, and the others get the rest. |
+| **sway** (`sway/tree/arrange.c`, `sway/tree/view.c`) | MIT *(behaviour only; zero code copied)* | A window smaller than its tile stands in the middle; gaps give way before a tile is smaller than 100 x 60. |
+| **Hyprland** (`MasterAlgorithm.cpp`, `DwindleAlgorithm.cpp`) | BSD-3-Clause *(read, not followed)* | A window whose greatest size is below its tile is made floating. It would leave the user's order. |
