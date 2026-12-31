@@ -577,3 +577,26 @@ fn the_shortcuts_told_to_the_bar_are_the_ones_in_effect() -> Result<(), trellis_
     );
     Ok(())
 }
+
+#[test]
+fn a_scene_gets_a_shortcut_and_the_list_shows_it() -> Result<(), trellis_proto::ProtoError> {
+    let text =
+        "[keys.scenes]\n3d-printing = \"Super+Alt+P\"\nwork = \"Super+N\"\nx = \"Super+3\"\n";
+    let config = trellis_proto::TrellisConfig::parse_and_validate(text)?;
+    let (table, problems) = KeyTable::with_settings(&config.keys, &Registry::builtin());
+    let on = |mods, letter| table.resolve(mods, KeySymbol::Letter(letter));
+    let start = |id: &str| Some(CompositorAction::StartScene(id.to_owned()));
+    assert_eq!(
+        on(KeyModifiers::SUPER.with_alt(), 'p'),
+        start("3d-printing")
+    );
+    assert_eq!(on(KeyModifiers::SUPER, 'n'), start("work"));
+    let shown = entries(&table.sheet(&NAMES));
+    let line = ("Super+Alt+P".to_owned(), "Scene 3d-printing".to_owned());
+    assert!(shown.contains(&line), "{shown:?}");
+    // The note about a window has lost its shortcut, and the workspace keeps its own.
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    let third = table.resolve(KeyModifiers::SUPER, KeySymbol::Digit(3));
+    assert_eq!(third, Some(CompositorAction::ViewTag(3)));
+    Ok(())
+}

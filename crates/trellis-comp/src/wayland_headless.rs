@@ -3374,6 +3374,9 @@ impl HeadlessWaylandServer {
             ActionOutcome::NightLightRequested(cmd) => self.state.apply_night_light(cmd),
             ActionOutcome::PowerMenuRequested => self.open_power_menu(),
             ActionOutcome::KeySheetRequested => self.toggle_key_sheet(),
+            ActionOutcome::SceneRequested(ref id) => {
+                self.state.scene_windows.asked = Some(id.clone());
+            }
             ActionOutcome::ClipboardListRequested { older } => self.clipboard_list_tap(older),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("talk_to_ai") => self.talk_to_chat_panel(),

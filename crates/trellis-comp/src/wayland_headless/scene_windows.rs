@@ -93,6 +93,8 @@ struct Program {
 pub struct SceneWindows {
     scope_of: ScopeLookup,
     programs: Vec<Program>,
+    /// The scene whose shortcut was pressed, until [`crate::scenes::SceneServer`] takes it.
+    pub(super) asked: Option<String>,
 }
 
 impl Default for SceneWindows {
@@ -102,6 +104,7 @@ impl Default for SceneWindows {
                 crate::ai_actions::scope_of_process_named(pid, SCENE_SCOPE_PREFIX)
             }),
             programs: Vec::new(),
+            asked: None,
         }
     }
 }
@@ -311,6 +314,11 @@ impl HeadlessWaylandState {
 }
 
 impl super::HeadlessWaylandServer {
+    /// The scene whose shortcut was pressed since the last call.
+    pub(crate) const fn take_scene_asked(&mut self) -> Option<String> {
+        self.state.scene_windows.asked.take()
+    }
+
     pub(super) fn data_dirs_with_scenes(&self) -> Option<std::ffi::OsString> {
         let config = crate::runtime_config::default_user_config_path()?;
         let scenes = trellis_proto::scene::scenes_dir(config.parent()?);
@@ -360,6 +368,7 @@ mod tests {
         let now = Instant::now();
         let mut windows = SceneWindows {
             scope_of: Box::new(|pid| (pid == 7).then(|| "slicer.scope".to_owned())),
+            asked: None,
             programs: vec![
                 program(app("slicer.scope"), "slicer", ago(PLACED_FOR)?),
                 program(app("web.scope"), "web", now),
@@ -397,6 +406,7 @@ mod tests {
         let pid = i32::try_from(child.id())?;
         let mut windows = SceneWindows {
             scope_of: Box::new(|_| None),
+            asked: None,
             programs: vec![program(Started::Terminal(parent), "foot", Instant::now())],
         };
         let through_us = windows.find(Some(pid), "x", None);

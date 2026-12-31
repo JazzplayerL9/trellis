@@ -128,8 +128,14 @@ impl HeadlessWaylandServer {
     pub fn notify_reload_refused(&mut self, losses: &[String]) {
         warn!(?losses, "reload refused: these programs would end");
         let (summary, body) = refusal_notice(losses);
+        self.notify_user(&summary, &body);
+    }
+
+    /// Shows a notification of Trellis's own, if something shows notifications. `body` may have
+    /// their markup in it.
+    pub(crate) fn notify_user(&mut self, summary: &str, body: &str) {
         match Command::new("notify-send")
-            .args(["--app-name=Trellis", "--", &summary, &body])
+            .args(["--app-name=Trellis", "--", summary, body])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

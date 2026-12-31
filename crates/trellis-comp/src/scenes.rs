@@ -1,5 +1,5 @@
 //! Starting a scene ([`trellis_proto::scene`]): `trellis-scene start NAME`, and saving one
-//! ([`save`]).
+//! (`scenes/save.rs`).
 //!
 //! [`SceneServer::tick`], called once per frame, looks for a request, reads the scene's file,
 //! starts what is missing and answers in words for the user. Each program is started like one
@@ -47,6 +47,7 @@ pub const REQUEST_FILE: &str = "scene.request";
 /// Name of the answer file in `$XDG_RUNTIME_DIR/trellis`.
 pub const ANSWER_FILE: &str = "scene.answer";
 const MAX_REQUEST_BYTES: u64 = 1024;
+const DID_NOT_WORK: &str = "Did not work";
 const MAX_NAME_CHARS: usize = 60;
 const MAX_ANSWER_BYTES: u64 = 16 * 1024;
 
@@ -129,6 +130,9 @@ impl SceneServer {
     /// Carries out a waiting request. Call it once per frame.
     pub fn tick(&mut self, server: &mut HeadlessWaylandServer) {
         let _ = self.runner.reap();
+        if let Some(id) = server.take_scene_asked() {
+            self.start_by_shortcut(server, &id);
+        }
         let Some(runtime) = server.socket_path().parent().map(Path::to_path_buf) else {
             return;
         };
@@ -155,6 +159,29 @@ impl SceneServer {
             .and_then(|json| write_private_atomic(&file(&runtime, ANSWER_FILE), &json));
         if let Err(err) = written {
             warn!(error = %err, "the answer about a scene could not be written");
+        }
+    }
+
+    /// Nobody reads an answer here: only what went wrong is shown.
+    fn start_by_shortcut(&mut self, server: &mut HeadlessWaylandServer, id: &str) {
+        let problem = match self.start(server, id, May::ALL) {
+            Ok(told) => told
+                .lines()
+                .find(|line| line.starts_with(DID_NOT_WORK))
+                .map(str::to_owned),
+            Err(why) => Some(why),
+        };
+        info!(
+            ok = problem.is_none(),
+            "a scene was started by its shortcut"
+        );
+        if let Some(problem) = problem {
+            let body: String = problem.chars().take(300).collect();
+            let body = body
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            server.notify_user(&format!("Scene {id}"), &body);
         }
     }
 
@@ -543,7 +570,7 @@ impl Told {
         for (what, list) in [
             ("Starting", &self.started),
             ("Already there", &self.there),
-            ("Did not work", &self.problems),
+            (DID_NOT_WORK, &self.problems),
         ] {
             if !list.is_empty() {
                 text.extend(["\n", what, ": ", &list.join(", ")]);

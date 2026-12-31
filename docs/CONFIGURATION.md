@@ -574,7 +574,16 @@ terminals = ["~", "~/Projects"]            # one terminal in each folder
 | `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts and the masters. Not the documents, and not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`. |
 
-The launcher (`Super+R`) lists them too, as "Scene: 3D printing".
+The launcher (`Super+R`) lists them too, as "Scene: 3D printing". A scene can have a shortcut, by the
+name of its file, in `trellis.toml`:
+
+```toml
+[keys.scenes]
+3d-printing = "Super+Alt+P"
+```
+
+The rules are those of the [shortcuts for layouts](#shortcuts-for-layouts), and `Super+S` lists it.
+Something is shown only if a part did not work.
 
 You can also ask the AI: "start my 3D printing scene". It needs `"launch"` in `[ai.actions]`;
 without `"move"` it leaves open windows where they are, without `"tags"` it does not switch to

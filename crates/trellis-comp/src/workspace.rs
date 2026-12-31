@@ -983,6 +983,7 @@ impl CompositorCore {
             }
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
             CompositorAction::ToggleKeySheet => ActionOutcome::KeySheetRequested,
+            CompositorAction::StartScene(id) => ActionOutcome::SceneRequested(id),
             CompositorAction::ClipboardList { older } => {
                 ActionOutcome::ClipboardListRequested { older }
             }
