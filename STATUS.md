@@ -127,8 +127,6 @@ Later on 2026-12-30, the packages of `66ab0f8` and `939da62`:
 - Fullscreen: an X11 game, and what shows above a fullscreen window
 - Show desktop (`Super+Ctrl+D`): widgets hidden with `Super+Shift+W` shown for the widgets step; a browser video keeping the screen on behind it; an open X11 menu
 - The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; `LockedHint` with the real logind
-- Clicks in `OrcaSlicer`'s 3D view: selecting, deselecting, moving a part
-- No flicker at copy and paste in a terminal
 
 ## Open problems
 
@@ -204,7 +202,7 @@ checked. The full text of Session 19 and earlier is in the
 | :-- | :-- | :-- |
 | The screen flickered at each copy and paste: `wl-copy` and `wl-paste` open a window for some milliseconds and never draw; the terminal beside it was made smaller and larger again | Neighbours keep their size until a new window draws, 100 ms at most (`wayland_headless::newcomer`) | the real tools, headless, 12 runs; seen failing without it |
 | All windows at full width, one above the other: `Super+D` went to no master window since the layouts came | `Super+I` and `Super+D` are gone (decided by the user: with the layouts to choose from they only caused accidents); the number comes from the setting `nmaster` or the AI's tool, and a 0 left over from the key is put right at the reload | unit and end-to-end test |
-| Clicks in the 3D view of `OrcaSlicer` did nothing: each press and release came with a motion that never happened, which it takes for a drag | No motion without a change of place, as in wlroots | end to end, headless; seen failing without it. Not tried with the real `OrcaSlicer` |
+| Clicks in the 3D view of `OrcaSlicer` did nothing: each press and release came with a motion that never happened, which it takes for a drag | No motion without a change of place, as in wlroots | end to end, headless; seen failing without it. Confirmed by the user with the real `OrcaSlicer` |
 
 - Two races in the clipboard keeper, found by repeating its tests under load (500 runs each, none
   fails now): a choice made with the shortcut was dropped now and then, because the keeper saw the
