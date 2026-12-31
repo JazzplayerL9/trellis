@@ -481,6 +481,31 @@ async fn an_unknown_applications_remark_waits_unsorted_until_assigned() -> TestR
     let again = fx.workshop(&["note", "--", "kick", "too", "loud"]).await?;
     assert!(out(&again).contains("kept as unsorted"), "{}", out(&again));
 
+    // With `--ask` nothing is kept, and the projects there are are named.
+    let asked = fx
+        .workshop_ok(&["note", "--keep", "--ask", "--", "an", "idea"])
+        .await?;
+    assert_eq!(asked, format!("which project?\n{repo}\n"));
+    let status = out(&fx.workshop(&["status"]).await?);
+    assert!(!status.contains("an idea"), "{status}");
+    // A note that is only one waits like the others, and no worker gets it when it is filed.
+    fx.workshop_ok(&["note", "--keep", "--", "an", "idea"])
+        .await?;
+    let status = out(&fx.workshop(&["status"]).await?);
+    let id = status.lines().find(|line| line.contains("an idea"));
+    let id = id
+        .and_then(|line| line.split_whitespace().next())
+        .ok_or("no id")?;
+    fx.workshop_ok(&["assign", &repo, id]).await?;
+    let notes = std::fs::read_to_string(fx.repo.join("TRELLIS-NOTES.md"))?;
+    assert!(notes.ends_with(": an idea\n"), "{notes}");
+    let status = out(&fx.workshop(&["status"]).await?);
+    assert!(
+        status.contains("1 queued") && !status.contains("an idea"),
+        "{status}"
+    );
+    assert_eq!(fx.git(&fx.repo, &["status", "--porcelain"])?, "");
+
     // 3. `--remember` teaches it; unknown ids are refused.
     let bogus = fx.workshop(&["assign", &repo, "no-such-id"]).await?;
     assert!(!bogus.status.success());
@@ -505,6 +530,10 @@ async fn an_unknown_applications_remark_waits_unsorted_until_assigned() -> TestR
         String::from_utf8_lossy(&named.stderr)
     );
     assert!(out(&named).contains("Explicit"), "{}", out(&named));
+    let kept = fx
+        .workshop_ok(&["note", "--keep", "--ask", "--", "more"])
+        .await?;
+    assert_eq!(kept, format!("noted in {repo}/TRELLIS-NOTES.md\n"));
     Ok(())
 }
 

@@ -38,6 +38,7 @@ use trellis_proto::state::WindowSummary;
 use crate::WorkshopError;
 use crate::config::WorkerConfig;
 use crate::discover::{self, Evidence, ProjectMatch};
+use crate::notes_file;
 use crate::store::{LooseNote, Note, NoteKind, Store, WindowContext, note_id};
 
 /// Longest remark accepted, in characters.
@@ -119,6 +120,10 @@ pub struct CaptureRequest {
     pub window_id: Option<u64>,
     /// A project named explicitly.
     pub project: Option<PathBuf>,
+    /// What it is: for the worker, or only a note.
+    pub kind: NoteKind,
+    /// Keep nothing if no project can be found, and name some instead ([`Captured::Asked`]).
+    pub ask: bool,
 }
 
 /// Validates and normalizes a remark: trimmed, non-empty, at most [`MAX_NOTE_CHARS`].
@@ -215,11 +220,18 @@ where
     })
 }
 
+/// The most projects [`Captured::Asked`] names: one for each digit key.
+pub const MAX_ASKED: usize = 9;
+
 /// Where a captured remark went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Captured {
     /// Queued for its project.
     Queued(Note),
+    /// Written into this file in its project's folder.
+    Kept(PathBuf),
+    /// Nothing was kept: the user has to say which project, perhaps one of these.
+    Asked(Vec<PathBuf>),
     /// No project could be found; kept until `trellis-workshop assign` files it.
     Unsorted {
         /// The remark.
@@ -369,6 +381,10 @@ pub async fn capture(
         discover::project_of_process(pid, home)
     }) {
         Ok(project) => project,
+        Err(WorkshopError::NoProject { .. }) if request.ask => {
+            let likely = store.likely_projects(home, MAX_ASKED);
+            return Ok((Captured::Asked(likely), Picture::NotTaken));
+        }
         Err(WorkshopError::NoProject { window }) => {
             let rel = store.unsorted_image_rel(&id);
             let source = pictures.source_for(None);
@@ -377,7 +393,7 @@ pub async fn capture(
                 id,
                 created,
                 text,
-                kind: NoteKind::Remark,
+                kind: request.kind,
                 window: context,
                 image: matches!(picture, Picture::Attached(_)).then_some(rel),
             };
@@ -392,6 +408,11 @@ pub async fn capture(
     {
         store.learn(&window.app_id, &project.root)?;
     }
+    if request.kind == NoteKind::Keep {
+        let path = notes_file::append(&project.root, &text, created)
+            .map_err(|e| WorkshopError::Store(format!("{}: {e}", project.root.display())))?;
+        return Ok((Captured::Kept(path), Picture::NotTaken));
+    }
     let rel = store.project_image_rel(&project.root, &id);
     let source = pictures.source_for(Some(&project.root));
     let picture = attach_picture(store, socket, &source, window_id, &rel).await;
@@ -399,7 +420,7 @@ pub async fn capture(
         id,
         created,
         text,
-        kind: NoteKind::Remark,
+        kind: request.kind,
         window: context,
         project,
         image: matches!(picture, Picture::Attached(_)).then_some(rel),

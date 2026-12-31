@@ -32,8 +32,9 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
   keeps only what you tell it, in one file you can read and edit, and you decide what a cloud
   provider gets to see.
 - **Say what bothers you and keep going.** `Super+N` takes a short note about the window you are
-  in. The Workshop finds the project behind that window, and a coding agent (`trellis-workshop run`)
-  works on the note in a separate git branch. You decide what to merge.
+  in, and Trellis finds the project behind that window. `Enter` keeps the note in the project's
+  folder. With `Ctrl+Enter` a coding agent (`trellis-workshop run`) works on it in a separate git
+  branch, and you decide what to merge.
 - **Upgrade without logging out.** `trellis-reload` swaps in a new version. Programs in
   terminals keep running (with `shpool`), Qt 6 apps reconnect, and other apps are opened again.
 - **Go private.** `Super+Shift+P` starts Privacy Blackout: the AI is cut off and screen capture
@@ -191,7 +192,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+R` | Launcher |
 | `Super+Space` | AI chat panel, open or close |
 | `Super+Ctrl+Space`, held | Talk to the AI without a window; let go to send, tap to stop it |
-| `Super+N` | Note about this window, for the Workshop |
+| `Super+N` | Note about this window: `Enter` keeps it in the project, `Ctrl+Enter` gives it to the Workshop |
 | `Super+Shift+D` | The drawer with your widgets, open or close |
 | `Super+Shift+W` | Hide all widgets, or bring them back |
 | `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |

@@ -1089,7 +1089,23 @@ share that waits for its second Ctrl+Enter, and spoken words block Ctrl+Enter li
 
 ## Workshop
 
-`Super+N` hands a remark to the program named here:
+`Super+N` opens a line for a note about the window you are in.
+
+| Key | What happens to it |
+| :-- | :-- |
+| `Enter` | It is kept in `TRELLIS-NOTES.md` in the project's folder, with the date. Nothing acts on it. |
+| `Ctrl+Enter` | The background worker gets it as something to do. |
+| `Esc` | Nothing is kept. |
+
+The project is found by the window's process: its program, its folder and the files it has open. If
+that tells nothing, the note window asks which project you mean, and remembers the answer for that
+program. "None of these" keeps the note unsorted; `trellis-workshop status` lists those, and
+`trellis-workshop assign PROJECT ID` files one.
+
+`TRELLIS-NOTES.md` is an ordinary text file, readable by you alone. In a git repository it is left out
+of commits (a line in `.git/info/exclude`); take that line out if you want to share your notes.
+
+The window hands the text to the program named here:
 
 ```toml
 [workshop]

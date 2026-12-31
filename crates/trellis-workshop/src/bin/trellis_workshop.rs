@@ -1,14 +1,16 @@
 //! `trellis-workshop`: the co-developer loop's command line.
 //!
 //! ```text
-//! trellis-workshop note [--window-id ID] [--project PATH] -- TEXT...   queue a remark
+//! trellis-workshop note [--keep] [--ask] [--window-id ID] [--project PATH] -- TEXT...
+//!                                                                     queue or keep a remark
 //! trellis-workshop run [--once]                                       work queued remarks
 //! trellis-workshop status                                             what is queued and done
 //! trellis-workshop end PROJECT                                        finish a session
 //! ```
 //!
-//! `note` is what the `Super+N` popup calls. Its first stdout line is `queued for ...` or
-//! `kept as unsorted ...` (the popup reads only that line). When the user turned
+//! `note` is what the `Super+N` popup calls. Its first stdout line is `queued for ...`,
+//! `noted in ...`, `kept as unsorted ...` or, with `--ask`, `which project?` (the popup reads that
+//! line, and after the last one a project on each line that follows). When the user turned
 //! pictures on for the project (`[worker] picture_projects`) a later line says `picture attached` or
 //! `no picture: <why>`. `run` is the long-running worker: it polls every few seconds, works on
 //! one project batch at a time, and sends a desktop notification (`notify-send`) when a batch
@@ -22,7 +24,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use trellis_workshop::capture::{self, CaptureRequest, Captured};
 use trellis_workshop::config::{self, WorkshopConfig};
-use trellis_workshop::store::Store;
+use trellis_workshop::store::{NoteKind, Store};
 use trellis_workshop::{WorkshopError, worker};
 
 /// How often `run` looks for new notes.
@@ -59,6 +61,12 @@ enum Command {
         /// Name the project explicitly; remembered for the window's application.
         #[arg(long)]
         project: Option<PathBuf>,
+        /// Only a note: write it into the project's TRELLIS-NOTES.md; nothing works on it.
+        #[arg(long)]
+        keep: bool,
+        /// If no project can be found, keep nothing and name some that may be meant.
+        #[arg(long)]
+        ask: bool,
         /// The remark.
         #[arg(required = true, trailing_var_arg = true)]
         text: Vec<String>,
@@ -127,6 +135,8 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
         Command::Note {
             window_id,
             project,
+            keep,
+            ask,
             text,
         } => {
             let pictures = pictures(load_config(), cli.capture_socket);
@@ -137,6 +147,12 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
                     text: text.join(" "),
                     window_id,
                     project,
+                    kind: if keep {
+                        NoteKind::Keep
+                    } else {
+                        NoteKind::Remark
+                    },
+                    ask,
                 },
                 home.as_deref(),
                 &pictures,
@@ -150,6 +166,14 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
                     note.project.root.display(),
                     note.project.evidence
                 ),
+                Captured::Kept(path) => writeln!(out, "noted in {}", path.display()),
+                Captured::Asked(projects) => {
+                    writeln!(out, "which project?").and_then(|()| {
+                        projects
+                            .iter()
+                            .try_for_each(|root| writeln!(out, "{}", root.display()))
+                    })
+                }
                 Captured::Unsorted { note, window } => writeln!(
                     out,
                     "kept as unsorted: no project found for {window}\nfile it with: trellis-workshop assign <PROJECT> {}",

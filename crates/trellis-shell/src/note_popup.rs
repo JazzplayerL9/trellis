@@ -9,10 +9,12 @@
 //!    centred by a default window rule), drawn into `wl_shm` at the output's buffer scale with
 //!    the shared [`crate::text`] engine (`theme.font_family`) and [`ResolvedTheme`] colours, with keys read straight from `wl_keyboard` + `xkbcommon`
 //!    (the same stack as [`crate::lock_screen`], so it runs and is tested headlessly).
-//! 3. Enter runs `<cmd> note [--window-id <ID>] -- <TEXT>` (see [`workshop_note_args`] and
-//!    [`run_workshop_note`]) and waits briefly for its verdict. Accepted: the popup closes.
-//!    Refused (for example "cannot tell which project"): the popup stays open with the reason
-//!    and the text intact, so a note is never silently lost. Escape or a compositor `close`
+//! 3. Enter keeps the text as a note in the project's folder, and Ctrl+Enter gives it to the
+//!    background worker: `<cmd> note [--keep] --ask [--window-id <ID>] -- <TEXT>` (see
+//!    [`workshop_note_args`] and [`run_workshop_note`]). The popup waits briefly for the
+//!    verdict. Accepted: it closes. No project found: it asks which one ([`Choice`]) and runs
+//!    the command again with the answer. Refused: it stays open with the reason. The text is
+//!    intact all the time, so a note is never silently lost. Escape or a compositor `close`
 //!    cancels; blank text does nothing.
 //!
 //! # Why the id is captured by the compositor
@@ -155,20 +157,54 @@ pub fn cap_note_text(text: &str) -> String {
         .collect()
 }
 
+/// What a note is for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NoteUse {
+    /// To be kept in the project's folder. Nothing acts on it.
+    #[default]
+    Keep,
+    /// Something for the background worker to do.
+    Work,
+}
+
+/// What happens to a note if the window does not tell which project it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filing {
+    /// The workshop keeps nothing and says which projects may be meant.
+    Ask,
+    /// The user chose this one.
+    Project(String),
+    /// The user chose none: it waits in the unsorted list.
+    Nowhere,
+}
+
 /// Builds the workshop argv after the program name:
-/// `note [--window-id <ID>] -- <TEXT>`.
+/// `note [--keep] (--ask | --project <PATH>)? [--window-id <ID>] -- <TEXT>`.
 ///
 /// The text is a single element after `--`, so a note starting with `-` is never read as an
 /// option, and it is passed to `execve` directly, never through a shell. Returns `None` when
 /// the text is blank (empty notes do nothing). The text is otherwise passed verbatim apart from
 /// [`cap_note_text`].
 #[must_use]
-pub fn workshop_note_args(window_id: Option<u64>, text: &str) -> Option<Vec<String>> {
+pub fn workshop_note_args(
+    window_id: Option<u64>,
+    text: &str,
+    use_of: NoteUse,
+    filing: &Filing,
+) -> Option<Vec<String>> {
     let capped = cap_note_text(text);
     if capped.trim().is_empty() {
         return None;
     }
     let mut args = vec!["note".to_owned()];
+    if use_of == NoteUse::Keep {
+        args.push("--keep".to_owned());
+    }
+    match filing {
+        Filing::Ask => args.push("--ask".to_owned()),
+        Filing::Project(root) => args.extend(["--project".to_owned(), root.clone()]),
+        Filing::Nowhere => {}
+    }
     if let Some(id) = window_id {
         args.push("--window-id".to_owned());
         args.push(id.to_string());
@@ -186,11 +222,21 @@ pub fn workshop_note_args(window_id: Option<u64>, text: &str) -> Option<Vec<Stri
 pub const WORKSHOP_VERDICT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// At most this much of the workshop's stderr (or stdout) is read.
-const MAX_REFUSAL_BYTES: u64 = 4096;
+const MAX_REFUSAL_BYTES: u64 = 64 * 1024;
 
 /// How `trellis-workshop note` starts its stdout when it kept a note as unsorted. This is the
 /// contract between the two programs; `trellis-workshop`'s loop test pins its side.
 pub const UNSORTED_MARKER: &str = "kept as unsorted";
+
+/// How `trellis-workshop note --ask` starts its stdout when no project was found. Projects that
+/// may be meant follow, each on a line.
+pub const QUESTION_MARKER: &str = "which project?";
+
+/// How `trellis-workshop note --keep` starts its stdout; the file it wrote to follows.
+pub const NOTED_MARKER: &str = "noted in ";
+
+/// How long it says in which project a note was kept.
+pub const NOTED_DURATION: Duration = Duration::from_millis(700);
 
 /// How long the "kept as unsorted" notice stays up before the popup closes.
 pub const NOTICE_DURATION: Duration = Duration::from_millis(1500);
@@ -200,6 +246,10 @@ pub const NOTICE_DURATION: Duration = Duration::from_millis(1500);
 pub enum NoteVerdict {
     /// It exited successfully: the note is queued for a project.
     Accepted,
+    /// It wrote the note into this file.
+    Noted(String),
+    /// It kept nothing and asks which project is meant, perhaps one of these.
+    Which(Vec<String>),
     /// It exited successfully but found no project, so the note waits in the workshop's
     /// unsorted list (its first stdout line starts with [`UNSORTED_MARKER`]).
     Unsorted,
@@ -245,11 +295,7 @@ pub fn run_workshop_note(
         if let Some(pipe) = child.stdout.take() {
             let _ = pipe.take(MAX_REFUSAL_BYTES).read_to_string(&mut stdout);
         }
-        return Ok(if stdout.trim_start().starts_with(UNSORTED_MARKER) {
-            NoteVerdict::Unsorted
-        } else {
-            NoteVerdict::Accepted
-        });
+        return Ok(verdict_of(&stdout));
     }
     let mut stderr = String::new();
     if let Some(pipe) = child.stderr.take() {
@@ -258,6 +304,22 @@ pub fn run_workshop_note(
     Ok(NoteVerdict::Refused(refusal_message(
         program, &stderr, status,
     )))
+}
+
+/// The verdict that a successful run printed.
+fn verdict_of(stdout: &str) -> NoteVerdict {
+    let mut lines = stdout.trim_start().lines();
+    let first = lines.next().unwrap_or_default();
+    if first.starts_with(UNSORTED_MARKER) {
+        NoteVerdict::Unsorted
+    } else if first == QUESTION_MARKER {
+        let paths = lines.filter(|line| line.starts_with('/'));
+        NoteVerdict::Which(paths.take(MAX_CHOICES).map(str::to_owned).collect())
+    } else if let Some(file) = first.strip_prefix(NOTED_MARKER) {
+        NoteVerdict::Noted(file.to_owned())
+    } else {
+        NoteVerdict::Accepted
+    }
 }
 
 /// The first non-blank stderr line without a leading `<program name>: `, or a generic message.
@@ -284,14 +346,80 @@ fn refusal_message(program: &str, stderr: &str, status: std::process::ExitStatus
 /// What a key press did to the popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteKeyAction {
-    /// Enter: try to submit the current text.
-    Submit,
+    /// Enter: try to submit the current text, or the project chosen for it.
+    Submit(NoteUse),
     /// Escape: close without submitting.
     Cancel,
     /// The text changed (typed, deleted, or cleared).
     Edited,
     /// Nothing happened (unbound key, or typing at the cap).
     Ignored,
+}
+
+/// The most projects offered: each has a digit key.
+const MAX_CHOICES: usize = 9;
+
+/// "Which project is this about?", in place of the text field.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    /// Folders of projects. After the last comes "none of these".
+    projects: Vec<String>,
+    at: usize,
+}
+
+impl Choice {
+    /// A question with these answers, the first one chosen.
+    #[must_use]
+    pub const fn new(projects: Vec<String>) -> Self {
+        Self { projects, at: 0 }
+    }
+
+    /// What is chosen.
+    #[must_use]
+    pub fn filing(&self) -> Filing {
+        let chosen = self.projects.get(self.at).cloned();
+        chosen.map_or(Filing::Nowhere, Filing::Project)
+    }
+
+    /// The chosen answer as it is shown: `2/5  lamp`.
+    fn shown(&self) -> String {
+        let name = self
+            .projects
+            .get(self.at)
+            .map_or("None of these: keep it unsorted", |root| last_part(root));
+        let number = self.at.saturating_add(1);
+        format!("{number}/{}  {name}", self.projects.len().saturating_add(1))
+    }
+
+    /// Applies a key; `true` if another answer is chosen now.
+    fn apply_key(&mut self, keysym: u32) -> bool {
+        let last = self.projects.len();
+        let before = self.at;
+        self.at = match keysym {
+            xkb::keysyms::KEY_Down | xkb::keysyms::KEY_Tab => {
+                if before >= last {
+                    0
+                } else {
+                    before.saturating_add(1)
+                }
+            }
+            xkb::keysyms::KEY_Up | xkb::keysyms::KEY_ISO_Left_Tab => {
+                before.checked_sub(1).unwrap_or(last)
+            }
+            xkb::keysyms::KEY_1..=xkb::keysyms::KEY_9 => {
+                let digit = keysym.saturating_sub(xkb::keysyms::KEY_1);
+                usize::try_from(digit).unwrap_or(0).min(last)
+            }
+            _ => before,
+        };
+        self.at != before
+    }
+}
+
+/// The last part of a path.
+fn last_part(path: &str) -> &str {
+    let name = std::path::Path::new(path).file_name();
+    name.and_then(std::ffi::OsStr::to_str).unwrap_or(path)
 }
 
 /// Editable state of the popup.
@@ -305,6 +433,10 @@ pub struct NoteUiState {
     /// A brief notice after a successful submit (for example "kept as unsorted"), shown in
     /// the accent colour just before the popup closes.
     pub notice: Option<String>,
+    /// The question which project the note is about, while it is asked.
+    pub choice: Option<Choice>,
+    /// What the text was sent for.
+    pub use_of: NoteUse,
 }
 
 impl NoteUiState {
@@ -316,6 +448,8 @@ impl NoteUiState {
             target_title,
             error: None,
             notice: None,
+            choice: None,
+            use_of: NoteUse::Keep,
         }
     }
 
@@ -391,8 +525,24 @@ impl NoteUiState {
                 NoteKeyAction::Ignored
             }
         };
+        let enter = matches!(
+            keysym,
+            xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter
+        );
+        if let Some(choice) = &mut self.choice {
+            return match keysym {
+                _ if enter => NoteKeyAction::Submit(self.use_of),
+                // Back to the text.
+                xkb::keysyms::KEY_Escape => {
+                    self.choice = None;
+                    NoteKeyAction::Edited
+                }
+                _ => edited(choice.apply_key(keysym)),
+            };
+        }
         match keysym {
-            xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter => NoteKeyAction::Submit,
+            _ if enter && ctrl => NoteKeyAction::Submit(NoteUse::Work),
+            _ if enter => NoteKeyAction::Submit(NoteUse::Keep),
             xkb::keysyms::KEY_Escape => NoteKeyAction::Cancel,
             xkb::keysyms::KEY_BackSpace | xkb::keysyms::KEY_w | xkb::keysyms::KEY_W if ctrl => {
                 edited(self.delete_word())
@@ -483,10 +633,11 @@ pub fn render_note_bgra(
     let pad = p.px(14);
     let inner_w = width.saturating_sub(pad.saturating_mul(2));
 
-    let hint = ui.target_title.as_deref().map_or_else(
-        || "Note \u{2014} no window was focused".to_owned(),
-        |title| format!("Note about: {title}"),
-    );
+    let hint = match (&ui.choice, ui.target_title.as_deref()) {
+        (Some(_), _) => "Which project is this about?".to_owned(),
+        (None, None) => "Note \u{2014} no window was focused".to_owned(),
+        (None, Some(title)) => format!("Note about: {title}"),
+    };
     let hint = p.fit(&hint, inner_w);
     p.line(pad, pad, &hint, theme.muted);
 
@@ -498,17 +649,22 @@ pub fn render_note_bgra(
     let text_x = pad.saturating_add(p.px(10));
     let text_y = box_y.saturating_add(field_pad);
     let field_w = inner_w.saturating_sub(p.px(24));
-    let shown = text.tail_fitting(&ui.text, p.size_px, field_w);
-    if shown.is_empty() {
-        p.line(text_x, text_y, "Type a remark\u{2026}", theme.muted);
-    }
-    let typed_w = p.line(text_x, text_y, shown, theme.foreground);
-    let cursor_x = if shown.is_empty() {
-        text_x
+    if let Some(choice) = &ui.choice {
+        let shown = p.fit(&choice.shown(), field_w);
+        p.line(text_x, text_y, &shown, theme.foreground);
     } else {
-        text_x.saturating_add(typed_w).saturating_add(p.px(1))
-    };
-    p.rect(cursor_x, text_y, p.px(2), line_h, theme.accent);
+        let shown = text.tail_fitting(&ui.text, p.size_px, field_w);
+        if shown.is_empty() {
+            p.line(text_x, text_y, "Type a note\u{2026}", theme.muted);
+        }
+        let typed_w = p.line(text_x, text_y, shown, theme.foreground);
+        let cursor_x = if shown.is_empty() {
+            text_x
+        } else {
+            text_x.saturating_add(typed_w).saturating_add(p.px(1))
+        };
+        p.rect(cursor_x, text_y, p.px(2), line_h, theme.accent);
+    }
 
     // Footer: key hints and count, or the last error.
     let footer_y = box_y.saturating_add(box_h).saturating_add(p.px(8));
@@ -522,12 +678,12 @@ pub fn render_note_bgra(
         p.line(pad, footer_y, &notice, theme.accent);
         return;
     }
-    p.line(
-        pad,
-        footer_y,
-        "Enter to send \u{b7} Esc to cancel",
-        theme.muted,
-    );
+    if ui.choice.is_some() {
+        let keys = "\u{2191} \u{2193} or 1-9 to choose \u{b7} Enter to file it \u{b7} Esc back";
+        let keys = p.fit(keys, inner_w);
+        p.line(pad, footer_y, &keys, theme.muted);
+        return;
+    }
     let count = format!("{}/{MAX_NOTE_CHARS}", ui.char_count());
     let count_x = width
         .saturating_sub(pad)
@@ -538,6 +694,10 @@ pub fn render_note_bgra(
         theme.muted
     };
     p.line(count_x, footer_y, &count, count_color);
+    let keys = "Enter: keep it \u{b7} Ctrl+Enter: have it done \u{b7} Esc";
+    let room = count_x.saturating_sub(pad).saturating_sub(p.px(10));
+    let keys = p.fit(keys, room);
+    p.line(pad, footer_y, &keys, theme.muted);
 }
 
 /// Options for [`run_note_popup`].
@@ -674,24 +834,48 @@ impl NoteApp {
         }
     }
 
-    fn submit(&mut self) {
+    /// Shows `notice` for a moment before the popup closes.
+    fn close_with(&mut self, notice: String, after: Duration) {
+        self.ui.notice = Some(notice);
+        self.ui.choice = None;
+        self.dirty = true;
+        self.close_at = Some(std::time::Instant::now() + after);
+    }
+
+    fn submit(&mut self, use_of: NoteUse) {
         // Already sent and showing its notice: a second Enter must not send it twice.
         if self.close_at.is_some() {
             return;
         }
-        let Some(args) = workshop_note_args(self.window_id, self.ui.text()) else {
+        let filing = self.ui.choice.as_ref().map_or(Filing::Ask, Choice::filing);
+        let Some(args) = workshop_note_args(self.window_id, self.ui.text(), use_of, &filing) else {
             return;
         };
+        self.ui.use_of = use_of;
         match run_workshop_note(&self.workshop_command, &args, WORKSHOP_VERDICT_TIMEOUT) {
             Ok(NoteVerdict::Accepted) => {
                 info!(program = %self.workshop_command, window_id = ?self.window_id, "the workshop queued the quick note");
                 self.outcome = Some(NoteOutcome::Submitted);
             }
+            Ok(NoteVerdict::Noted(file)) => {
+                info!(program = %self.workshop_command, window_id = ?self.window_id, "the quick note was kept");
+                let folder = std::path::Path::new(&file).parent();
+                let folder = folder.and_then(std::path::Path::to_str).unwrap_or(&file);
+                self.close_with(format!("Noted in {}", last_part(folder)), NOTED_DURATION);
+            }
+            Ok(NoteVerdict::Which(projects)) if filing == Filing::Ask => {
+                self.ui.choice = Some(Choice::new(projects));
+                self.ui.error = None;
+                self.dirty = true;
+            }
+            Ok(NoteVerdict::Which(_)) => {
+                self.ui.error = Some("The note was not kept: no project was accepted".to_owned());
+                self.ui.choice = None;
+                self.dirty = true;
+            }
             Ok(NoteVerdict::Unsorted) => {
                 info!(program = %self.workshop_command, window_id = ?self.window_id, "the workshop kept the quick note as unsorted");
-                self.ui.notice = Some("No project found: kept as unsorted".to_owned());
-                self.dirty = true;
-                self.close_at = Some(std::time::Instant::now() + NOTICE_DURATION);
+                self.close_with("Kept as unsorted".to_owned(), NOTICE_DURATION);
             }
             Ok(NoteVerdict::Pending { pid }) => {
                 info!(pid, program = %self.workshop_command, "the workshop is still running; assuming the note is queued");
@@ -719,7 +903,7 @@ impl NoteApp {
         let ctrl = state.mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE);
         let utf8 = state.key_get_utf8(xkb_key);
         match self.ui.apply_key(sym, &utf8, ctrl) {
-            NoteKeyAction::Submit => self.submit(),
+            NoteKeyAction::Submit(use_of) => self.submit(use_of),
             NoteKeyAction::Cancel => self.outcome = Some(NoteOutcome::Cancelled),
             NoteKeyAction::Edited => self.dirty = true,
             NoteKeyAction::Ignored => {}
@@ -1119,7 +1303,7 @@ mod tests {
     fn workshop_args_carry_id_and_text_as_one_element_after_double_dash() {
         let text = "-rf \"jump\" feels 'floaty'\nsecond line\t$(id) ; |";
         assert_eq!(
-            workshop_note_args(Some(42), text),
+            workshop_note_args(Some(42), text, NoteUse::Work, &Filing::Nowhere),
             Some(vec![
                 "note".to_owned(),
                 "--window-id".to_owned(),
@@ -1129,7 +1313,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            workshop_note_args(None, "--help"),
+            workshop_note_args(None, "--help", NoteUse::Work, &Filing::Nowhere),
             Some(vec![
                 "note".to_owned(),
                 "--".to_owned(),
@@ -1137,7 +1321,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            workshop_note_args(Some(u64::MAX), "x")
+            workshop_note_args(Some(u64::MAX), "x", NoteUse::Work, &Filing::Nowhere)
                 .as_ref()
                 .and_then(|a| a.get(2))
                 .map(String::as_str),
@@ -1148,15 +1332,19 @@ mod tests {
     #[test]
     fn blank_notes_produce_no_command() {
         for blank in ["", " ", "\n\t ", "\0\0", " \0 "] {
-            assert_eq!(workshop_note_args(Some(1), blank), None, "{blank:?}");
+            assert_eq!(
+                workshop_note_args(Some(1), blank, NoteUse::Work, &Filing::Nowhere),
+                None,
+                "{blank:?}"
+            );
         }
-        assert!(workshop_note_args(Some(1), " a ").is_some());
+        assert!(workshop_note_args(Some(1), " a ", NoteUse::Work, &Filing::Nowhere).is_some());
     }
 
     #[test]
     fn note_text_is_capped_at_the_char_limit_and_loses_only_nul() {
         let long = "é".repeat(MAX_NOTE_CHARS + 10);
-        let args = workshop_note_args(Some(1), &long);
+        let args = workshop_note_args(Some(1), &long, NoteUse::Work, &Filing::Nowhere);
         let last = args.as_ref().and_then(|a| a.last());
         assert_eq!(last.map(|t| t.chars().count()), Some(MAX_NOTE_CHARS));
         let exact = "a".repeat(MAX_NOTE_CHARS);
@@ -1223,11 +1411,11 @@ mod tests {
         );
         assert_eq!(
             ui.apply_key(xkb::keysyms::KEY_Return, "\r", false),
-            NoteKeyAction::Submit
+            NoteKeyAction::Submit(NoteUse::Keep)
         );
         assert_eq!(
             ui.apply_key(xkb::keysyms::KEY_KP_Enter, "\r", false),
-            NoteKeyAction::Submit
+            NoteKeyAction::Submit(NoteUse::Keep)
         );
         assert_eq!(
             ui.apply_key(xkb::keysyms::KEY_Escape, "\u{1b}", false),
@@ -1236,6 +1424,74 @@ mod tests {
         // Control characters never enter the text.
         assert_eq!(ui.apply_key(0, "\u{7}", false), NoteKeyAction::Ignored);
         assert_eq!(ui.text(), "");
+    }
+
+    #[test]
+    fn ctrl_enter_is_for_the_worker_and_the_question_takes_the_keys() {
+        let mut ui = NoteUiState::default();
+        let _ = ui.push_text("hi");
+        let enter = xkb::keysyms::KEY_Return;
+        let work = NoteKeyAction::Submit(NoteUse::Work);
+        assert_eq!(ui.apply_key(enter, "\r", true), work);
+        ui.use_of = NoteUse::Work;
+        ui.choice = Some(Choice::new(vec![
+            "/p/lamp".to_owned(),
+            "/p/game".to_owned(),
+        ]));
+        let filing = |ui: &NoteUiState| ui.choice.as_ref().map(Choice::filing);
+        let project = |root: &str| Some(Filing::Project(root.to_owned()));
+        assert_eq!(filing(&ui), project("/p/lamp"));
+        assert_eq!(
+            ui.apply_key(xkb::keysyms::KEY_a, "a", false),
+            NoteKeyAction::Ignored
+        );
+        for (key, expected) in [
+            (xkb::keysyms::KEY_Down, project("/p/game")),
+            (xkb::keysyms::KEY_Down, Some(Filing::Nowhere)),
+            (xkb::keysyms::KEY_Down, project("/p/lamp")),
+            (xkb::keysyms::KEY_Up, Some(Filing::Nowhere)),
+            (xkb::keysyms::KEY_2, project("/p/game")),
+            (xkb::keysyms::KEY_9, Some(Filing::Nowhere)),
+        ] {
+            assert_eq!(ui.apply_key(key, "", false), NoteKeyAction::Edited);
+            assert_eq!(filing(&ui), expected);
+        }
+        // Sent for what it was typed for, and Escape goes back to the text.
+        assert_eq!(ui.apply_key(enter, "\r", false), work);
+        assert_eq!(
+            ui.apply_key(xkb::keysyms::KEY_Escape, "", false),
+            NoteKeyAction::Edited
+        );
+        assert_eq!((ui.choice.is_none(), ui.text()), (true, "hi"));
+    }
+
+    #[test]
+    fn verdicts_are_read_from_the_first_line() {
+        assert_eq!(
+            verdict_of("queued for /p (Learned)\n"),
+            NoteVerdict::Accepted
+        );
+        assert_eq!(verdict_of("kept as unsorted: x\n"), NoteVerdict::Unsorted);
+        let noted = NoteVerdict::Noted("/p/N.md".to_owned());
+        assert_eq!(verdict_of("noted in /p/N.md\n"), noted);
+        let which = NoteVerdict::Which(vec!["/a b".to_owned(), "/c".to_owned()]);
+        assert_eq!(verdict_of("which project?\n/a b\nnot one\n/c\n"), which);
+        assert_eq!(
+            verdict_of("which project?\n"),
+            NoteVerdict::Which(Vec::new())
+        );
+        let args = workshop_note_args(Some(1), "x", NoteUse::Keep, &Filing::Project("/p".into()));
+        let expected = [
+            "note",
+            "--keep",
+            "--project",
+            "/p",
+            "--window-id",
+            "1",
+            "--",
+            "x",
+        ];
+        assert_eq!(args, Some(expected.map(str::to_owned).to_vec()));
     }
 
     #[test]

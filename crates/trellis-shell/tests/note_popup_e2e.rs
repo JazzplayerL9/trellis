@@ -43,13 +43,17 @@ impl Harness {
         ));
         std::fs::create_dir_all(&dir)?;
 
-        // Records its argv NUL-separated, written atomically so the test never reads half.
+        // Records its argv NUL-separated, written atomically so the test never reads half. With
+        // `--ask` it does not know the project while there is a file `ask`.
         let script = dir.join("fake-workshop.sh");
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\0' \"$@\" > '{out}.tmp' && mv '{out}.tmp' '{out}'\n",
-                out = dir.join("argv.bin").display()
+                "#!/bin/sh\ncase \"$*\" in *--ask*) if [ -e '{ask}' ]; then\n\
+                 printf 'which project?\\n/p/lamp\\n/p/game\\n'; mv '{ask}' '{ask}ed'; exit; fi;; esac\n\
+                 printf '%s\\0' \"$@\" > '{out}.tmp' && mv '{out}.tmp' '{out}'\n",
+                out = dir.join("argv.bin").display(),
+                ask = dir.join("ask").display()
             ),
         )?;
         let mut perms = std::fs::metadata(&script)?.permissions();
@@ -249,6 +253,8 @@ fn super_n_note_reaches_the_workshop_with_the_previous_window_id() -> TestResult
         read_argv(&h.argv_path()),
         Some(vec![
             "note".to_owned(),
+            "--keep".to_owned(),
+            "--ask".to_owned(),
             "--window-id".to_owned(),
             h.game_id.to_string(),
             "--".to_owned(),
@@ -260,6 +266,40 @@ fn super_n_note_reaches_the_workshop_with_the_previous_window_id() -> TestResult
         "popup must close and hand focus back to the game, got {:?}",
         h.focused()
     );
+    Ok(())
+}
+
+#[test]
+fn a_note_without_a_project_asks_for_one() -> TestResult {
+    let h = Harness::start("ask")?;
+    std::fs::write(h.dir.join("ask"), "")?;
+    h.open_popup()?;
+    h.type_text("jump\n")?;
+    let asked = wait_until(Duration::from_secs(5), || h.dir.join("asked").exists());
+    assert!(asked, "the workshop was not asked");
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(h.popup_count(), 1, "the popup asks");
+    assert!(!h.argv_path().exists(), "nothing is filed yet");
+    h.tap(108, false)?; // Down
+    h.type_text("\n")?;
+    let got = wait_until(Duration::from_secs(5), || h.argv_path().exists());
+    assert!(got, "the answer was not used");
+    let id = h.game_id.to_string();
+    let expected = [
+        "note",
+        "--keep",
+        "--project",
+        "/p/game",
+        "--window-id",
+        &id,
+        "--",
+        "jump",
+    ];
+    assert_eq!(
+        read_argv(&h.argv_path()),
+        Some(expected.map(str::to_owned).to_vec())
+    );
+    assert!(h.wait_popup_gone_and_focus_back(), "{:?}", h.focused());
     Ok(())
 }
 
