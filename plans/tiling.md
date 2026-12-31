@@ -235,8 +235,11 @@ fn message(ctx, text) { if text == "flip" { #{ memory: #{ flipped: true } } } el
     - **Tab strip:** drawn by the compositor inside the tile, above the window; one part per tab with its title, the current one marked with the focus colour. Not drawn for fullscreen. Titles are hidden from the AI as window titles are.
     - **Kept:** over a reload (checkpoint) and in scenes.
     - **Order:** (a) core and keys with tests, (b) strip and mouse, (c) reload and scenes, (d) dropping a tile on the strip, rules, README clip.
-    - **Built 2026-12-31, commits 5557aa9 and 9d5a595 (branch `scene-save`, going to `dev` with the next full check):** (a) core, keys, setting `group_new_windows`, all tabs saved over a reload; (b) tab strip with click, middle button and wheel. Code: `workspace/groups.rs`, `look/tabs.rs`, `wayland_headless/tab_strip.rs`; tests: `workspace/groups/tests.rs`, `tests/groups_e2e.rs`, `tests/look_gles.rs`.
-    - **Still open:** (c) groups in scenes (a saved scene leaves the hidden tabs out today) and hidden tabs in the window list for the AI and the bar; (d) dropping a window on the strip, dragging a tab out, window rules, README clip. Known: a floating group at the top edge can have its strip under the bar.
+    - **Built 2026-12-31, commits 5557aa9 and 9d5a595 (on `dev`, packaged as r704):** (a) core, keys, setting `group_new_windows`, all tabs saved over a reload; (b) tab strip with click, middle button and wheel. Code: `workspace/groups.rs`, `look/tabs.rs`, `wayland_headless/tab_strip.rs`; tests: `workspace/groups/tests.rs`, `tests/groups_e2e.rs`, `tests/look_gles.rs`.
+    - **Tried on hardware 2026-12-31 (r704):** grouping, taking out, closing and copying work. Every switch flashed, because the open and close animations played; fixed in 132b8a3.
+    - **(c) groups in scenes** done in 0ee270a (`groups` of a workspace, `trellis-scene save` writes them). Hidden tabs in the state (`WmState::hidden_tabs`, protocol 0.2.2) in 0f7c699, with fixes for what looked only at seen windows: window sharing, closing browsers before a reload, quick notes at Privacy Blackout, sizes of X11 windows. Both packaged as r707.
+    - **(d) dragging** done in dde1a0b (`pointer_drag/tabs.rs`): a tab along its strip and off it, a tile onto the tabs. Not tried on hardware yet.
+    - **Still open:** groups in window rules (with step 12), a README clip, dropping a floating window on the tabs, merging two groups by dragging. Known: a floating group at the top edge can have its strip under the bar.
 11. **Layouts with memory**: tree (Hyprland dwindle, reusable under BSD-3 with its notice), then scrolling and zones. (L)
 12. **Rules**: output, master or stack, size, position, weight, group. (M)
 
