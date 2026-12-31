@@ -1,7 +1,7 @@
 //! Windows of programs that a scene started: which workspace each belongs to.
 //!
 //! A program may take a minute to open its window, and the user has gone elsewhere by then. So
-//! the workspace is noted at the start ([`HeadlessWaylandState::expect_scene_window`]) and looked
+//! the workspace is noted at the start (`expect_scene_window`) and looked
 //! up when a window maps, whatever is shown at that moment. Such a window does not take the
 //! focus, unless its workspace is shown and nothing else has it.
 //!
@@ -11,7 +11,7 @@
 //! over to a process at work already (a browser, `footclient`), or a Flatpak, which moves to a
 //! scope of its own, is recognized by its name the first time and by that process afterwards.
 //! A name is only what a window says of itself, so a sandboxed program has to be the one the
-//! scene means ([`fits`]).
+//! scene means (`fits`).
 //!
 //! It ends [`PLACED_FOR`] after the first window. Where the user is in a window of the program,
 //! the next one opens like any other: it is what they asked it for.
@@ -56,7 +56,7 @@ pub struct Wanted {
     pub id: String,
     /// What its windows may be called, in lower case.
     pub names: Vec<String>,
-    /// Its command line; see [`fits`].
+    /// Its command line; see `fits`.
     pub argv: Vec<String>,
 }
 
