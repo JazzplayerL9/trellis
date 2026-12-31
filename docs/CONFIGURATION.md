@@ -1163,7 +1163,8 @@ share that waits for its second Ctrl+Enter, and spoken words block Ctrl+Enter li
 
 The project is found by the window's process: its program, its folder and the files it has open. If
 that tells nothing, the note window asks which project you mean, the one of the scene you started
-first, and remembers the answer for that program. "None of these" keeps the note unsorted; `trellis-workshop status` lists those, and
+first, and remembers the answer for that program. In a terminal the folder of its shell and of what runs in it counts, also
+in one that survives a reload; there the answer is not remembered, since the next terminal may be about something else. "None of these" keeps the note unsorted; `trellis-workshop status` lists those, and
 `trellis-workshop assign PROJECT ID` files one.
 
 `TRELLIS-NOTES.md` is an ordinary text file, readable by you alone. In a git repository it is left out

@@ -11,7 +11,11 @@
 //!    design, a document). The repository with the most open files wins.
 //! 4. **Command-line paths:** an argument names a path inside a repository.
 //! 5. **Learned:** the user once said which project this application belongs to; the answer
-//!    is remembered per `app_id` (see [`crate::store::Store::learn`]).
+//!    is remembered per `app_id` (see [`crate::store::Store::learn`]). Not for a terminal
+//!    ([`is_terminal`]): each of its windows may be about something else.
+//!
+//! The shell of a terminal that outlives a reload is no descendant of its window: `shpool`
+//! keeps it, and the window only runs `shpool attach NAME`. That session is looked into too.
 //!
 //! The home directory and `/` are never projects, even if they are git repositories (a
 //! dotfiles repo would otherwise claim every window).
@@ -216,10 +220,83 @@ pub fn parent_map() -> BTreeMap<u32, u32> {
         .collect()
 }
 
-/// Identifies the project of the window owned by `pid`, looking at it and its descendants.
+/// The terminal a process belongs to (0: none), from the contents of `/proc/<pid>/stat`.
+#[must_use]
+pub fn tty_from_stat(stat: &str) -> Option<i32> {
+    let rest = stat.get(stat.rfind(')')?.saturating_add(1)..)?;
+    // State, parent, process group, session, terminal.
+    rest.split_whitespace().nth(4)?.parse().ok()
+}
+
+fn tty_of(pid: u32) -> i32 {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| tty_from_stat(&stat))
+        .unwrap_or(0)
+}
+
+/// Whether the window owned by `pid` is a terminal: something below it runs in a terminal that
+/// is not its own. Holds for any terminal program, whatever its name.
+#[must_use]
+pub fn is_terminal(pid: u32) -> bool {
+    let own = tty_of(pid);
+    process_tree(pid, &parent_map(), MAX_DESCENDANTS)
+        .into_iter()
+        .map(tty_of)
+        .any(|tty| tty != 0 && tty != own)
+}
+
+/// The session a command line (`/proc/<pid>/cmdline`) attaches to with `shpool attach`.
+fn attached_session(cmdline: &[u8]) -> Option<&[u8]> {
+    let mut args = cmdline.split(|b| *b == 0).filter(|arg| !arg.is_empty());
+    let program = args.next()?.rsplit(|b| *b == b'/').next()?;
+    let mut rest = args.skip_while(|arg| *arg != b"attach");
+    rest.next()?;
+    let name = rest.last()?;
+    (program == b"shpool" && !name.starts_with(b"-")).then_some(name)
+}
+
+/// The shell `shpool` keeps for the session `name`.
+fn session_shell(name: &[u8], parents: &BTreeMap<u32, u32>) -> Option<u32> {
+    let wanted = [b"SHPOOL_SESSION_NAME=", name].concat();
+    let is_shpool = |pid: u32| {
+        std::fs::read_link(format!("/proc/{pid}/exe"))
+            .is_ok_and(|exe| exe.file_name().is_some_and(|name| name == "shpool"))
+    };
+    // What the shell starts has the variable as well, so the parent counts.
+    parents.iter().find_map(|(pid, parent)| {
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        (environ.split(|b| *b == 0).any(|v| v == wanted) && is_shpool(*parent)).then_some(*pid)
+    })
+}
+
+/// The processes of the window owned by `pid`, closest first, with what `shpool` keeps for it.
+fn window_processes(pid: u32) -> Vec<u32> {
+    let parents = parent_map();
+    let mut tree = process_tree(pid, &parents, MAX_DESCENDANTS);
+    let kept: Vec<u32> = tree
+        .iter()
+        .filter_map(|pid| {
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            session_shell(attached_session(&cmdline)?, &parents)
+        })
+        .collect();
+    for shell in kept {
+        let room = MAX_DESCENDANTS.saturating_sub(tree.len());
+        tree.extend(
+            process_tree(shell, &parents, MAX_DESCENDANTS)
+                .into_iter()
+                .take(room),
+        );
+    }
+    tree
+}
+
+/// Identifies the project of the window owned by `pid`, looking at it, its descendants, and the
+/// session it is attached to.
 #[must_use]
 pub fn project_of_process(pid: u32, home: Option<&Path>) -> Option<ProjectMatch> {
-    let tree = process_tree(pid, &parent_map(), MAX_DESCENDANTS);
+    let tree = window_processes(pid);
     let facts: Vec<ProcessFacts> = tree.into_iter().map(process_facts).collect();
     identify(&facts, |path| repo_root(path, home))
 }
@@ -319,6 +396,26 @@ mod tests {
         assert_eq!(parent_from_stat("42 bash S 7"), None);
         assert_eq!(parent_from_stat("42 (x) S"), None);
         assert_eq!(parent_from_stat(""), None);
+    }
+
+    #[test]
+    fn the_terminal_is_read_after_the_name() {
+        assert_eq!(tty_from_stat("42 (a) b) S 7 42 42 34817 9"), Some(34817));
+        assert_eq!(tty_from_stat("42 (sh) S 7 42 42 0 -1"), Some(0));
+        assert_eq!(tty_from_stat("42 (sh) S 7"), None);
+    }
+
+    #[test]
+    fn only_an_attach_names_a_session() {
+        let name = |line: &'static str| attached_session(line.as_bytes());
+        assert_eq!(
+            name("/usr/bin/shpool\0--config-file\0/c\0attach\0-f\0--dir\0.\0trellis-1\0"),
+            Some(&b"trellis-1"[..])
+        );
+        assert_eq!(name("shpool\0daemon\0"), None);
+        assert_eq!(name("shpool\0attach\0"), None);
+        assert_eq!(name("vim\0attach\0x\0"), None);
+        assert_eq!(name(""), None);
     }
 
     #[test]

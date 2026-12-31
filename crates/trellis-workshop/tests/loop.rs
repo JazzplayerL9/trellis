@@ -705,3 +705,46 @@ fi"#,
     );
     Ok(())
 }
+
+/// An answer is remembered for a program, but one terminal says nothing about the next.
+#[tokio::test]
+async fn a_remembered_answer_does_not_count_for_a_terminal() -> TestResult {
+    for terminal in [false, true] {
+        let fx = Fixture::new(if terminal { "tty" } else { "no-tty" })?;
+        let state = fx.home.join(".local/state/trellis/workshop");
+        std::fs::create_dir_all(&state)?;
+        std::fs::write(
+            state.join("learned.json"),
+            serde_json::json!({ "game": fx.repo }).to_string(),
+        )?;
+        let mut window = std::process::Command::new(if terminal { "script" } else { "sleep" });
+        if terminal {
+            window.args(["-qfc", "sleep 120", "/dev/null"]);
+        } else {
+            window.arg("120");
+        }
+        let window = Killer(
+            window
+                .current_dir(&fx.home)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()?,
+        );
+        let pid = window.0.id();
+        for _ in 0..250 {
+            if trellis_workshop::discover::is_terminal(pid) == terminal {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _supervisor = fake_supervisor(&fx.socket, pid, Arc::new(AtomicBool::new(false)))?;
+        let note = fx.workshop(&["note", "--", "too", "loud"]).await?;
+        let said = String::from_utf8_lossy(&note.stdout);
+        assert_eq!(
+            said.contains("queued for ") && said.contains("Learned"),
+            !terminal,
+            "{said}"
+        );
+    }
+    Ok(())
+}
