@@ -8,8 +8,8 @@
 //! floating `dmabuf` window was drawn under the bar, a floating `wl_shm` one over it).
 //!
 //! Paint order: `background`/`bottom` layer surfaces, tiled windows on their way out, the
-//! closed windows of a pending layout transaction, tiled windows, floating windows on their
-//! way out, floating windows, the bar, X11 menus, `xdg_popup`s, `top`/`overlay` layer
+//! closed windows of a pending layout transaction, tiled windows, the outline of the place a
+//! dragged tile goes to, floating windows on their way out, floating windows, the bar, X11 menus, `xdg_popup`s, `top`/`overlay` layer
 //! surfaces. While the session is locked the scene is the lock surface and nothing else.
 //!
 //! A fullscreen window, on black, comes after the bar and the `top` surfaces that take no
@@ -51,6 +51,8 @@ pub enum NodeKind {
     Ghost,
     /// A tiled window.
     Tiled,
+    /// The outline of the place a dragged tile goes to; it has no surfaces.
+    Landing,
     /// A floating window.
     Floating,
     /// The window that is fullscreen.
@@ -217,6 +219,12 @@ impl<'a> SceneNode<'a> {
         }
     }
 
+    /// `true` if it is drawn although it has no surfaces.
+    #[must_use]
+    pub fn is_outline(&self) -> bool {
+        self.kind == NodeKind::Landing
+    }
+
     /// `true` if any of its surfaces is a GPU buffer.
     #[must_use]
     pub fn needs_gpu(&self) -> bool {
@@ -243,6 +251,7 @@ impl HeadlessWaylandState {
         self.leaving_nodes(&wm, &look, false, &mut nodes);
         self.ghost_nodes(&wm, &look, |id| cover != Some(id), &mut nodes);
         self.window_nodes(&wm, &look, |w| !w.floating && !is_cover(w), &mut nodes);
+        nodes.extend(self.landing_node(&look));
         if cover.is_none() {
             self.leaving_nodes(&wm, &look, true, &mut nodes);
         }
@@ -354,6 +363,14 @@ impl HeadlessWaylandState {
                 SceneNode::bare(NodeKind::Lock, surfaces, self.output_rect_physical())
             })
             .collect()
+    }
+
+    fn landing_node(&self, look: &WindowLook) -> Option<SceneNode<'_>> {
+        let scale = self.output_scale.max(1);
+        let rect = physical_rect(self.landing_place()?, scale);
+        let mut node = SceneNode::bare(NodeKind::Landing, Vec::new(), rect);
+        node.border = look.landing(rect, scale);
+        Some(node)
     }
 
     fn layer_nodes(&self, above: bool) -> Vec<SceneNode<'_>> {
@@ -724,7 +741,7 @@ impl HeadlessWaylandState {
     /// Draws the `wl_shm` surfaces of `nodes` onto `fb`.
     pub(super) fn composite_shm_nodes(nodes: Vec<SceneNode<'_>>, fb: &mut Framebuffer) {
         for node in nodes {
-            if !node.surfaces.iter().any(SceneSurface::is_shm) {
+            if !node.is_outline() && !node.surfaces.iter().any(SceneSurface::is_shm) {
                 continue;
             }
             if let Some(backing) = node.backing {

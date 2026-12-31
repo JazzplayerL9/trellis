@@ -14,7 +14,9 @@
 //! | tiled | swaps places with the tile the pointer enters | moves the borders at the nearest corner or edge |
 //!
 //! Tiles stay tiles: `dwl` would make a dragged tile float, which takes it out of the layout by
-//! accident; sway swaps, as here. A fullscreen window is never dragged.
+//! accident; sway swaps, as here. A fullscreen window is never dragged. While a tile is dragged,
+//! an outline shows the place it has if the button is let go of now; it starts once the pointer
+//! has moved [`LIFT_PX`], so that a click changes nothing.
 //!
 //! # While it lasts
 //! No client has the pointer, and other buttons do nothing. The drag ends when the button that
@@ -35,7 +37,8 @@
 //! **anvil** (`shell/grabs.rs`, MIT): the `Resizing` state, and moving the window only with the
 //! commit of the acknowledged size. **sway** (`seatop_move_floating.c`,
 //! `seatop_resize_floating.c`, MIT): no pointer focus during the operation; X11 and Wayland
-//! requests only for floating windows. **dwl** (`moveresize`, GPL, behaviour only): refuses
+//! requests only for floating windows. sway (`seatop_move_tiling.c`, read 2026-12-31): a tile is
+//! lifted after 9 pixels, and a rectangle shows where it goes. **dwl** (`moveresize`, GPL, behaviour only): refuses
 //! fullscreen windows, snaps to the usable area. No code was copied.
 
 use std::collections::HashMap;
@@ -62,6 +65,9 @@ const LEFT_BUTTON: u32 = 0x110;
 const RIGHT_BUTTON: u32 = 0x111;
 /// The least size of a window's content for clients that declare none (sway's defaults).
 const MIN_CONTENT: (u32, u32) = (75, 50);
+
+/// How far the pointer goes before a tile is lifted (sway's distance).
+const LIFT_PX: f64 = 9.0;
 
 /// What a client may ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,8 +110,8 @@ enum What {
     Move { from: Move, told: Rect },
     /// Resize a floating window; the rest is in [`PointerDrag::resize`], which outlives this.
     Resize(Edges),
-    /// Swap a tile with the one the pointer enters.
-    Swap,
+    /// Swap a tile with the one the pointer enters, once it is `lifted`.
+    Swap { from: (f64, f64), lifted: bool },
     /// Drag the borders between tiles.
     Split { grip: TileGrip, edges: Edges },
 }
@@ -164,7 +170,7 @@ impl HeadlessWaylandState {
     /// The image for the pointer while a window is dragged.
     pub(super) fn drag_cursor(&self) -> Option<CursorShape> {
         self.drag.active.map(|drag| match drag.what {
-            What::Move { .. } | What::Swap => CursorShape::Move,
+            What::Move { .. } | What::Swap { .. } => CursorShape::Move,
             What::Resize(edges) => CursorShape::for_edges(edges),
             What::Split { grip, edges } => CursorShape::for_edges(match grip.moves() {
                 (true, false) => Edges::RIGHT,
@@ -237,7 +243,10 @@ impl HeadlessWaylandState {
         };
         let what = match (button, frame.floating) {
             (LEFT_BUTTON, true) => Some(self.start_move(frame.rect)),
-            (LEFT_BUTTON, false) => Some(What::Swap),
+            (LEFT_BUTTON, false) => Some(What::Swap {
+                from: self.pointer_pos,
+                lifted: false,
+            }),
             (_, true) => {
                 let (x, y) = self.pointer_pos;
                 Some(self.start_resize(window, frame.rect, Edges::nearest(frame.rect, x, y)))
@@ -398,7 +407,7 @@ impl HeadlessWaylandState {
         }
         match drag.what {
             What::Move { from, .. } => self.move_step(drag.window, from),
-            What::Swap => self.swap_step(drag.window),
+            What::Swap { from, lifted } => self.swap_step(drag.window, from, lifted),
             // The client has to answer these: once per tick is enough.
             What::Resize(_) | What::Split { .. } => {}
         }
@@ -414,7 +423,25 @@ impl HeadlessWaylandState {
         self.place_dragged(window, to);
     }
 
-    fn swap_step(&mut self, window: u64) {
+    /// The place the dragged tile has when the button is let go of, once it is lifted.
+    pub(super) fn landing_place(&self) -> Option<Rect> {
+        let drag = self.drag.active?;
+        matches!(drag.what, What::Swap { lifted: true, .. })
+            .then(|| self.core.tile_place(drag.window))
+            .flatten()
+    }
+
+    fn swap_step(&mut self, window: u64, from: (f64, f64), lifted: bool) {
+        if !lifted {
+            let (x, y) = self.pointer_pos;
+            if (x - from.0).hypot(y - from.1) < LIFT_PX {
+                return;
+            }
+            if let Some(active) = &mut self.drag.active {
+                active.what = What::Swap { from, lifted: true };
+            }
+            self.surface_dirty = true;
+        }
         if let Some(other) = self.window_id_under_pointer()
             && self.core.swap_tiles(window, other)
         {
@@ -470,7 +497,7 @@ impl HeadlessWaylandState {
             What::Split { grip, .. } if last || !self.layout_txn.is_pending() => {
                 self.split_step(&grip);
             }
-            What::Split { .. } | What::Swap => {}
+            What::Split { .. } | What::Swap { .. } => {}
         }
     }
 
@@ -508,6 +535,8 @@ impl HeadlessWaylandState {
             // The client still believes that it is being resized.
             self.push_all_toplevel_configures();
         }
+        // The outline of a dragged tile goes away.
+        self.surface_dirty |= matches!(drag.what, What::Swap { lifted: true, .. });
         self.drag.active = None;
         self.tick_settling(Instant::now());
         self.sync_pointer_focus();

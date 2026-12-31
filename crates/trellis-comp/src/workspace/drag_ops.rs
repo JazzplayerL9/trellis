@@ -91,6 +91,11 @@ impl CompositorCore {
         })
     }
 
+    /// The place of window `id` if it is a tile among others on screen.
+    pub(crate) fn tile_place(&self, id: u64) -> Option<Rect> {
+        self.is_shown_tile(id).then(|| self.place_of(id)).flatten()
+    }
+
     /// Swaps the places of two tiles on the same output. `false`, changing nothing, if either
     /// is not a tile on screen or the layout shows only one window at a time.
     pub fn swap_tiles(&mut self, one: u64, other: u64) -> bool {

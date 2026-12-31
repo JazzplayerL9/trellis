@@ -220,7 +220,7 @@ fn draw_node(
     output: Rect,
 ) -> Result<(), GlesError> {
     let node = &imported.node;
-    if imported.surfaces.is_empty() {
+    if imported.surfaces.is_empty() && !node.is_outline() {
         return Ok(());
     }
     if let Some(backing) = node.backing.and_then(|rect| intersect(rect, output)) {

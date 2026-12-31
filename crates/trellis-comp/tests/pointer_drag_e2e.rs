@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use scene_support::{BLUE, GREEN, RED, Scene, TestResult, Window, check, expect_fill};
 use smithay::backend::input::ButtonState;
 use trellis_comp::cursor::CursorShape;
+use trellis_comp::wayland_headless::NodeKind;
 use trellis_comp::{KeyModifiers, KeySymbol};
 use trellis_pointer::Edges;
 use trellis_proto::config::WindowRuleConfig;
@@ -400,6 +401,54 @@ fn a_tile_swaps_with_the_one_the_pointer_enters() -> TestResult {
     scene.roundtrip()?;
     check(!dragging(&scene)?, "a tile dragged by its client")?;
     release(&mut scene, LEFT)
+}
+
+/// The outline of the place a dragged tile goes to.
+fn outline(scene: &Scene) -> Result<Option<Rect>, Box<dyn std::error::Error>> {
+    let border = scene
+        .server()?
+        .state()
+        .scene()
+        .iter()
+        .find(|node| node.kind == NodeKind::Landing)
+        .and_then(|node| node.border);
+    Ok(border.map(|b| b.rect))
+}
+
+#[test]
+fn an_outline_shows_where_a_dragged_tile_goes() -> TestResult {
+    let mut scene = Scene::start("drag-outline", config(false))?;
+    let _tiles = scene.two_tiled()?;
+    let (l, r) = (scene.geometry("left")?, scene.geometry("right")?);
+    super_press(&mut scene, at(l, 50, 50), LEFT)?;
+    point(&mut scene, at(l, 55, 55))?;
+    check(outline(&scene)?.is_none(), "an outline after 7 pixels")?;
+    // Inside the window's own border, but not inside the thicker outline.
+    let pixel = (u32::try_from(l.x + 3)?, u32::try_from(l.y + 100)?);
+    let before = scene.frame()?.get_pixel(pixel.0, pixel.1);
+    point(&mut scene, at(l, 80, 80))?;
+    check(outline(&scene)? == Some(l), "no outline at its own place")?;
+    let after = scene.frame()?.get_pixel(pixel.0, pixel.1);
+    check(after != before, "the outline is not drawn")?;
+    point(&mut scene, at(r, 80, 80))?;
+    check(outline(&scene)? == Some(r), "no outline at the new place")?;
+    release(&mut scene, LEFT)?;
+    check(outline(&scene)?.is_none(), "an outline after the release")
+}
+
+#[test]
+fn a_click_at_the_edge_of_a_tile_swaps_nothing() -> TestResult {
+    let mut scene = Scene::start("drag-click", config(false))?;
+    let _tiles = scene.two_tiled()?;
+    let (l, r) = (scene.geometry("left")?, scene.geometry("right")?);
+    let edge = l.width.cast_signed() - 1;
+    let gap = r.x - (l.x + l.width.cast_signed());
+    super_press(&mut scene, at(l, edge, 50), LEFT)?;
+    if gap < 6 {
+        point(&mut scene, at(r, 1, 50))?;
+    }
+    release(&mut scene, LEFT)?;
+    expect_at(&scene, "left", l, "after a click")
 }
 
 #[test]
