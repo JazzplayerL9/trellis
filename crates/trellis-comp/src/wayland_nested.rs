@@ -128,6 +128,10 @@ pub fn run_nested_winit(
         init_h,
     )?;
 
+    if let Some(dir) = crate::wayland_headless::user_layout_folder() {
+        server.enable_layout_folder(dir);
+    }
+
     let main_device = EGLDevice::device_for_display(backend.renderer().egl_context().display())
         .ok()
         .and_then(|dev| dev.try_get_render_node().ok().flatten())

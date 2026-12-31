@@ -8,16 +8,50 @@
 //! A layout that places nothing (`floating`) or that this build does not know has no picture;
 //! the bar then writes its symbol as before.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use egui::Color32;
 use trellis_layout::{Gaps, Memory, Params, Registry, Request, Tile};
+use trellis_layout_script::folder::Folder;
 use trellis_proto::{LayoutId, Rect};
 
 use crate::canvas::Canvas;
 
-/// The layouts a picture can be drawn from.
-pub static LAYOUTS: LazyLock<Registry> = LazyLock::new(Registry::builtin);
+/// The layouts, and how they are kept up to date.
+struct Known {
+    registry: Arc<Registry>,
+    folder: Folder,
+    looked: Option<Instant>,
+}
+
+static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(|| {
+    // Tests must not see the layouts of the person who runs them.
+    let dir = trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::Config, "layouts")
+        .filter(|_| !cfg!(test));
+    Mutex::new(Known {
+        registry: Arc::new(Registry::builtin()),
+        folder: dir.map(Folder::new).unwrap_or_default(),
+        looked: None,
+    })
+});
+
+/// How often to look for changes in the user's folder, at most.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// The layouts the compositor offers: the built-in ones and those in the user's folder, which
+/// the compositor reads in the same way.
+#[must_use]
+pub fn layouts() -> Arc<Registry> {
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if known.looked.is_none_or(|at| at.elapsed() >= LOOK_EVERY) {
+        known.looked = Some(Instant::now());
+        if let Some(loaded) = known.folder.changed() {
+            known.registry = Arc::new(loaded.registry);
+        }
+    }
+    Arc::clone(&known.registry)
+}
 
 /// Sample windows in the picture: enough to tell the layouts apart at this size.
 const WINDOWS: u64 = 4;
@@ -27,11 +61,12 @@ const WINDOWS: u64 = 4;
 /// (the master). `None` if there is nothing to draw.
 #[must_use]
 pub fn layout_picture(layout: LayoutId, area: Rect, gap: u16) -> Option<(Vec<Rect>, usize)> {
-    if !LAYOUTS.contains(layout) || area.width == 0 || area.height == 0 {
+    let layouts = layouts();
+    if !layouts.contains(layout) || area.width == 0 || area.height == 0 {
         return None;
     }
     let tiles: Vec<Tile> = (1..=WINDOWS).map(Tile::new).collect();
-    let arranged = LAYOUTS.arrange(
+    let arranged = layouts.arrange(
         layout,
         &Request {
             work_area: area,
@@ -91,7 +126,7 @@ mod tests {
 
     #[test]
     fn every_layout_but_floating_has_a_picture_inside_its_area() {
-        for info in LAYOUTS.infos() {
+        for info in layouts().infos() {
             let picture = layout_picture(info.id, AREA, 1);
             assert_eq!(picture.is_none(), info.floating, "{}", info.id);
             for rect in picture.map(|(rects, _)| rects).unwrap_or_default() {
@@ -112,7 +147,7 @@ mod tests {
     #[test]
     fn pictures_differ_between_layouts() {
         let mut seen: Vec<Vec<Rect>> = Vec::new();
-        for info in LAYOUTS.infos().filter(|info| !info.floating) {
+        for info in layouts().infos().filter(|info| !info.floating) {
             let rects = layout_picture(info.id, AREA, 1)
                 .map(|(rects, _)| rects)
                 .unwrap_or_default();

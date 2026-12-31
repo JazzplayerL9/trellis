@@ -4085,6 +4085,7 @@ dependencies = [
  "tracing-subscriber",
  "trellis-clip",
  "trellis-layout",
+ "trellis-layout-script",
  "trellis-pointer",
  "trellis-proto",
  "trellis-shot",
@@ -4115,6 +4116,15 @@ name = "trellis-layout"
 version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
+ "trellis-proto",
+]
+
+[[package]]
+name = "trellis-layout-script"
+version = "0.1.0"
+dependencies = [
+ "rhai",
+ "trellis-layout",
  "trellis-proto",
 ]
 
@@ -4261,6 +4271,7 @@ dependencies = [
  "trellis-comp",
  "trellis-draw",
  "trellis-layout",
+ "trellis-layout-script",
  "trellis-lock",
  "trellis-notify",
  "trellis-proto",

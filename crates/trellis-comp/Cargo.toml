@@ -55,6 +55,7 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 trellis-layout.workspace = true
+trellis-layout-script.workspace = true
 trellis-pointer.workspace = true
 trellis-proto.workspace = true
 zbus.workspace = true

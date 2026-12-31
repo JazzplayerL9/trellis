@@ -51,12 +51,12 @@
 //! to remember goes out and comes back as [`Memory`]; a layout keeps no state of its own, so
 //! one instance serves every workspace.
 //!
+//! Layouts written as scripts are in the crate `trellis-layout-script`.
+//!
 //! # Not built yet
-//! The trait already has the room for them, so they can come without breaking layouts: a
-//! weight per window set by the user (the layouts read [`Tile::weight`], the host passes `1.0`),
-//! least and greatest sizes ([`Tile::min`], [`Tile::max`] are not read), layouts that answer to
-//! drags and commands ([`Layout::resize`], [`Layout::message`]), layouts with memory, and
-//! layouts written as scripts.
+//! The trait already has the room for them, so they can come without breaking layouts: greatest
+//! sizes ([`Tile::max`] is not read), layouts that answer to drags and commands
+//! ([`Layout::resize`], [`Layout::message`]), and layouts with memory.
 //!
 //! # Research (Rules #0 and #5; see `ATTRIBUTION.md`)
 //! The rules were written down on 2026-12-30 from how these desktops behave. Awesome, niri and

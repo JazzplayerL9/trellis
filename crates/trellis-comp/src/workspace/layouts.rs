@@ -71,6 +71,30 @@ impl CompositorCore {
         &self.layouts.registry
     }
 
+    /// Offers the layouts of `registry` from now on. A workspace whose layout is gone starts
+    /// again in the one the settings give it; so does one that had `tile` only because the
+    /// settings name a layout that was not there yet.
+    pub fn set_layout_registry(&mut self, registry: Registry) {
+        let before = std::mem::replace(&mut self.layouts.registry, registry);
+        self.layouts.reported.clear();
+        let registry = &self.layouts.registry;
+        let tiling = &self.config.tiling;
+        let follow = |tags: u16, layout: &mut LayoutId| {
+            let was = starting_layout(tiling, &before, tags);
+            let is = starting_layout(tiling, registry, tags);
+            if !registry.contains(*layout) || (was != is && *layout == was) {
+                *layout = is;
+            }
+        };
+        for out in self.outputs.values_mut() {
+            follow(out.selected_tags.bits(), &mut out.layout);
+            for (tags, saved) in &mut out.per_tag_layout {
+                follow(*tags, &mut saved.layout);
+            }
+        }
+        self.relayout_all();
+    }
+
     /// What the layout with this id says about itself; `None` if there is none.
     #[must_use]
     pub fn layout_info(&self, id: LayoutId) -> Option<&Info> {

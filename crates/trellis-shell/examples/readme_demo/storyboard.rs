@@ -7,6 +7,7 @@ use trellis_comp::{KeyModifiers, KeySymbol};
 
 use crate::AnyError;
 use crate::desk::Desk;
+use crate::lock::PASSWORD;
 use crate::reel::Film;
 
 /// One film.
@@ -34,6 +35,10 @@ pub enum Clip {
     Night,
     /// The power menu, and Privacy Blackout.
     Session,
+    /// The drawer puts widgets on the desktop.
+    Widgets,
+    /// The screen is locked, and opened with a password.
+    Lock,
 }
 
 impl Clip {
@@ -69,6 +74,8 @@ impl Clip {
             Self::Clipboard => clipboard(desk),
             Self::Night => night(desk),
             Self::Session => session(desk),
+            Self::Widgets => widgets(desk),
+            Self::Lock => lock(desk),
         }
     }
 }
@@ -319,6 +326,67 @@ fn session(desk: &mut Desk) -> Result<(), AnyError> {
     }
     desk.reel.caption("")?;
     desk.rest(700);
+    Ok(())
+}
+
+fn lock(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["browser", "slicer"])?;
+    desk.rest(900);
+    desk.shortcut(
+        "Super + Shift + L   lock",
+        KeyModifiers::SUPER_SHIFT,
+        KeySymbol::Letter('l'),
+    )?;
+    desk.see_locked(true)?;
+    desk.rest(1500);
+    desk.reel.caption("a wrong password")?;
+    desk.write("two lakes", 90)?;
+    desk.enter()?;
+    desk.rest(1800);
+    desk.reel.caption("the right one, or your finger")?;
+    desk.write(PASSWORD, 90)?;
+    desk.enter()?;
+    desk.see_locked(false)?;
+    desk.rest(900);
+    desk.reel.caption("")?;
+    desk.rest(900);
+    Ok(())
+}
+
+fn widgets(desk: &mut Desk) -> Result<(), AnyError> {
+    desk.point_at(700, 420)?;
+    desk.reel.start()?;
+    desk.rest(700);
+    desk.shortcut(
+        "Super + Shift + D   your widgets",
+        KeyModifiers::SUPER_SHIFT,
+        KeySymbol::Letter('d'),
+    )?;
+    desk.rest(1300);
+    desk.reel.caption("a ready-made one, or ask for your own")?;
+    desk.glide_to(70, 497, 600)?;
+    desk.click()?;
+    desk.see_widgets(1)?;
+    desk.rest(1800);
+    desk.escape()?;
+    desk.rest(700);
+    desk.reel.caption("drag it where you like")?;
+    desk.glide_to(880, 80, 500)?;
+    desk.drag_to(560, 160, 900)?;
+    desk.rest(700);
+    desk.reel.caption("right-click   keep it in your tools")?;
+    desk.right_click()?;
+    desk.rest(1000);
+    desk.glide_to(470, 379, 500)?;
+    desk.rest(300);
+    desk.click()?;
+    desk.rest(1200);
+    desk.reel.caption("and use it")?;
+    desk.glide_to(448, 302, 400)?;
+    desk.click()?;
+    desk.rest(2500);
+    desk.reel.caption("")?;
+    desk.rest(900);
     Ok(())
 }
 

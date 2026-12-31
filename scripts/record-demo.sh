@@ -20,14 +20,14 @@ clips=()
 for word in "$@"; do
     case $word in
         --rehearse) rehearse=(--rehearse) ;;
-        ai | layouts | scenes | tiles | switch | sizes | desktop | keys | clipboard | night | session) clips+=("$word") ;;
+        ai | layouts | scenes | tiles | switch | sizes | desktop | keys | clipboard | night | session | widgets | lock) clips+=("$word") ;;
         *)
-            echo "usage: $0 [ai [--rehearse]] [layouts] [scenes] [tiles] [switch] [sizes] [desktop] [keys] [clipboard] [night] [session]" >&2
+            echo "usage: $0 [ai [--rehearse]] [layouts] [scenes] [tiles] [switch] [sizes] [desktop] [keys] [clipboard] [night] [session] [widgets] [lock]" >&2
             exit 2
             ;;
     esac
 done
-[[ ${#clips[@]} -gt 0 ]] || clips=(layouts scenes tiles switch sizes desktop keys clipboard night session)
+[[ ${#clips[@]} -gt 0 ]] || clips=(layouts scenes tiles switch sizes desktop keys clipboard night session widgets lock)
 
 # Optimized, or the pictures come too late.
 cargo build --release --locked -p trellis-shell -p trellis-comp -p trellis-ai \

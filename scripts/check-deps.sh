@@ -29,6 +29,7 @@ ALLOW = {
     "trellis-clip": {"trellis-proto", "trellis-sandbox"},  # a program as well; it confines itself
     "trellis-pointer": {"trellis-proto"},
     "trellis-layout": {"trellis-proto"},
+    "trellis-layout-script": {"trellis-layout", "trellis-proto"},
     "trellis-mcp": {"trellis-client", "trellis-proto", "trellis-sandbox"},
     "trellis-rhai-host": {"trellis-proto"},
     "trellis-shot": {"trellis-client", "trellis-proto"},
@@ -43,10 +44,10 @@ ALLOW = {
         "trellis-workbench",
     },
     "trellis-boot-guard": {"trellis-proto"},
-    "trellis-comp": {"trellis-layout", "trellis-pointer", "trellis-proto"},
+    "trellis-comp": {"trellis-layout", "trellis-layout-script", "trellis-pointer", "trellis-proto"},
     "trellis-settings": {"trellis-proto", "trellis-speak"},
     "trellis-shell": {
-        "trellis-draw", "trellis-layout", "trellis-lock", "trellis-notify", "trellis-proto",
+        "trellis-draw", "trellis-layout", "trellis-layout-script", "trellis-lock", "trellis-notify", "trellis-proto",
         "trellis-rhai-host", "trellis-tray",
         "trellis-sandbox",  # the clipboard window protects itself like the keeper
     },
@@ -62,7 +63,7 @@ ONLY = {
     "egui": {"trellis-settings", "trellis-shell"},
     "harfrust": {"trellis-draw"},
     "landlock": {"trellis-sandbox"},
-    "rhai": {"trellis-rhai-host"},
+    "rhai": {"trellis-layout-script", "trellis-rhai-host"},  # layouts need no widgets, database or clock
     "rusqlite": {"trellis-rhai-host"},
     "seccompiler": {"trellis-sandbox"},
     "skrifa": {"trellis-draw"},

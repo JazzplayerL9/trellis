@@ -148,6 +148,7 @@ mod idle_inhibit;
 mod key_sheet;
 mod keyboard_focus;
 mod layer_shell;
+mod layout_folder;
 mod layout_txn;
 mod least_size;
 mod motion_state;
@@ -181,6 +182,7 @@ pub(crate) use content::x11_rect;
 pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
 pub(crate) use key_sheet::terminal_names;
 pub use keyboard_focus::KeyboardFocus;
+pub use layout_folder::user_layout_folder;
 pub use pointer_constraint::PointerMotion;
 pub(crate) use pointer_drag::DragRequest;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
@@ -841,6 +843,14 @@ impl HeadlessWaylandState {
         self.push_all_toplevel_configures();
         self.surface_dirty = true;
         Ok(())
+    }
+
+    /// Offers the layouts of `registry` from now on. Shortcuts may name one of them.
+    fn take_layout_registry(&mut self, registry: trellis_layout::Registry) {
+        self.core.set_layout_registry(registry);
+        self.shortcuts.follow_settings(&self.core);
+        self.push_all_toplevel_configures();
+        self.surface_dirty = true;
     }
 
     /// Queues a superseded GPU buffer for release after the next presented frame. If frames
@@ -2988,6 +2998,7 @@ pub struct HeadlessWaylandServer {
     /// Program that locks the session, and the power menu's state.
     locker_program: PathBuf,
     crash_guard: crash_guard::CrashGuard,
+    layout_folder: layout_folder::LayoutFolder,
     power_menu: power_menu::PowerMenuLink,
     /// The list of shortcuts, while it is open.
     key_sheet: key_sheet::KeySheetLink,
@@ -3129,6 +3140,7 @@ impl HeadlessWaylandServer {
             chat_panel: chat_panel::ChatPanelLink::default(),
             locker_program: PathBuf::from("trellis-shell"),
             crash_guard: crash_guard::CrashGuard::default(),
+            layout_folder: layout_folder::LayoutFolder::default(),
             power_menu: power_menu::PowerMenuLink::default(),
             key_sheet: key_sheet::KeySheetLink::default(),
             clipboard_list: clipboard_list::ClipboardListLink::default(),
@@ -4587,6 +4599,7 @@ impl HeadlessWaylandServer {
         self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
         self.tend_crash_guard(Instant::now());
+        self.tend_layout_folder(Instant::now());
         if let Some(hint) = &mut self.locked_hint {
             hint.sync(self.state.is_session_locked(), Instant::now());
         }

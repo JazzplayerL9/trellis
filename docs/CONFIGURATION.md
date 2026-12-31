@@ -225,6 +225,41 @@ A window is fullscreen when its program asks for it (a video, `F11`, a game) or 
 display, the launcher and the power menu still appear above it. A new tiled window, or moving the
 focus to one, ends fullscreen; a floating window that opens stays above it.
 
+### Your own layouts
+
+A layout is a small script. Save it in `~/.config/trellis/layouts/`; the name of the file is the
+name of the layout, so `shelf.rhai` is `shelf`:
+
+```rhai
+// The first window on top, the others side by side below it.
+fn info() {
+    #{ name: "Shelf: one above, a row below", symbol: "[_]", master: "top" }
+}
+
+fn arrange(ctx) {
+    if ctx.count == 1 {
+        return [ctx.area];
+    }
+    let below = ctx.area.without_top(ctx.master_share);
+    [ctx.area.top(ctx.master_share)] + below.columns(ctx.tiles.extract(1))
+}
+```
+
+It is in the list in the bar at once, with its picture, and `Super+]` reaches it. It works
+wherever a layout has a name: `default_layout`, `tag_layouts`, `layout_cycle`, `[keys.layouts]`
+and scenes. When you save a change, the windows move within a second.
+
+`arrange` returns one rectangle for each window; gaps are added afterwards. `info` is optional.
+Everything a script can use is in the
+[description of the crate](../crates/trellis-layout-script/src/lib.rs), and there are
+[examples](../crates/trellis-layout-script/examples/layouts) to copy.
+
+- A file with a mistake is not used, and a notification says what is wrong. Workspaces that had the
+  layout get their usual one until it is right again.
+- A script sees numbers only: no titles, programs, files or network. It has 5 ms for an answer;
+  after being too slow three times it is left alone until you change the file.
+- After two crashes in a row (safe mode) no scripts are read.
+
 ### Shortcuts for layouts
 
 ```toml

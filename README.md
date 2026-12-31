@@ -52,7 +52,7 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 ![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
 
 <details>
-<summary><b>More clips:</b> moving and resizing tiles, switching windows, showing the desktop, shortcuts, clipboard, night light, Privacy Blackout</summary>
+<summary><b>More clips:</b> moving and resizing tiles, switching windows, showing the desktop, shortcuts, clipboard, widgets, night light, lock screen, Privacy Blackout</summary>
 
 Tiles change places by keyboard and by mouse:
 
@@ -78,6 +78,10 @@ Something copied earlier, from the list:
 
 ![Super+V opens a list of what was copied. The arrow key goes to an older entry, Enter takes it, and Ctrl+Shift+V pastes it in the terminal.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/clipboard.webp)
 
+Widgets, from ready-made ones or made by the AI:
+
+![Super+Shift+D opens the drawer. A click puts the ready-made focus timer on the desktop, where it is dragged to another place. A right click opens its menu, "Keep in my tools" is chosen, and then the timer is started.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/widgets.webp)
+
 Warm light for the night:
 
 ![In a terminal, "trellis-night warm" makes the colours of the whole screen slowly warmer, and "trellis-night off" brings them back.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/night.webp)
@@ -86,9 +90,13 @@ Power menu and Privacy Blackout:
 
 ![Super+Esc opens a menu with Lock, Sleep, Restart, Shut down and Log out. Then Super+Shift+P puts a red "Privacy Blackout" in the bar, and pressed again takes it away.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/session.webp)
 
+The lock screen:
+
+![Super+Shift+L locks the screen. A wrong password makes the frame red, the right one brings the desktop back.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/lock.webp)
+
 </details>
 
-*Recorded from Trellis itself by [a script](./scripts/record-demo.sh), in a desktop of its own. The slicer, the browser and the CAD program are made up.*
+*Recorded from Trellis itself by [a script](./scripts/record-demo.sh), in a desktop of its own. The slicer, the browser, the CAD program and the password are made up.*
 
 ![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
 
@@ -465,6 +473,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-shot` | Screenshots from the command line. |
 | `trellis-clip` | The clipboard keeper: what was copied stays when its program closes. The session starts it; it also works on any compositor with `ext-data-control-v1`. |
 | `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |
+| `trellis-layout-script` | Layouts written as small scripts, from a folder: for `trellis-layout`, without widgets or a compositor. |
 | `trellis-layout` | The tiling layouts: windows and an area go in, rectangles come out. With the list of layouts, the rule for gaps and an example that draws a layout as text. Works without the rest of Trellis. |
 | `trellis-rhai-host` | The sandbox for widget scripts, and where widgets are stored. |
 | `trellis-boot-guard` | Boot fallback and the rescue console `trellis-rescue-tui`. |

@@ -36,8 +36,8 @@ impl ConfigNotice {
     }
 }
 
-/// What is wrong with the file `text`, for the user: the line or the setting, and why. Without
-/// markup, which notifications would read.
+/// What is wrong with the file `text`, for the user: the line or the setting, and why, as
+/// [`plain`] words.
 #[must_use]
 pub fn mistake(text: &str, error: &ProtoError) -> String {
     let words = match error {
@@ -52,6 +52,12 @@ pub fn mistake(text: &str, error: &ProtoError) -> String {
         ProtoError::Validation { field, reason } => format!("{field}: {reason}"),
         other => other.to_string(),
     };
+    plain(&words)
+}
+
+/// `words` without markup, which notifications would read.
+#[must_use]
+pub fn plain(words: &str) -> String {
     words
         .replace('&', "&amp;")
         .replace('<', "&lt;")
