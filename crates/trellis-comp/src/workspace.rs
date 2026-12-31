@@ -1220,6 +1220,11 @@ impl CompositorCore {
             focused_window_id: self.focused_window,
             outputs,
             windows,
+            hidden_tabs: self
+                .all_tabs()
+                .filter(|&(_, behind)| behind)
+                .filter_map(|(id, _)| self.window_summary(id))
+                .collect(),
             // The core knows no shortcuts; the server layer fills this in.
             layout_keys: std::collections::BTreeMap::new(),
         }
@@ -1427,6 +1432,8 @@ impl CompositorCore {
             self.put_back_free_windows(&out.name);
         }
         self.cover_outputs();
+        // The place their group has now, for all who ask where a hidden tab is.
+        self.settle_groups();
     }
 }
 

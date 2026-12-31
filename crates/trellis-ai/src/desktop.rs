@@ -275,16 +275,23 @@ fn window_view(window: &WindowSummary, focused: Option<u64>, visible: bool) -> V
 #[must_use]
 pub fn view(snapshot: &StateSnapshot) -> Value {
     let focused = snapshot.wm.focused_window_id;
+    let shown = snapshot
+        .wm
+        .windows
+        .iter()
+        .map(|w| window_view(w, focused, on_display(w, &snapshot.wm.outputs)));
+    let behind_tabs = snapshot.wm.hidden_tabs.iter().map(|w| {
+        let mut view = window_view(w, focused, false);
+        if let Some(view) = view.as_object_mut() {
+            view.insert("behind_another_tab".to_owned(), Value::Bool(true));
+        }
+        view
+    });
     json!({
         "focused_window_id": focused,
         "focused_output": snapshot.wm.focused_output,
         "outputs": snapshot.wm.outputs,
-        "windows": snapshot
-            .wm
-            .windows
-            .iter()
-            .map(|w| window_view(w, focused, on_display(w, &snapshot.wm.outputs)))
-            .collect::<Vec<_>>(),
+        "windows": shown.chain(behind_tabs).collect::<Vec<_>>(),
     })
 }
 
@@ -323,7 +330,17 @@ mod tests {
             });
         }
         snapshot.wm.focused_window_id = Some(9);
+        let mut tab = snapshot.wm.windows.first().cloned();
+        if let Some(tab) = &mut tab {
+            tab.id = 11;
+        }
+        snapshot.wm.hidden_tabs.extend(tab);
         let v = view(&snapshot);
+        let flag = "behind_another_tab";
+        assert_eq!(v.pointer("/windows/2/id"), Some(&json!(11)));
+        assert_eq!(v.pointer("/windows/2/visible"), Some(&json!(false)));
+        assert_eq!(v.pointer(&format!("/windows/2/{flag}")), Some(&json!(true)));
+        assert_eq!(v.pointer(&format!("/windows/0/{flag}")), None);
         assert_eq!(v.get("config"), None);
         assert_eq!(v.pointer("/focused_window_id"), Some(&json!(9)));
         assert_eq!(v.pointer("/windows/0/focused"), Some(&json!(false)));

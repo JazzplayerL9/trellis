@@ -400,7 +400,8 @@ fn read_only_tools() -> Vec<Value> {
             "title": "Desktop state",
             "description": "The desktop right now: outputs, every window (id, title, app_id, \
         workspace numbers, whether its workspace is visible now, floating/fullscreen/urgent, \
-        geometry in logical pixels) and the focused window's id.",
+        geometry in logical pixels) and the focused window's id. Windows can share one tile as tabs; \
+        one with behind_another_tab is not seen until it is focused.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": read_only,
         }),

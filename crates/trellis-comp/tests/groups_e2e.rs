@@ -89,6 +89,12 @@ fn a_new_tab_takes_the_tile_over_once_it_has_drawn() -> TestResult {
     expect_fill(&frame, tile, GREEN, "the new tab")?;
     expect_fill(&frame, beside, RED, "the neighbour")?;
     check(listed(&scene)? == ["left", "third"], "a tile too many")?;
+    let wm = scene.server()?.wm_state();
+    let hidden = wm.hidden_tabs.first().ok_or("no hidden tab")?;
+    check(
+        hidden.app_id == "right" && hidden.geometry == tile && hidden.pid.is_some(),
+        format!("{hidden:?}"),
+    )?;
     check(configures(&scene, &left) == heard, "the neighbour was told")?;
     check(is_active(&scene, &third), "the new tab is not active")?;
     check(!is_active(&scene, &right), "the hidden tab is active")?;

@@ -583,13 +583,8 @@ impl XwmHandler for HeadlessWaylandState {
             .x11_windows
             .get(&xid)
             .and_then(|t| t.window_id)
-            .and_then(|wid| {
-                self.core
-                    .export_wm_state()
-                    .windows
-                    .into_iter()
-                    .find(|s| s.id == wid)
-            });
+            // Also one behind a tab, which has the size of its tile.
+            .and_then(|wid| self.core.window_summary(wid));
 
         let target = if let Some(summary) = managed.as_ref()
             && (!summary.floating || summary.fullscreen)

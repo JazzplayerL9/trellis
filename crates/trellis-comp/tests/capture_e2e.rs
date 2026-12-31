@@ -995,6 +995,35 @@ fn the_window_list_names_windows_by_id_and_empties_during_blackout() -> TestResu
     Ok(())
 }
 
+/// Somebody who shares a window and looks at another tab of its group goes on sharing it.
+#[test]
+fn a_window_behind_a_tab_stays_listed_and_can_be_captured() -> TestResult {
+    let h = Harness::start("tabs", TrellisConfig::default(), 1)?;
+    let mut owner = connect(&h.socket)?;
+    map_pattern_window(&mut owner, &h.dir, "shared")?;
+    let shared = h.window("shared")?.id;
+    let (_conn, mut queue, mut lister) = connect(&h.capture_socket)?;
+    queue.roundtrip(&mut lister)?;
+    let names = |lister: &Client| -> Vec<String> {
+        let all = lister.toplevels.iter();
+        all.map(|(_, ident, _)| ident.clone()).collect()
+    };
+    let before = names(&lister);
+    assert_eq!(before.len(), 1);
+
+    let grouped = h.with_server(|s| s.state_mut().core.toggle_group())?;
+    assert!(grouped, "no group");
+    let mut other = connect(&h.socket)?;
+    map_pattern_window(&mut other, &h.dir, "other")?;
+    assert!(h.with_server(|s| s.state().core.is_behind_tab(shared))?);
+    std::thread::sleep(Duration::from_millis(30));
+    queue.roundtrip(&mut lister)?;
+    let after = names(&lister);
+    assert_eq!(after.len(), 2);
+    assert!(before.iter().all(|one| after.contains(one)), "{after:?}");
+    assert_pattern_at(&h.shoot(&Target::Window(shared))?, (0, 0), 1)
+}
+
 /// A raw trusted capture client with a `paint_cursors` session on window `window_id`.
 fn raw_window_session(
     h: &Harness,

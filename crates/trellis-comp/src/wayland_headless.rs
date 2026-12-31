@@ -3354,7 +3354,7 @@ impl HeadlessWaylandServer {
     #[must_use]
     pub fn wm_state(&self) -> WmState {
         let mut wm = self.state.core.export_wm_state();
-        for window in &mut wm.windows {
+        for window in wm.windows.iter_mut().chain(&mut wm.hidden_tabs) {
             window.pid = self
                 .client_pid_for_window(window.id)
                 .and_then(|pid| u32::try_from(pid).ok())
@@ -3505,12 +3505,10 @@ impl HeadlessWaylandServer {
             return;
         }
 
-        let wm = self.state.core.export_wm_state();
+        // Also those behind a tab.
         let matches_saved = |wid| -> bool {
-            wm.windows
-                .iter()
-                .find(|w| w.id == wid)
-                .is_some_and(|w| saved_app_ids.contains(&w.app_id.as_str()))
+            let app_id = self.state.core.window_app_id(wid);
+            app_id.is_some_and(|app_id| saved_app_ids.contains(&app_id))
         };
 
         let mut target_pids: Vec<i32> = Vec::new();
@@ -4229,13 +4227,10 @@ impl HeadlessWaylandServer {
 
     /// Sends `xdg_toplevel::close` to every open quick-note popup (on Privacy Blackout).
     fn close_note_popups(&self) {
-        let wm = self.state.core.export_wm_state();
+        let core = &self.state.core;
         for tracked in self.state.toplevels.values() {
-            if wm
-                .windows
-                .iter()
-                .any(|w| w.id == tracked.window_id && w.app_id == NOTE_POPUP_APP_ID)
-            {
+            // Also one behind a tab.
+            if core.window_app_id(tracked.window_id) == Some(NOTE_POPUP_APP_ID) {
                 tracked.surface.send_close();
             }
         }

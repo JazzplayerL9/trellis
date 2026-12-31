@@ -199,6 +199,11 @@ pub struct WmState {
     pub outputs: Vec<OutputState>,
     /// Summary of all mapped windows across outputs.
     pub windows: Vec<WindowSummary>,
+    /// Windows that wait behind another tab of their group, which is in [`Self::windows`] and has
+    /// the place they would be seen at. They can be shown by giving them the focus. Added in
+    /// protocol 0.2.2; empty from older compositors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_tabs: Vec<WindowSummary>,
     /// The shortcut of each layout that has one, as people read it (`Super+T`), from the
     /// compositor's table in effect. Added in protocol 0.2.1; empty from older compositors.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -465,6 +470,7 @@ mod tests {
         let mut wm = WmState::default();
         let old = serde_json::to_string(&wm)?;
         assert!(!old.contains("layout_keys"), "nothing new without any");
+        assert!(!old.contains("hidden_tabs"), "nothing new without any");
         assert_eq!(serde_json::from_str::<WmState>(&old)?, wm);
         wm.layout_keys.insert(LayoutId::TILE, "Super+T".to_owned());
         let json = serde_json::to_string(&wm)?;
