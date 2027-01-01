@@ -47,6 +47,29 @@ Written 2026-12-29. Model: the real-time loop and model flow of NI VeriStand (be
 3. Watchdogs, and a view that shows which pieces are late.
 4. The other pieces move over; more cores for heavy work (wallpaper, screenshots).
 
+**Measured 2026-12-31** (r716, laptop, share of one core, 10 to 15 s each, another program busy meanwhile):
+
+| | Compositor | Widgets | Supervisor | Bar | All |
+|---|---|---|---|---|---|
+| screen still | 1.7 %, 37 waits/s | 0.8 % | 0.4 % | 0.2 % | 3.1 % |
+| a terminal with a small animation | 4.1 %, 105 waits/s | 1.0 % | 0.1 % | 0.3 % | 5.5 % |
+
+Order within step 1: (a) a widget paints and reports only what changed; (b) widgets wholly behind opaque windows neither run nor draw, as in
+wlroots, which keeps the visible region of every surface (terminals are often translucent: a window counts only where it says it is opaque);
+(c) fewer wake-ups per client frame.
+
+**Measured 2027-01-01** with (a), (b) and (c) running (r721, screen on, a terminal redrawing about 20 times a second):
+
+| | Compositor | Widgets | Bar | All |
+|---|---|---|---|---|
+| before, old compositor | 5.3 % | 0.4 % | 0.5 % | 6.4 % |
+| after (other programs were compiling, so the processor ran faster) | 2.9 % | 0.3 % | 0.2 % | 3.5 % |
+| after, hardly anything moving | 1.8 % | 0.4 % | 0.1 % | 2.4 % |
+
+A small frame costs 0.6 to 1.2 ms of processor time, nearly all of it fixed: reading the client, the graphics driver, the page flip.
+Painting fewer pixels spares the graphics chip, not that. Checked on the screen: no leftovers, clock and bar right after a dark screen and
+after a fullscreen window. The goal of 2 % is not reached yet; the next gain has to come from fewer frames, not cheaper ones.
+
 Layout scripts stay in the tick with their limit of 5 ms. The settings program, livelier widgets and the AI that changes Trellis are built on top of this.
 
 ## Using all cores: Rayon
