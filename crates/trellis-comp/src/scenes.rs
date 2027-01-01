@@ -30,12 +30,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use trellis_proto::ai_actions::ActionGroup;
+use trellis_proto::clean_text::clean_line;
 use trellis_proto::current_project;
 use trellis_proto::desktop_apps::{
     InstalledApp, application_dirs, find_app, find_app_for_file, list_apps,
 };
 use trellis_proto::runtime_paths::{verify_private_dir, write_private_atomic};
 use trellis_proto::scene::{self, Scene, SceneTab, SceneWorkspace, TERMINAL};
+use trellis_proto::trusted_folders::TRUSTED_FOLDERS;
 
 use crate::ai_actions::{TERMINAL as APP_TERMINAL, app_command, app_env};
 use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component};
@@ -54,6 +56,10 @@ pub const ANSWER_FILE: &str = "scene.answer";
 const MAX_REQUEST_BYTES: u64 = 8 * 1024;
 const DID_NOT_WORK: &str = "Did not work";
 const MAX_NAME_CHARS: usize = 60;
+/// The AI waits this long between two scenes: each can start two dozen programs.
+const AI_GAP: Duration = Duration::from_secs(30);
+/// A request that waited longer is not carried out.
+const REQUEST_GOOD_FOR: Duration = Duration::from_secs(10);
 const MAX_ANSWER_BYTES: u64 = 16 * 1024;
 
 /// What `trellis-scene` asks for.
@@ -101,6 +107,8 @@ pub struct SceneServer {
     /// Prepended to an application's command line, as for the launcher.
     app_wrapper: Vec<String>,
     home: PathBuf,
+    /// When the AI started one last.
+    by_ai: Option<Instant>,
 }
 
 impl SceneServer {
@@ -123,6 +131,7 @@ impl SceneServer {
                 Vec::new()
             },
             home,
+            by_ai: None,
         })
     }
 
@@ -136,6 +145,7 @@ impl SceneServer {
             runner: SystemdScopeRunner::new(&|_| false),
             app_wrapper: Vec::new(),
             home,
+            by_ai: None,
         }
     }
 
@@ -215,7 +225,13 @@ impl SceneServer {
                 switch_view: allowed.allows(ActionGroup::Tags),
                 arrange: allowed.allows(ActionGroup::Arrange),
                 open_items: false,
+                any_folder: false,
             };
+            let now = Instant::now();
+            let lately = |at| now.saturating_duration_since(at) < AI_GAP;
+            if self.by_ai.is_some_and(lately) {
+                return Err("A scene was started just now. Wait half a minute.".to_owned());
+            }
             // What is wrong may quote the file.
             let scene = scene::load(&self.dir, id).map_err(|_| {
                 format!(
@@ -223,6 +239,7 @@ impl SceneServer {
                      see it."
                 )
             })?;
+            self.by_ai = Some(now);
             return self.set_up(server, &scene, may);
         }
         Err(if ids.is_empty() {
@@ -467,6 +484,15 @@ impl SceneServer {
         Ok(())
     }
 
+    /// Whether `folder`, wherever links lead, is the home folder or in one for projects.
+    fn is_trusted(&self, folder: &Path) -> bool {
+        let (Ok(folder), Ok(home)) = (folder.canonicalize(), self.home.canonicalize()) else {
+            return false;
+        };
+        let mut trusted = TRUSTED_FOLDERS.iter().map(|name| home.join(name));
+        folder == home || trusted.any(|place| folder.starts_with(place))
+    }
+
     fn terminals(
         &self,
         server: &mut HeadlessWaylandServer,
@@ -498,6 +524,13 @@ impl SceneServer {
             if !folder.is_dir() {
                 told.problems
                     .push(format!("a folder for {} is missing", place.number));
+                continue;
+            }
+            if !told.may.any_folder && !self.is_trusted(&folder) {
+                told.problems.push(format!(
+                    "only the user can open the folder of a terminal on {}",
+                    place.number
+                ));
                 continue;
             }
             let Some(pid) = server.spawn_terminal_in_dir(Some(&folder)) else {
@@ -665,6 +698,9 @@ pub struct May {
     /// Open the scene's files, folders and pages. Not for the AI: it could have changed a file
     /// that the user would be asked about otherwise ([`crate::open_document`]).
     pub open_items: bool,
+    /// Open terminals in any folder, not only at home and where projects are: a shell can run
+    /// what a folder brings along, such as the settings of a git repository. Not for the AI.
+    pub any_folder: bool,
 }
 
 impl May {
@@ -674,13 +710,13 @@ impl May {
         switch_view: true,
         arrange: true,
         open_items: true,
+        any_folder: true,
     };
 }
 
 /// `text`, which others wrote, fit for an answer: one line and not too long.
 fn short(text: &str) -> String {
-    let text = text.trim().chars().filter(|c| !c.is_control());
-    text.take(MAX_NAME_CHARS).collect()
+    clean_line(text, MAX_NAME_CHARS)
 }
 
 /// What was done, for the answer.
@@ -718,7 +754,14 @@ fn take_request(runtime: &Path) -> Option<Request> {
     if !path.exists() || verify_private_dir(path.parent()?).is_err() {
         return None;
     }
+    let written = std::fs::symlink_metadata(&path).and_then(|meta| meta.modified());
     let text = take_capped(&path, MAX_REQUEST_BYTES);
+    // Whoever asked has given up waiting, perhaps before a reload.
+    let too_old = |at: std::time::SystemTime| at.elapsed().is_ok_and(|age| age > REQUEST_GOOD_FOR);
+    if written.is_ok_and(too_old) {
+        warn!("ignoring an old request for a scene");
+        return None;
+    }
     text.ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .or_else(|| {
@@ -885,5 +928,54 @@ mod tests {
         assert_eq!(menu_data_dirs(&scenes, &runtime, None), None);
         assert_eq!(std::fs::read_dir(&folder)?.count(), 0);
         Ok(())
+    }
+
+    #[test]
+    fn the_ai_gets_terminals_only_at_home_and_in_projects() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = trellis_test_support::scratch::ScratchDir::new("scene-trust")?;
+        let home = dir.join("home");
+        for folder in ["Projects/lamp", "TrellisWorkspace", "Downloads/clone"] {
+            std::fs::create_dir_all(home.join(folder))?;
+        }
+        std::fs::create_dir(dir.join("elsewhere"))?;
+        std::os::unix::fs::symlink(dir.join("elsewhere"), home.join("Projects/link"))?;
+        let scenes = SceneServer::isolated(dir.join("scenes"), Vec::new(), home.clone());
+        for folder in ["", "Projects", "Projects/lamp", "TrellisWorkspace"] {
+            assert!(scenes.is_trusted(&home.join(folder)), "{folder}");
+        }
+        for folder in [
+            "Downloads/clone",
+            "Projects/link",
+            "Projects/../Downloads",
+            "Projects/no",
+        ] {
+            assert!(!scenes.is_trusted(&home.join(folder)), "{folder}");
+        }
+        assert!(!scenes.is_trusted(Path::new("/")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_request_nobody_waits_for_any_more_is_dropped() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = trellis_test_support::scratch::ScratchDir::new("scene-old")?;
+        let path = file(&dir, REQUEST_FILE);
+        let json = br#"{"number":1,"start":"lamp"}"#;
+        write_private_atomic(&path, json)?;
+        assert!(take_request(&dir).is_some());
+        write_private_atomic(&path, json)?;
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(earlier)?;
+        assert!(take_request(&dir).is_none());
+        assert!(!path.exists(), "and it does not come back");
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_cannot_hide_or_turn_around_what_it_says() {
+        assert_eq!(short(" a\u{202e}b\u{200b}c\nd "), "abc d");
     }
 }
