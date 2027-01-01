@@ -1,6 +1,7 @@
 //! In-memory State Graph store, policy gate, and delta broadcaster.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use tokio::sync::{RwLock, broadcast, watch};
 use trellis_proto::ai_web_config::AiWebConfig;
@@ -12,6 +13,7 @@ use trellis_proto::{
     PrivacyState, PrivacyTrigger, ProtoError, SleepLockDirective, SleepLockEvent, SleepLockMachine,
     SleepLockPhase, StateDelta, StateSnapshot, TrellisConfig, VoiceState, WmState,
 };
+use trellis_watch::record::Record;
 
 use crate::actions::ActionDesk;
 use crate::web::WebDesk;
@@ -120,6 +122,7 @@ pub struct SupervisorBroker {
     sleep_lock_tx: watch::Sender<SleepLockStatus>,
     actions: ActionDesk,
     web: WebDesk,
+    record: Arc<Mutex<Record>>,
 }
 
 impl SupervisorBroker {
@@ -159,6 +162,7 @@ impl SupervisorBroker {
             sleep_lock_tx,
             actions: ActionDesk::default(),
             web: WebDesk::installed(),
+            record: Arc::new(Mutex::new(Record::new(None))),
         }
     }
 
@@ -167,6 +171,21 @@ impl SupervisorBroker {
     pub fn with_web(mut self, web: WebDesk) -> Self {
         self.web = web;
         self
+    }
+
+    /// Counts what its work takes in `record`.
+    #[must_use]
+    pub fn with_record(mut self, record: Record) -> Self {
+        self.record = Arc::new(Mutex::new(record));
+        self
+    }
+
+    /// One run of `piece` that began at `started` is over, and may take `limit`.
+    pub fn note(&self, piece: &str, started: Instant, limit: Duration) {
+        let now = Instant::now();
+        let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
+        record.note(piece, now.saturating_duration_since(started), limit);
+        record.tend(now);
     }
 
     /// Uses `actions` as the desk for AI actions (the default one keeps no log).

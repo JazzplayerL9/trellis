@@ -50,17 +50,20 @@ use smithay_client_toolkit::shell::wlr_layer::{
 };
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::SlotPool;
+use trellis_proto::runtime_paths::pieces_file;
 use trellis_proto::{ShowDesktop, StateSnapshot, is_twelve_hour_clock};
 use trellis_rhai_host::WidgetStore;
 use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::Place;
+use trellis_watch::Watchdog;
+use trellis_watch::record::Record;
 
 use self::gallery::Asked;
 use super::WidgetsError;
 use super::alerts::tell;
 use super::aside::{Aside, desktop_shown, is_covered};
 use super::card::{Card, Menu, Standing};
-use super::desk::{Desk, Item};
+use super::desk::{Desk, Item, MAX_TURN};
 use super::opened::Opened;
 use super::picture::Picture;
 use super::place::{Size, find_room, keep_inside};
@@ -394,7 +397,12 @@ impl App {
             self.pointer = PointerState::default();
         }
         for index in 0..self.desk.items().len() {
-            if let Err(why) = self.show(index, now) {
+            let started = Instant::now();
+            let shown = self.show(index, now);
+            self.desk
+                .record()
+                .note("drawing the widgets", started.elapsed(), MAX_TURN);
+            if let Err(why) = shown {
                 tracing::warn!(why, "could not draw a widget");
             }
         }
@@ -980,9 +988,19 @@ pub fn run_widgets(
     spawn_ipc_thread(supervisor_socket, shared, move || {
         let _ = sender.send(Incoming::State);
     });
+    let record = Record::new(pieces_file("widgets"));
+    app.desk.set_record(record);
+    let mut watchdog = Watchdog::from_env();
     loop {
+        let started = Instant::now();
         app.step();
-        let wait = app.wait();
+        let now = Instant::now();
+        let record = app.desk.record();
+        record.note("one round of everything", now - started, MAX_TURN);
+        record.tend(now);
+        let sign = watchdog.alive(now);
+        let sign = sign.map(|at| at.saturating_duration_since(now));
+        let wait = app.wait().into_iter().chain(sign).min();
         event_loop
             .dispatch(wait, &mut app)
             .map_err(|e| WidgetsError::Loop(e.to_string()))?;

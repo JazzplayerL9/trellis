@@ -16,8 +16,9 @@
 //!   A saved scene works as it is.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Write as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use trellis_proto::desktop_apps::InstalledApp;
@@ -367,8 +368,11 @@ pub(super) fn id_for(name: &str) -> Option<String> {
     trellis_proto::scene::is_scene_id(&id).then_some(id)
 }
 
+/// So many old files of one scene are kept besides `ID.toml.old`.
+const MAX_OLDER: u16 = 1000;
+
 /// Writes `scene` as `id` below `dir`. One that is there already is only replaced if `replace`,
-/// and is kept beside it as `ID.toml.old`.
+/// and is kept beside it as `ID.toml.old`, earlier ones as `ID.toml.old.1` and so on.
 ///
 /// # Errors
 /// In words for the user.
@@ -378,7 +382,17 @@ pub(super) fn write(dir: &Path, id: &str, scene: &Scene, replace: bool) -> Resul
     let path = dir.join(format!("{id}.toml"));
     let old = dir.join(format!("{id}.toml.old"));
     let failed = |err: io::Error| format!("{} could not be written: {err}", path.display());
-    std::fs::create_dir_all(dir).map_err(failed)?;
+    // One that is there stays as the user made it, perhaps a link.
+    let made = DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    made.map_err(failed)?;
+    if replace && path.exists() && old.exists() {
+        // The one before that is kept too: it can be the only one that the user wrote.
+        let older = (1..MAX_OLDER)
+            .map(|n| dir.join(format!("{id}.toml.old.{n}")))
+            .find(|older| !older.exists());
+        let older = older.ok_or("There are too many old files of this scene.")?;
+        std::fs::rename(&old, older).map_err(failed)?;
+    }
     let set_aside = || match std::fs::rename(&path, &old) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -389,6 +403,7 @@ pub(super) fn write(dir: &Path, id: &str, scene: &Scene, replace: bool) -> Resul
     let written = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(&path)
         .and_then(|mut file| {
             let done = file.write_all(format!("{HEADER}{text}").as_bytes());
@@ -651,6 +666,22 @@ mod tests {
         let old = std::fs::read_to_string(scenes.join("a.toml.old"))?;
         assert_eq!(Scene::parse(&old)?, named("one")?);
         assert_eq!(trellis_proto::scene::list(&scenes), ["a"]);
+        // Replaced again and again, the first one is still there.
+        write(&scenes, "a", &named("three")?, true)?;
+        write(&scenes, "a", &named("two")?, true)?;
+        for (file, name) in [
+            ("a.toml.old", "three"),
+            ("a.toml.old.1", "one"),
+            ("a.toml.old.2", "two"),
+        ] {
+            let kept = std::fs::read_to_string(scenes.join(file))?;
+            assert_eq!(Scene::parse(&kept)?, named(name)?, "{file}");
+        }
+        let mode = std::fs::metadata(scenes.join("a.toml"))?.permissions();
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+            0o600
+        );
         write(&scenes, "b", &named("new")?, true)?;
         let nothing = Scene {
             workspaces: Vec::new(),

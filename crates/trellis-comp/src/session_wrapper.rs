@@ -25,7 +25,7 @@
 //! - After a crash (any exit code other than `0`/`42`) of a compositor that had been ready,
 //!   another one is started, locked if the screen was locked; see [`crate::crash_recovery`] for
 //!   the rules and the limit. Rapid repeated reloads are capped so a broken upgrade cannot
-//!   spin forever.
+//!   spin forever. One that hangs is ended, which is a crash too ([`crate::hang_watch`]).
 //!
 //! # Autostart
 //! Being the one process that outlives every reload, the wrapper also owns session autostart
@@ -60,6 +60,7 @@ use tracing::{info, warn};
 use crate::autostart::live::LiveAutostart;
 use crate::clipboard_process::{KEEPER_BINARY, KeeperProcess};
 use crate::crash_recovery::{Crashes, GuardWatch, Reason, TakeOver, guard_channel};
+use crate::hang_watch::HangWatch;
 use crate::reload::EXIT_CODE_RELOAD;
 
 /// At most this many reloads within [`RELOAD_BURST_WINDOW`] before the wrapper gives up.
@@ -90,6 +91,10 @@ pub struct ReadyMarker {
     /// `DISPLAY` is known. (Absent in markers from older versions.)
     #[serde(default)]
     pub x11_pending: bool,
+    /// Whether it promises signs of life ([`crate::hang_watch`]). (Absent in markers from older
+    /// versions, which send none.)
+    #[serde(default)]
+    pub signs: bool,
 }
 
 /// Where the [`ReadyMarker`] lives.
@@ -116,6 +121,7 @@ pub fn write_ready_marker(
         pid: std::process::id(),
         x11_display: x11_display.map(ToOwned::to_owned),
         x11_pending,
+        signs: true,
     };
     let json = serde_json::to_vec(&marker).map_err(std::io::Error::other)?;
     let tmp = path.with_extension(format!("tmp.{}", marker.pid));
@@ -404,6 +410,8 @@ struct Started {
     has_extras: bool,
     /// Tells what guards the user. Without it a crash ends the session.
     guards: Option<GuardWatch>,
+    /// Ends it if it hangs.
+    hang: HangWatch,
 }
 
 /// Exit code of a program that does not understand its arguments (`clap`'s).
@@ -452,6 +460,7 @@ fn spawn_drm(
         has_extras: extras != Extras::Withheld,
         // The compositor's end is closed here, or its death would not show.
         guards: guards.map(|(_, watch)| watch),
+        hang: HangWatch::default(),
     })
 }
 
@@ -618,6 +627,8 @@ struct ReadyWatch {
     started: bool,
     /// Whether the marker has nothing more to say.
     settled: bool,
+    /// Whether the compositor promises signs of life.
+    signs: bool,
 }
 
 impl ReadyWatch {
@@ -627,6 +638,7 @@ impl ReadyWatch {
             x11_deadline: None,
             started: false,
             settled: false,
+            signs: false,
         }
     }
 
@@ -638,6 +650,7 @@ impl ReadyWatch {
         now: Instant,
     ) {
         let found = if self.settled { None } else { read() };
+        self.signs |= found.as_ref().is_some_and(|marker| marker.signs);
         match found {
             Some(ReadyMarker {
                 x11_display: Some(display),
@@ -708,11 +721,23 @@ fn supervise_child(
     terminate: &AtomicBool,
 ) -> Result<Ended, SessionWrapperError> {
     let mut watch = ReadyWatch::new(Instant::now());
-    let Started { child, guards, .. } = started;
+    let mut given_up = false;
+    let Started {
+        child,
+        guards,
+        hang,
+        ..
+    } = started;
     let pid = child.id();
     loop {
         if let Some(guards) = guards {
             let _ = guards.latest();
+            let heard = guards.take_heard();
+            if watch.signs && hang.look(heard, Instant::now()) && !given_up {
+                warn!("trellis-comp hangs; ending it");
+                // Its end is then a crash like any other.
+                given_up = child.kill().is_ok();
+            }
         }
         if terminate.load(Ordering::Acquire) {
             info!("asked to terminate; ending session");
@@ -836,6 +861,7 @@ mod tests {
                 pid: std::process::id(),
                 x11_display: Some(":0".to_owned()),
                 x11_pending: false,
+                signs: true,
             })
         );
         assert_eq!(
@@ -892,6 +918,7 @@ mod tests {
                     child,
                     has_extras: false,
                     guards: None,
+                    hang: HangWatch::default(),
                 })
                 .map_err(io_err("sh"))
         };
@@ -944,7 +971,10 @@ mod tests {
         )?;
         let mut spawn = |extras: Extras| {
             let keeper = Some(&channel);
-            spawn_drm(&exe, "wayland-test-3", &bound.listener, keeper, extras, &[])
+            let mut started =
+                spawn_drm(&exe, "wayland-test-3", &bound.listener, keeper, extras, &[])?;
+            started.hang = HangWatch::after(Duration::from_secs(2));
+            Ok(started)
         };
         let mut apps = Recorder::default();
         let code = drive_session(
@@ -1022,6 +1052,25 @@ mod tests {
             let all = "crash,locked,blackout,masked";
             assert_eq!(log.get(1).map(String::as_str), Some(all), "{name}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn one_that_hangs_is_ended_and_another_starts_guarded_as_before()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let promise = "ready() { echo '{\"pid\":'$$',\"x11_display\":null,\"signs\":true}' \
+                       > DIR/marker; }\n";
+        // It says that the screen is locked, and then nothing any more. The next one logs out.
+        let hangs = "ready\nsay '\\241'\ntest $after = none || exit 0\nexec sleep 60";
+        let (code, log) = drive_program("hang", &format!("{CRASHER}{promise}{hangs}"))?;
+        assert_eq!((code, log), (0, vec!["none".into(), "crash,locked".into()]));
+        // With signs it goes on, and without the promise nobody waits for any.
+        let signs = "ready\nfor n in 1 2 3 4 5 6 7; do say '\\240'; sleep 0.5; done\nexit 0";
+        let (code, log) = drive_program("signs", &format!("{CRASHER}{promise}{signs}"))?;
+        assert_eq!((code, log), (0, vec!["none".into()]));
+        let old = "ready\nsay '\\240'\nsleep 3\nexit 0";
+        let (code, log) = drive_program("no-promise", &format!("{CRASHER}{old}"))?;
+        assert_eq!((code, log), (0, vec!["none".into()]));
         Ok(())
     }
 
@@ -1106,6 +1155,7 @@ mod tests {
                     child,
                     has_extras: false,
                     guards: None,
+                    hang: HangWatch::default(),
                 })
                 .map_err(io_err("sleep"))
         };
@@ -1130,6 +1180,7 @@ mod tests {
                 pid: 1,
                 x11_display: display.map(ToOwned::to_owned),
                 x11_pending,
+                signs: false,
             })
         };
         let t0 = Instant::now();

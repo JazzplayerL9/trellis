@@ -38,12 +38,23 @@ use trellis_rhai_host::{
     RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetOutput, WidgetScript, WidgetStore,
 };
 use trellis_values::Values;
+use trellis_watch::record::Record;
 
 use super::alerts::Alerts;
 use super::card::Contents;
 use super::scene::Control;
 use super::steady::SteadyClock;
 use super::system::Sampler;
+
+/// What a widget's script is called in the record, followed by the title.
+const SCRIPT_OF: &str = "script of ";
+
+fn script_name(item: &Item) -> String {
+    format!("{SCRIPT_OF}{}", item.widget.title)
+}
+
+/// A piece of the widgets that takes longer holds up the others long enough to be seen.
+pub const MAX_TURN: Duration = Duration::from_millis(50);
 
 /// Runs that may hit the operation or time limit before the widget is paused.
 pub const MAX_LIMIT_HITS: u8 = 3;
@@ -114,6 +125,8 @@ pub struct Desk {
     snapshot: StateSnapshot,
     /// What scripts may know, by name and with its age.
     values: Values,
+    /// What the widgets take.
+    record: Record,
     /// The widgets, oldest first.
     items: Vec<Item>,
     version: Option<i64>,
@@ -152,6 +165,7 @@ impl Desk {
             sampled: None,
             snapshot: StateSnapshot::default(),
             values,
+            record: Record::new(None),
             items: Vec::new(),
             version: None,
             steps: Vec::new(),
@@ -224,6 +238,10 @@ impl Desk {
         }
         self.version = Some(version);
         let items = &self.items;
+        // A long name was cut.
+        let is_there = |name: &str| items.iter().any(|i| script_name(i).starts_with(name));
+        self.record
+            .retain(|name| !name.starts_with(SCRIPT_OF) || is_there(name));
         self.away.retain(|id| {
             let item = items.iter().find(|i| i.widget.id == *id);
             item.is_some_and(|i| i.widget.on_screen)
@@ -488,8 +506,21 @@ impl Desk {
         }
     }
 
+    /// Counts in `record` from now on.
+    pub fn set_record(&mut self, record: Record) {
+        self.record = record;
+    }
+
+    /// What the widgets take.
+    pub const fn record(&mut self) -> &mut Record {
+        &mut self.record
+    }
+
     fn sample(&mut self, now: Instant) {
+        let started = Instant::now();
         self.sampler.sample();
+        self.record
+            .note("reading the sensors", started.elapsed(), MAX_TURN);
         self.sampled = Some(now);
         publish_machine(&mut self.values, self.sampler.readings(), now);
     }
@@ -508,6 +539,7 @@ impl Desk {
         let Some(item) = self.items.get(index) else {
             return;
         };
+        let started = Instant::now();
         let result = match &item.script {
             Ok(script) => self
                 .host
@@ -517,6 +549,8 @@ impl Desk {
             Err(why) => Err((why.clone(), true)),
         };
         let compiled = item.script.is_ok();
+        let name = script_name(item);
+        self.record.note(&name, started.elapsed(), MAX_TURN);
         let Some(item) = self.items.get_mut(index) else {
             return;
         };

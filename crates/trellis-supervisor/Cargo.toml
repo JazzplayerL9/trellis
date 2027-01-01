@@ -24,6 +24,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 trellis-proto = { workspace = true, features = ["tokio"] }
+trellis-watch.workspace = true
 trellis-sandbox.workspace = true
 trellis-web.workspace = true
 zbus.workspace = true

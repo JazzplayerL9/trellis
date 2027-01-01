@@ -49,7 +49,7 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, Rect, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
-use crate::crash_recovery::TakeOver;
+use crate::crash_recovery::{Reason, TakeOver};
 use crate::gles_composite::repaint::{Repaint, Shown, ShownCursor, Surroundings, area};
 use crate::gles_composite::{
     ShmTextureCache, composite_scene_gles, render_output_capture_gles, render_window_capture_gles,
@@ -74,6 +74,7 @@ use crate::wayland_headless::{
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
+mod leftovers;
 mod night_light;
 mod perf;
 mod power_button;
@@ -386,15 +387,18 @@ impl DrmRuntime {
             .state_mut()
             .perf_stats_mut()
             .note_tick(started.elapsed());
+        self.note_round(started);
     }
 
     fn run_frame_tick(&mut self) {
         let started = std::time::Instant::now();
+        self.server.laps.start();
         if let Err(err) = self.server.pump_once() {
             warn!(error = %err, "Wayland client pump error");
         }
         let perf = self.server.state_mut().perf_stats_mut();
         perf.note_pump(started.elapsed());
+        self.server.laps.lap("housekeeping");
         if let Some(ref mut xwl) = self.xwayland
             && let Err(err) = self.server.pump_xwayland(xwl)
         {
@@ -403,11 +407,13 @@ impl DrmRuntime {
         if self.x11_announce_due && self.server.x11_display().is_some() {
             self.announce_ready();
         }
+        self.server.laps.lap("X11 programs");
         // Publish every tick, not only on redraw: a privacy change that couldn't be queued
         // last time keeps the fast tick and is retried within 16 ms.
         let wm = self.server.wm_state_for_bar();
         let privacy = self.server.state().core.privacy_gate().state();
         self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
+        self.server.laps.lap("telling the bar");
         self.ai_actions.tick(&mut self.server, &mut self.supervisor);
         // Hidden clients are not paced by drawn frames; they advance about once a second.
         if let Err(err) = self.server.send_overdue_frame_callbacks() {
@@ -420,13 +426,20 @@ impl DrmRuntime {
         if self.server.state_mut().take_light_redraw() {
             self.dirty = true;
         }
+        self.server.laps.lap("AI actions and frame signals");
         self.fulfill_captures();
+        self.server.laps.lap("screenshots");
         self.wake_screens_after_suspend();
         self.tick_power_button();
         self.apply_screen_power();
         // After the displays' power, before the frame: a screen that wakes is warm at once.
         self.apply_night_light();
+        self.server.laps.lap("screen power and night light");
         self.render_all_outputs();
+        self.server.laps.lap("all pictures");
+        self.server
+            .laps
+            .finish(&mut self.perf_log.record, perf::FRAME_TIME);
     }
 
     /// Something on screen changed (layout, focus, bar, clock, privacy, a window, ...).
@@ -755,6 +768,9 @@ impl DrmRuntime {
         perf.note_shm_upload(uploaded);
         for (took, painted) in frame_times {
             perf.note_frame(took, painted.submit, painted.pixels);
+            self.perf_log
+                .record
+                .note("one picture", took, perf::FRAME_TIME);
         }
         if unchanged && !drawn {
             perf.note_frame_skipped();
@@ -1065,11 +1081,14 @@ fn initialize_outputs(
             continue;
         };
 
-        let chosen_crtc = conn.encoders().iter().find_map(|&enc_handle| {
-            let enc = drm.get_encoder(enc_handle).ok()?;
-            res.filter_crtcs(enc.possible_crtcs())
-                .into_iter()
-                .find(|c| !used_crtcs.contains(c))
+        let running = leftovers::running_crtc(drm, &conn).filter(|c| !used_crtcs.contains(c));
+        let chosen_crtc = running.or_else(|| {
+            conn.encoders().iter().find_map(|&enc_handle| {
+                let enc = drm.get_encoder(enc_handle).ok()?;
+                res.filter_crtcs(enc.possible_crtcs())
+                    .into_iter()
+                    .find(|c| !used_crtcs.contains(c))
+            })
         });
         let Some(crtc_handle) = chosen_crtc else {
             continue;
@@ -1459,6 +1478,14 @@ pub struct Inherited {
     pub take_over: Option<TakeOver>,
 }
 
+impl Inherited {
+    /// Whether the compositor before this one crashed.
+    fn after_crash(&self) -> bool {
+        self.take_over
+            .is_some_and(|over| over.reason != Reason::Reload)
+    }
+}
+
 /// Deterministic primary output (sets the logical size and `HiDPI` scale): the built-in panel
 /// (`eDP*`/`LVDS*`/`DSI*`) if present, otherwise the alphabetically first connector, so the
 /// choice never changes between boots or reloads.
@@ -1629,10 +1656,7 @@ pub fn run_drm_session(
         .map_err(|err| DrmBackendError::Graphics(format!("session.open GPU failed: {err}")))?;
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(raw_fd));
 
-    // Pass `disable_connectors = true` so any stale planes left behind by the login manager
-    // (such as SDDM/GDM's frozen hardware cursor plane) are cleared before we scan out.
-    let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), true)
-        .map_err(|err| DrmBackendError::Graphics(format!("DrmDevice::new failed: {err}")))?;
+    let (mut drm, drm_notifier) = leftovers::open(drm_fd.clone(), !inherited.after_crash())?;
     let gbm = GbmDevice::new(drm_fd)
         .map_err(|err| DrmBackendError::Graphics(format!("GbmDevice::new failed: {err}")))?;
 
@@ -1730,6 +1754,7 @@ pub fn run_drm_session(
         "Trellis Desktop bare-metal DRM session running (Super+Shift+E logout, Super+Ctrl+R reload)"
     );
 
+    crate::realtime::go_first_if_allowed();
     run_until_exit(&mut event_loop, &mut runtime)?;
     Ok(finalize_drm_exit(&mut runtime))
 }

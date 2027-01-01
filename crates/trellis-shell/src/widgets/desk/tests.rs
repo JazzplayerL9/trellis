@@ -832,3 +832,26 @@ fn a_clock_without_seconds_runs_every_minute_and_when_the_clock_jumps() -> TestR
     assert_eq!(f.text(id), "16:30");
     Ok(())
 }
+
+#[test]
+fn what_each_script_takes_is_counted_and_forgotten_with_the_widget() -> TestResult {
+    let mut f = Fixture::new("record")?;
+    f.add("Clock", "refresh_every(1); ui_label(clock_time())")?;
+    f.run(0);
+    f.run(1000);
+    f.run(2000);
+    let counted = |f: &mut Fixture, name: &str| f.desk.record().report().pieces.get(name).copied();
+    assert!(counted(&mut f, "script of Clock").is_some_and(|piece| piece.runs >= 2));
+    f.desk
+        .record()
+        .note("script of Gone", Duration::ZERO, Duration::ZERO);
+    f.desk
+        .record()
+        .note("other", Duration::ZERO, Duration::ZERO);
+    f.add("Second", "ui_label(1)")?;
+    f.run(3000);
+    assert_eq!(counted(&mut f, "script of Gone"), None);
+    assert!(counted(&mut f, "other").is_some());
+    assert!(counted(&mut f, "script of Clock").is_some());
+    Ok(())
+}

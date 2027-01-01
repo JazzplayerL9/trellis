@@ -41,6 +41,7 @@ drm-libseat = [
 
 [dependencies]
 rustix.workspace = true
+libc.workspace = true
 chrono.workspace = true
 clap.workspace = true
 futures-util.workspace = true
@@ -59,6 +60,7 @@ trellis-layout.workspace = true
 trellis-layout-script.workspace = true
 trellis-pointer.workspace = true
 trellis-proto.workspace = true
+trellis-watch.workspace = true
 zbus.workspace = true
 zune-jpeg.workspace = true
 

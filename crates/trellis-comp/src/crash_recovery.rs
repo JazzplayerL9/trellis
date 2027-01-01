@@ -39,6 +39,8 @@ use smithay::reexports::rustix::net::{
 };
 use tracing::warn;
 
+use crate::hang_watch::SIGN_EVERY;
+
 /// Crashes further apart than this have nothing to do with each other.
 pub const CRASH_WINDOW: Duration = Duration::from_mins(10);
 
@@ -105,6 +107,7 @@ pub fn guard_channel() -> std::io::Result<(OwnedFd, GuardWatch)> {
     let watch = GuardWatch {
         channel: sessions,
         last: Guards::ALL,
+        heard: false,
     };
     Ok((compositors, watch))
 }
@@ -114,6 +117,8 @@ pub fn guard_channel() -> std::io::Result<(OwnedFd, GuardWatch)> {
 pub struct GuardReport {
     channel: OwnedFd,
     told: Option<Guards>,
+    /// When something was said last.
+    said: Option<Instant>,
 }
 
 impl GuardReport {
@@ -123,20 +128,30 @@ impl GuardReport {
         Self {
             channel,
             told: None,
+            said: None,
         }
     }
 
-    /// Says how things are now, if that is new. What could not be said is tried again with the
-    /// next call.
+    /// Says how things are now, if that is new or nothing was said for a while: it is the sign
+    /// of life too ([`crate::hang_watch`]). What could not be said is tried again with the next
+    /// call. Call it from the main loop only.
     pub fn tell(&mut self, now: Guards) {
-        if self.told == Some(now) {
+        self.tell_at(now, Instant::now());
+    }
+
+    fn tell_at(&mut self, now: Guards, at: Instant) {
+        let lately = |said| at.saturating_duration_since(said) < SIGN_EVERY;
+        if self.told == Some(now) && self.said.is_some_and(lately) {
             return;
         }
         let flags = SendFlags::NOSIGNAL | SendFlags::DONTWAIT;
         match send(self.channel.as_fd(), &[now.to_byte()], flags) {
             // An error of this kind: the session's process is gone, and with it whoever would
             // start another compositor.
-            Ok(_) | Err(Errno::PIPE | Errno::CONNRESET) => self.told = Some(now),
+            Ok(_) | Err(Errno::PIPE | Errno::CONNRESET) => {
+                self.told = Some(now);
+                self.said = Some(at);
+            }
             Err(err) => warn!(error = %err, "could not tell the session what guards it"),
         }
     }
@@ -147,6 +162,7 @@ impl GuardReport {
 pub struct GuardWatch {
     channel: OwnedFd,
     last: Guards,
+    heard: bool,
 }
 
 impl GuardWatch {
@@ -160,6 +176,7 @@ impl GuardWatch {
             match recv(self.channel.as_fd(), &mut message[..], RecvFlags::DONTWAIT) {
                 Ok((0, _)) | Err(Errno::AGAIN) => return self.last,
                 Ok((1, _)) => {
+                    self.heard = true;
                     let [byte, ..] = message;
                     self.last = Guards::from_byte(byte).unwrap_or(Guards::ALL);
                 }
@@ -172,6 +189,11 @@ impl GuardWatch {
                 }
             }
         }
+    }
+
+    /// Whether [`Self::latest`] found a message since the last call of this.
+    pub const fn take_heard(&mut self) -> bool {
+        std::mem::replace(&mut self.heard, false)
     }
 }
 
@@ -316,6 +338,21 @@ mod tests {
         drop(report);
         assert_eq!(watch.latest(), locked);
         assert_eq!(watch.latest(), locked);
+        Ok(())
+    }
+
+    #[test]
+    fn the_same_is_said_again_now_and_then_as_a_sign_of_life() -> TestResult {
+        let (end, mut watch) = guard_channel()?;
+        let mut report = GuardReport::new(end);
+        let start = Instant::now();
+        let mut heard_at = |report: &mut GuardReport, secs: u64| {
+            report.tell_at(Guards::NONE, start + Duration::from_secs(secs));
+            assert_eq!(watch.latest(), Guards::NONE);
+            watch.take_heard()
+        };
+        let signs: Vec<u64> = (0..13).filter(|s| heard_at(&mut report, *s)).collect();
+        assert_eq!(signs, [0, 5, 10]);
         Ok(())
     }
 

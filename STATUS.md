@@ -93,6 +93,9 @@ Later on 2026-12-30, the packages of `66ab0f8` and `939da62`:
 ### Not yet confirmed on hardware
 
 - **Painting only what changed on screen (2027-01-01):** compared with whole frames on the software renderer only. Look for leftovers of windows, menus and the pointer, after waking the screen and after a VT switch as well. `TRELLIS_WHOLE_FRAMES=1` turns it off.
+- **The screen stays on at a login and a reload (2027-01-01):** with one screen that runs already, only leftovers such as the login screen's mouse pointer are removed. Look for: no dark moment, no second pointer that stands still, and how long "DrmDevice initializing" to "session running" takes in the log (3.0 s before).
+- **A compositor that hangs is started again (2027-01-01):** tested with stand-ins only. It needs a new login, because the session's process is not replaced by a reload. To try it: `kill -STOP` the `trellis-comp --drm` process and wait 30 s; windows close as after a crash.
+- **Watchdogs and `trellis-pieces` (2027-01-01):** a frozen copy of the supervisor was replaced by systemd; the bar and the widgets were not frozen on purpose yet. The numbers of a real session are still to be looked at.
 - **Clock widgets after sleep (2027-01-01):** one without seconds runs every minute, and at once when the wall clock is set or the machine wakes up. Look at one right after opening the lid.
 - **Widgets and the bar rest while nobody can see them (2027-01-01):** on a dark screen, behind a window that says it is opaque, and the bar behind a fullscreen window. They must be right again at once when they come back.
 - The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)

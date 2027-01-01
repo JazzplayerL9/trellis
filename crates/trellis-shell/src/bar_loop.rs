@@ -37,6 +37,8 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use trellis_proto::config::{BarModule, ThemeConfig};
+use trellis_watch::Watchdog;
+use trellis_watch::record::Record;
 
 use crate::desktop_source::{DesktopSource, TrellisSource};
 use crate::ipc_client::LiveShellState;
@@ -54,6 +56,12 @@ pub use wake::{Changes, ClockTimer, FileWatch, Waker, next_clock_change};
 
 /// Least time between two redraws of the bar.
 pub const REDRAW_GAP: Duration = Duration::from_millis(50);
+
+/// Drawing the bar should take no longer, or it is behind by a picture.
+const MAX_DRAW_TIME: Duration = Duration::from_millis(16);
+
+/// A round that takes longer makes the bar feel slow.
+const MAX_ROUND_TIME: Duration = Duration::from_millis(50);
 
 /// How long the bar waits for the supervisor's config before deciding on the tray and the
 /// notification service anyway.
@@ -93,6 +101,8 @@ pub struct BarOptions {
     pub text: Option<Arc<TextRenderer>>,
     /// The D-Bus of the tray and the notifications.
     pub bus: ServiceBus,
+    /// Where to write what the bar's pieces take.
+    pub record: Option<PathBuf>,
 }
 
 impl BarOptions {
@@ -108,6 +118,7 @@ impl BarOptions {
             backlight_root: PathBuf::from(BACKLIGHT_ROOT),
             text: None,
             bus: ServiceBus::Session,
+            record: trellis_proto::runtime_paths::pieces_file("bar"),
         }
     }
 }
@@ -341,11 +352,14 @@ pub fn run_bar_from(
         private: false,
         clock: String::new(),
     };
+    let mut watchdog = Watchdog::from_env();
+    let mut record = Record::new(options.record.clone());
     while !client.is_closed() {
         // Before looking at anything, so that a change made from here on wakes the next wait.
         waker.clear();
         let now = Instant::now();
         let mut until = files.sync(&mut client, shared, &waker, now);
+        until = earlier(until, watchdog.alive(now));
         until = earlier(until, services.sync(&mut client, shared, &waker, now));
         until = earlier(until, sync_colors(&mut colors, shared, &waker, now));
         sync_clock(&mut timer, &mut drawn.clock, shared, &waker);
@@ -362,12 +376,15 @@ pub fn run_bar_from(
             drawn.at = Some(now);
             drawn.private = private;
             client.redraw_and_flush()?;
+            record.note("drawing the bar", now.elapsed(), MAX_DRAW_TIME);
             // A compositor that does not keep up slows the bar down instead of filling memory.
             client.roundtrip()?;
         } else if waker.wants_redraw() {
             until = earlier(until, next_redraw);
         }
         client.sync_popups()?;
+        record.note("one round of everything", now.elapsed(), MAX_ROUND_TIME);
+        record.tend(now);
         let mut sources = vec![waker.as_fd(), timer.as_fd()];
         sources.extend(files.watch.fd());
         client.wait(&sources, until)?;

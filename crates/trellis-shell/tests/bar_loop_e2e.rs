@@ -142,6 +142,7 @@ impl Desk {
             backlight_root: dir.join("backlight"),
             text: Some(Arc::new(text)),
             bus: ServiceBus::Address(bus.address().to_owned()),
+            record: None,
         };
         let thread = format!("bar-{tag}");
         let bar = std::thread::Builder::new()

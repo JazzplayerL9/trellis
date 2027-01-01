@@ -47,6 +47,19 @@ pub fn default_supervisor_socket_path() -> io::Result<PathBuf> {
     Ok(runtime_base_dir()?.join("trellis").join("supervisor.sock"))
 }
 
+/// Where the program called `name` writes what its pieces take, for `trellis-pieces`.
+///
+/// `<runtime base>/trellis/pieces/<name>.json`. Makes the folder; `None` if that fails, since
+/// nothing depends on it.
+#[must_use]
+pub fn pieces_file(name: &str) -> Option<PathBuf> {
+    let base = runtime_base_dir().ok()?;
+    ensure_private_dir(&base).ok()?;
+    let folder = base.join("trellis").join("pieces");
+    ensure_private_dir(&folder).ok()?;
+    Some(folder.join(name).with_extension("json"))
+}
+
 /// Creates `dir` (and missing parents) with mode `0700` if needed, then verifies it.
 ///
 /// An existing directory we own with looser permissions is tightened to `0700`; one owned by
