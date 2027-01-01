@@ -20,6 +20,10 @@ use trellis_proto::layout_request::{LayoutChange, LayoutRequest};
 use trellis_proto::{LayoutId, Rect};
 
 use super::{CompositorCore, ManagedOutput};
+use layout_restore::Expected;
+
+#[path = "layout_restore.rs"]
+mod layout_restore;
 
 /// What is left of a tile beside a window that needs much room (sway's least sizes).
 const LEAST_TILE: (u32, u32) = (75, 50);
@@ -63,6 +67,8 @@ pub(super) struct LayoutHost {
     places: BTreeMap<u64, Rect>,
     /// What layouts remember.
     memory: BTreeMap<MemoryPlace, Memory>,
+    /// What they remembered before a reload, until the windows are back.
+    expected: BTreeMap<MemoryPlace, Expected>,
     /// What one remembered when the drag of a border began.
     held: Memory,
     /// Layout names already complained about, so the log has each once.
@@ -76,6 +82,7 @@ impl Default for LayoutHost {
             tops: BTreeMap::new(),
             places: BTreeMap::new(),
             memory: BTreeMap::new(),
+            expected: BTreeMap::new(),
             held: Memory::default(),
             reported: BTreeSet::new(),
         }
@@ -324,6 +331,7 @@ impl CompositorCore {
         let Some(new) = new.filter(|new| new != old) else {
             return false;
         };
+        self.layouts.expected.remove(&place);
         self.remember(place, new);
         self.relayout_all();
         true
@@ -339,13 +347,13 @@ impl CompositorCore {
     ) -> Vec<Rect> {
         let asked = self.ask_about(out, work_area, ids);
         let place = (out.name.clone(), out.selected_tags.bits(), out.layout);
-        let empty = Memory::default();
-        let memory = self.layouts.memory.get(&place).unwrap_or(&empty);
-        let arranged = self
+        let (memory, from_before) = self.remembered_at(&place);
+        let mut arranged = self
             .layouts
             .registry
-            .arrange(out.layout, &asked.request(memory));
-        if let Some(memory) = arranged.memory {
+            .arrange(out.layout, &asked.request(&memory));
+        let new = arranged.memory.take();
+        if let Some(memory) = new.or_else(|| from_before.then_some(memory)) {
             self.remember(place, memory);
         }
         if let Some(problem) = &arranged.problem

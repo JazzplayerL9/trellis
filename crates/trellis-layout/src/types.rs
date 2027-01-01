@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use trellis_proto::{LayoutId, Rect};
 
 use crate::geometry::Axis;
@@ -60,7 +61,7 @@ pub enum Fill {
 }
 
 /// A value of a layout's own option or memory.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Value {
     /// Yes or no.
     Bool(bool),
@@ -99,6 +100,28 @@ impl Value {
         }
     }
 
+    /// This with other ids for its windows; `None` if a number in it is infinite or none at all,
+    /// which a file could not hold.
+    fn renamed(&self, name: &dyn Fn(u64) -> u64) -> Option<Self> {
+        Some(match self {
+            Self::Window(id) => Self::Window(name(*id)),
+            Self::Number(number) if !number.is_finite() => return None,
+            Self::List(items) => Self::List(
+                items
+                    .iter()
+                    .map(|item| item.renamed(name))
+                    .collect::<Option<_>>()?,
+            ),
+            Self::Map(entries) => {
+                let entries = entries.iter();
+                let entry =
+                    |(key, value): (&String, &Self)| Some((key.clone(), value.renamed(name)?));
+                Self::Map(entries.map(entry).collect::<Option<_>>()?)
+            }
+            Self::Bool(_) | Self::Int(_) | Self::Number(_) | Self::Text(_) => self.clone(),
+        })
+    }
+
     /// The text, if this is one.
     #[must_use]
     pub fn as_text(&self) -> Option<&str> {
@@ -120,7 +143,7 @@ impl Value {
 
 /// What a layout remembers between two calls, for one output, set of tags and layout: a split
 /// tree, a scroll position.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Memory(pub BTreeMap<String, Value>);
 
 impl Memory {
@@ -151,6 +174,16 @@ impl Memory {
             }
         }
         false
+    }
+
+    /// The same about windows with other ids: what `name` makes of each. So a host can keep it in
+    /// a file and find the windows again that come back with new ids. `None` if it holds a number
+    /// that is none, which a file cannot.
+    #[must_use]
+    pub fn renamed(&self, name: impl Fn(u64) -> u64) -> Option<Self> {
+        let entries = self.0.iter();
+        let entry = |(key, value): (&String, &Value)| Some((key.clone(), value.renamed(&name)?));
+        entries.map(entry).collect::<Option<_>>().map(Self)
     }
 
     /// Whether a host keeps it: at most [`Self::MAX_BYTES`].
@@ -536,6 +569,11 @@ mod tests {
         memory.0.insert("deep".to_owned(), list);
         assert!(memory.is_about(|id| id == 7));
         assert!(!memory.is_about(|id| id == 3), "a number is no window");
+        let other = memory.renamed(|id| id + 1).unwrap_or_default();
+        assert!(other.is_about(|id| id == 8) && !other.is_about(|id| id == 7));
+        assert_eq!(other.renamed(|id| id - 1), Some(memory.clone()));
+        memory.0.insert("bad".to_owned(), Value::Number(f64::NAN));
+        assert_eq!(memory.renamed(|id| id), None);
     }
 
     #[test]

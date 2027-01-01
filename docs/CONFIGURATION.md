@@ -166,7 +166,8 @@ new_window = "end"              # where a new tiled window goes: "end", "master"
 ```
 
 In the `tree` layout a new window goes behind the focused one also with `"end"`, since that is the
-tile it halves. The tree of a workspace is kept while another layout is in use there.
+tile it halves. The tree of a workspace is kept while another layout is in use there,
+and over a reload.
 
 `new_window` is the place of a new window in the order of the tiles: `"end"` puts it last,
 `"master"` first (it becomes the master and the others move down), `"after_focused"` right after
