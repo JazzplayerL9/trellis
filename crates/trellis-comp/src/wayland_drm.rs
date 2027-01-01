@@ -49,7 +49,7 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, Rect, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
-use crate::crash_recovery::TakeOver;
+use crate::crash_recovery::{Reason, TakeOver};
 use crate::gles_composite::repaint::{Repaint, Shown, ShownCursor, Surroundings, area};
 use crate::gles_composite::{
     ShmTextureCache, composite_scene_gles, render_output_capture_gles, render_window_capture_gles,
@@ -74,6 +74,7 @@ use crate::wayland_headless::{
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
+mod leftovers;
 mod night_light;
 mod perf;
 mod power_button;
@@ -1069,11 +1070,14 @@ fn initialize_outputs(
             continue;
         };
 
-        let chosen_crtc = conn.encoders().iter().find_map(|&enc_handle| {
-            let enc = drm.get_encoder(enc_handle).ok()?;
-            res.filter_crtcs(enc.possible_crtcs())
-                .into_iter()
-                .find(|c| !used_crtcs.contains(c))
+        let running = leftovers::running_crtc(drm, &conn).filter(|c| !used_crtcs.contains(c));
+        let chosen_crtc = running.or_else(|| {
+            conn.encoders().iter().find_map(|&enc_handle| {
+                let enc = drm.get_encoder(enc_handle).ok()?;
+                res.filter_crtcs(enc.possible_crtcs())
+                    .into_iter()
+                    .find(|c| !used_crtcs.contains(c))
+            })
         });
         let Some(crtc_handle) = chosen_crtc else {
             continue;
@@ -1463,6 +1467,14 @@ pub struct Inherited {
     pub take_over: Option<TakeOver>,
 }
 
+impl Inherited {
+    /// Whether the compositor before this one crashed.
+    fn after_crash(&self) -> bool {
+        self.take_over
+            .is_some_and(|over| over.reason != Reason::Reload)
+    }
+}
+
 /// Deterministic primary output (sets the logical size and `HiDPI` scale): the built-in panel
 /// (`eDP*`/`LVDS*`/`DSI*`) if present, otherwise the alphabetically first connector, so the
 /// choice never changes between boots or reloads.
@@ -1633,10 +1645,7 @@ pub fn run_drm_session(
         .map_err(|err| DrmBackendError::Graphics(format!("session.open GPU failed: {err}")))?;
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(raw_fd));
 
-    // Pass `disable_connectors = true` so any stale planes left behind by the login manager
-    // (such as SDDM/GDM's frozen hardware cursor plane) are cleared before we scan out.
-    let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), true)
-        .map_err(|err| DrmBackendError::Graphics(format!("DrmDevice::new failed: {err}")))?;
+    let (mut drm, drm_notifier) = leftovers::open(drm_fd.clone(), !inherited.after_crash())?;
     let gbm = GbmDevice::new(drm_fd)
         .map_err(|err| DrmBackendError::Graphics(format!("GbmDevice::new failed: {err}")))?;
 

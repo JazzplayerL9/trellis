@@ -737,3 +737,11 @@ No code was copied.
 | **KWin** (`src/watchdog.cpp`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read and compared: a timer in the main loop sends the sign at half the time. Followed; for the supervisor its state has to be readable too. |
 | **KWin** (`src/helpers/wayland_wrapper/kwin_wrapper.cpp`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read: the wrapper ends a compositor that hangs when systemd's watchdog says so, and starts it again on the same socket. Followed, but Trellis' wrapper does the waiting too, since the login screen starts it and not systemd. |
 | **Hyprland** (`src/debug/Overlay.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | Read and compared: average and spread of the time per frame, per render and per animation tick. Averages and the longest run are kept here too, for every piece; not followed is the overlay, which has to be drawn. |
+
+## Taking the screen over (`trellis-comp`: `wayland_drm/leftovers`, 2027-01-01)
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **niri** (`src/backend/tty.rs`) | GPL-3.0-or-later *(behaviour only; zero code copied)* | The model: it starts without switching the screens off, and removes what the one before left on all planes but the primary ones. |
+| **COSMIC** (`src/backend/kms/device.rs`) | GPL-3.0-only *(behaviour only; zero code copied)* | Starts without a reset too. |
+| **Anvil** (`anvil/src/udev.rs`) | MIT *(no code copied)* | Switches everything off first. Kept for several screens, a kernel that refuses, and after a crash. |
