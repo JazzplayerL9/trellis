@@ -109,7 +109,9 @@ fn after_a_crash_it_starts_locked_and_only_a_lock_program_opens_it() -> TestResu
 
     let dir = desktop.dir.clone();
     pump(&mut desktop, Duration::from_secs(5), |_| lockers(&dir) > 0)?;
-    assert_eq!(lockers(&dir), 1, "a lock program was started");
+    // The stand-in ends at once, and one that ended is replaced after a second: on a busy machine
+    // the next one may be there already.
+    assert!(lockers(&dir) >= 1, "no lock program was started");
 
     // Another program gets no lock that it could open again.
     let stranger = Lock::ask(&mut desktop.server)?.wait(&mut desktop.server)?;

@@ -47,7 +47,8 @@
 //! - **GNOME** (`gnome-settings-daemon`, `plugins/color/gsd-night-light.c`,
 //!   GPL-2.0-or-later, behaviour only): `disabled-until-tomorrow`, which ends by itself at the
 //!   next morning; every change smoothed over 5 s; the settings offer 1700 K to 4700 K. The
-//!   lower limit and "paused until the morning" follow it.
+//!   lower limit and "paused until the morning" follow it, and since 2026-12-31 so does `off`
+//!   (`KWin` stays suspended until it is resumed, which is forgotten easily).
 //! - **hyprsunset** (`src/Hyprsunset.cpp`, BSD-3-Clause, behaviour only): a 3x3 matrix sent to
 //!   the compositor (`hyprland-ctm-control-v1`), 1000 K to 20000 K, an `identity` switch; no
 //!   fade of its own (Hyprland animates the matrix).
@@ -222,7 +223,8 @@ impl NightMode {
 pub enum NightCommand {
     /// Follow the clock ([`NightMode::Schedule`]), also if the config has it off.
     On,
-    /// Neutral until asked otherwise ([`NightMode::Off`]).
+    /// Neutral ([`NightMode::Off`]). While the setting has the night light on, the compositor
+    /// makes this a pause until the morning, so that nobody loses it for good by one key.
     Off,
     /// Neutral until the next morning ([`NightMode::Paused`]).
     Pause,

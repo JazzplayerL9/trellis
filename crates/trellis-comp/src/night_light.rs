@@ -164,8 +164,14 @@ impl NightLight {
                 mode = mode.as_str(),
                 "night light: taken over from before the reload"
             );
-            self.mode = mode;
-            self.resumes = resumes.or_what_it_resumes(NightMode::Schedule);
+            // An "off" that lasts is the setting's alone.
+            let lasting = |mode| match mode {
+                NightMode::Off => self.resumes,
+                mode => mode,
+            };
+            let resumes = lasting(resumes.or_what_it_resumes(NightMode::Schedule));
+            self.mode = lasting(mode);
+            self.resumes = resumes;
         }
         self.asked = None;
     }
@@ -203,14 +209,18 @@ impl NightLight {
 
     /// Carries out `cmd` now. The screen follows over the next ticks.
     pub fn apply(&mut self, cmd: NightCommand, wall: DateTime<Utc>) -> NightMode {
-        let mode = cmd.apply(self.mode);
+        let asked = cmd.apply(self.mode);
+        // Nobody remembers the next evening that they once said "off": while the setting is on,
+        // that lasts until the morning, and by day not even for the coming night.
+        let for_now = asked == NightMode::Off && self.enabled == Some(true);
+        let mode = if for_now { NightMode::Paused } else { asked };
         if mode != self.mode {
             info!(from = self.mode.as_str(), to = mode.as_str(), "night light");
         }
         self.resumes = self.mode.or_what_it_resumes(self.resumes);
         self.mode = mode;
         self.mode_since = Some(wall);
-        self.dawned = false;
+        self.dawned = for_now && self.night == Some(false);
         self.asked = None;
         mode
     }
@@ -454,8 +464,9 @@ are those of [theme.daylight].
 
   on      Follow the clock from now on: warm at night (also if the config has
           it off; that returns at the next login).
-  off     Neutral colours until `on`.
-  pause   Neutral colours until the next morning, then as before.
+  off     Neutral colours until the morning; the next night is warm again. By
+          day it only ends `warm`. For good: enabled = false in trellis.toml.
+  pause   Neutral colours until the next morning, also if it is day now.
   warm    The night's temperature now, whatever the time, until the next
           sunrise. For choosing a temperature by day.
   toggle  on -> off; off or paused -> on (Super+Shift+N).
@@ -514,6 +525,16 @@ pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcom
         .ok()
         .flatten()
         .map(|status| cmd.apply(status.mode));
+    let as_expected = |status: &NightStatus| match expected {
+        None => true,
+        // With the setting on, "off" is a pause, which by day is over at once.
+        Some(NightMode::Off) => match status.mode {
+            NightMode::Off | NightMode::Paused => true,
+            NightMode::Schedule => !status.night,
+            NightMode::Warm => false,
+        },
+        Some(mode) => status.mode == mode,
+    };
     if let Err(err) = write_trigger(runtime_dir, cmd) {
         return CliOutcome::new(format!("error: could not write the request: {err}\n"), 1);
     }
@@ -524,7 +545,7 @@ pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcom
             && read_status(runtime_dir)
                 .ok()
                 .flatten()
-                .is_some_and(|status| expected.is_none_or(|mode| status.mode == mode));
+                .is_some_and(|status| as_expected(&status));
         if applied {
             return cli_status(runtime_dir);
         }

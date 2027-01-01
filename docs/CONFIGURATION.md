@@ -101,10 +101,12 @@ commands below, a laptop opened after sunset.
 | Command | Key | Effect |
 | :-- | :-- | :-- |
 | `trellis-night on` | `Super+Shift+N` | Follow the clock from now on, also if `enabled` is `false`. |
-| `trellis-night off` | the same key again | Neutral colours until `on`. |
-| `trellis-night pause` | | Neutral colours until the next morning. |
+| `trellis-night off` | the same key again | Neutral colours until the morning; the next night is warm again. By day it only ends `warm`. |
+| `trellis-night pause` | | Neutral colours until the next morning, also if it is day now: skips the coming night. |
 | `trellis-night warm` | | The night's temperature now, until the next sunrise: for choosing one by day. |
 | `trellis-night status` | | What it is doing and what the screen is set to. |
+
+To have it off for good, set `enabled = false`.
 
 A command lasts for the session, also across `trellis-reload`; a new login starts from
 `enabled`, and so does a change of `enabled` in the file.

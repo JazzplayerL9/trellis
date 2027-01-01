@@ -356,7 +356,7 @@ impl KeyTable {
             row(Session, SS, key('a', A::ToggleStayAwake(StayAwakeLevel::Idle)), "Stay awake: no idle lock"),
             row(Session, SC, key('a', A::ToggleStayAwake(StayAwakeLevel::Sleep)), "Stay awake: no sleep either"),
             row(Session, SS, key('b', A::BlankScreens), "Screen off now"),
-            row(Session, SS, key('n', A::ToggleNightLight), "Night light on or off"),
+            row(Session, SS, key('n', A::ToggleNightLight), "Night light off until the morning, or on"),
             row(Session, S, One(Escape, A::OpenPowerMenu), "Power menu"),
             row(Session, NONE, Elsewhere("Power button"), "Power menu"),
             hatch(Session, SC, key('r', A::ReloadSession), "Reload Trellis"),

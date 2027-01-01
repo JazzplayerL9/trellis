@@ -247,7 +247,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Shift+A` | Stay awake: no idle lock |
 | `Super+Ctrl+A` | Stay awake: also no suspend, even with the lid closed |
 | `Super+Shift+B` | Screen off now |
-| `Super+Shift+N` | Night light on or off |
+| `Super+Shift+N` | Night light off until the morning, or on again |
 | `Super+Ctrl+R` | Reload Trellis (press twice if it warns that a program would end) |
 | `Super+Ctrl+Shift+R` | Safe mode |
 | Power button / `Super+Escape` | Power menu: lock, sleep, restart, shut down, log out |
