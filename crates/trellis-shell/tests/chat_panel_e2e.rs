@@ -186,6 +186,7 @@ impl Harness {
             while !pump_stop.load(Ordering::Acquire) {
                 if let Ok(mut guard) = pump_srv.lock() {
                     let _ = guard.pump_once();
+                    let _ = guard.send_frame_callbacks();
                 }
                 thread::sleep(Duration::from_millis(2));
             }

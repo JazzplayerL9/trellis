@@ -87,6 +87,11 @@ pub(super) fn is_trellis_bar(surface: &LayerSurface) -> bool {
     has_namespace(surface, TRELLIS_BAR_NAMESPACE)
 }
 
+/// Whether `surface` says it is Trellis's own bar or one of its widgets.
+pub(super) fn is_own_surface(surface: &LayerSurface) -> bool {
+    is_trellis_bar(surface) || has_namespace(surface, WIDGET_NAMESPACE)
+}
+
 /// Whether `surface` was created with `namespace`.
 pub(super) fn has_namespace(surface: &LayerSurface, namespace: &str) -> bool {
     with_states(surface.wl_surface(), |states| {
@@ -161,7 +166,7 @@ fn wants_keyboard(state: &LayerSurfaceCachedState) -> bool {
 }
 
 /// Whether `layer` is drawn above the windows.
-const fn above_windows(layer: Layer) -> bool {
+pub(super) const fn above_windows(layer: Layer) -> bool {
     matches!(layer, Layer::Top | Layer::Overlay)
 }
 
@@ -268,7 +273,7 @@ impl HeadlessWaylandState {
     }
 
     /// Logical on-screen rectangle of a free layer surface's committed `wl_shm` buffer.
-    fn free_layer_rect(&self, surface: &LayerSurface, buf: &CapturedShmBuffer) -> Rect {
+    pub(super) fn free_layer_rect(&self, surface: &LayerSurface, buf: &CapturedShmBuffer) -> Rect {
         let req = layer_request(&cached_state(surface));
         let bounds = self.free_layer_bounds(surface, &req);
         position(&req, logical_shm_size(surface.wl_surface(), buf), bounds)

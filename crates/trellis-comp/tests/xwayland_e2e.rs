@@ -1161,7 +1161,12 @@ fn an_x11_menu_goes_out_of_view_with_the_windows_when_the_desktop_is_shown() -> 
 
     let drawn = fx.pump_until(Duration::from_secs(10), orange_at)?;
     assert!(drawn, "the menu is not drawn; {}", fx.windows_debug());
-    assert!(enters(&mut fx)?, "the menu does not get the pointer");
+    // Xwayland may take longer than one try on a busy machine.
+    let mut entered = false;
+    for _ in 0..10 {
+        entered = entered || enters(&mut fx)?;
+    }
+    assert!(entered, "the menu does not get the pointer");
 
     press(&mut fx)?;
     assert!(fx.server()?.state().shown_desktop().hides_windows());

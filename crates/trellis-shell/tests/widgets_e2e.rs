@@ -582,8 +582,9 @@ fn a_still_widget_costs_nothing_and_a_broken_one_harms_no_other() -> TestResult 
     Ok(())
 }
 
-/// On a desktop where nothing else happens, a clock ticks every second, even if the compositor
-/// has no frame callbacks to give, and a widget that shows the same as before draws nothing.
+/// On a desktop where nothing else happens, a clock ticks every second, and a widget that shows
+/// the same as before draws nothing. A compositor that sends no frame callbacks says that nobody
+/// can see it: then it rests, and it is right again at once when they come.
 #[test]
 fn a_clock_keeps_time_on_an_idle_desktop_and_a_still_widget_draws_nothing() -> TestResult {
     let mut h = Harness::start("clock")?;
@@ -598,7 +599,6 @@ fn a_clock_keeps_time_on_an_idle_desktop_and_a_still_widget_draws_nothing() -> T
     let still = h.commits().ok_or("no compositor")? - before;
     assert_eq!(still, 0, "frames for contents that did not change");
 
-    h.no_callbacks.store(true, Ordering::Release);
     h.add("Clock", "ui_label(format_time(\"%S\"))")?;
     assert!(wait_until(|| h.commits().is_some_and(|n| n > before)));
     // Just after a tick, so that the seconds to come are counted whole.
@@ -608,6 +608,20 @@ fn a_clock_keeps_time_on_an_idle_desktop_and_a_still_widget_draws_nothing() -> T
     thread::sleep(Duration::from_millis(4500));
     let ticks = h.commits().ok_or("no compositor")? - start;
     assert!((4..=5).contains(&ticks), "{ticks} frames in 4.5 s");
+
+    h.no_callbacks.store(true, Ordering::Release);
+    // The picture that gets no answer.
+    thread::sleep(Duration::from_millis(1600));
+    let dark = h.commits().ok_or("no compositor")?;
+    thread::sleep(Duration::from_millis(3100));
+    assert_eq!(h.commits(), Some(dark), "frames that nobody can see");
+    h.no_callbacks.store(false, Ordering::Release);
+    let seen = Instant::now();
+    assert!(wait_until(|| h.commits().is_some_and(|n| n > dark)));
+    assert!(
+        seen.elapsed() < Duration::from_millis(300),
+        "slow to return"
+    );
     Ok(())
 }
 

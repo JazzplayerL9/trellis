@@ -4,7 +4,7 @@
 //! Every widget has its own layer surface, exactly as large as its card, so clicks beside a
 //! widget reach whatever is behind it. The surfaces ask for no keyboard. The process sleeps
 //! until something is due; a widget's surface is touched only when its [`Card`] differs from
-//! the one it shows.
+//! the one it shows. While nobody can see a widget, its script does not run ([`crate::seen`]).
 //!
 //! # Dragging
 //! While a button is held, pointer positions stay relative to where the surface was when it
@@ -66,6 +66,7 @@ use super::system::Sampler;
 use crate::gallery::wire::{Act, socket_path};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
+use crate::seen::Seen;
 use crate::text::TextRenderer;
 use crate::theme::LiveTheme;
 
@@ -130,6 +131,8 @@ pub(super) struct Surface {
     on_top: bool,
     /// When the last commit was made, until the compositor asks for the next.
     pub(super) waiting_since: Option<Instant>,
+    /// Whether anybody can see it.
+    pub(super) seen: Seen,
 }
 
 /// A button press that has not been released.
@@ -371,6 +374,8 @@ impl App {
         }
         self.recolor(now);
         self.make_way(now);
+        let unseen = self.surfaces.iter().filter(|s| !s.seen.at(now));
+        self.desk.set_unseen(unseen.map(|s| s.id).collect(), now);
         self.desk.run_due(now, Local::now());
         self.tell_alerts();
         let desk = &self.desk;
@@ -407,6 +412,8 @@ impl App {
             .filter_map(|s| s.waiting_since)
             .map(|at| until(at + FRAME_TIMEOUT))
             .min();
+        let unseen = self.surfaces.iter().filter(|s| !s.seen.at(now));
+        let lost = unseen.filter_map(|s| s.seen.gives_up_at()).map(until).min();
         // Losing the supervisor has to be noticed without an event.
         let gone = (!self.shared.lock().is_ok_and(|s| s.connected))
             .then(|| self.supervisor_seen.map(|at| until(at + SUPERVISOR_GRACE)))
@@ -424,6 +431,7 @@ impl App {
             refusal,
             self.desk.next_due(now).map(until),
             frame,
+            lost,
             gone,
             colors,
         ]
@@ -580,6 +588,7 @@ impl App {
             wl.frame(&self.qh, wl.clone());
             surface.layer.commit();
             surface.waiting_since = Some(now);
+            surface.seen.asked(now);
         }
         Ok(())
     }
@@ -623,6 +632,7 @@ impl App {
             at,
             on_top,
             waiting_since: None,
+            seen: Seen::default(),
         });
     }
 

@@ -226,6 +226,8 @@ struct LayerBarState {
     configured: bool,
     closed: bool,
     frames_committed: u64,
+    /// Whether anybody can see the bar.
+    seen: crate::seen::Seen,
     /// Kept to create the tray menu's overlay surface on demand.
     compositor: CompositorState,
     /// Kept to create the tray menu's overlay surface on demand.
@@ -345,6 +347,8 @@ impl LayerBarState {
         surface.set_buffer_scale(scale_i32);
         surface.damage_buffer(0, 0, w_i32, h_i32);
         if buffer.attach_to(surface).is_ok() {
+            surface.frame(&self.qh, surface.clone());
+            self.seen.asked(std::time::Instant::now());
             self.layer.commit();
             self.frames_committed = self.frames_committed.saturating_add(1);
         }
@@ -941,7 +945,7 @@ impl CompositorHandler for LayerBarState {
         _: u32,
     ) {
         if surface == self.layer.wl_surface() {
-            self.draw();
+            self.seen.answered();
         }
     }
 
@@ -1378,6 +1382,7 @@ impl LayerShellClient {
             configured: false,
             closed: false,
             frames_committed: 0,
+            seen: crate::seen::Seen::default(),
             compositor,
             layer_shell,
             qh: qh.clone(),
@@ -1409,6 +1414,12 @@ impl LayerShellClient {
         // Sent by the next flush.
         self.state.sync_tooltip(std::time::Instant::now());
         Ok(())
+    }
+
+    /// Whether anybody can see the bar at `now`, and if not, when to draw it all the same.
+    #[must_use]
+    pub fn seen(&self, now: std::time::Instant) -> (bool, Option<std::time::Instant>) {
+        (self.state.seen.at(now), self.state.seen.gives_up_at())
     }
 
     /// Re-renders and commits a fresh `wl_shm` status bar buffer from the latest shared

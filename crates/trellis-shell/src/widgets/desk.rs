@@ -68,6 +68,10 @@ pub struct Item {
     /// The parts of the desktop's state its script may read.
     reads: Vec<&'static str>,
     due: Option<Instant>,
+    /// It was due while nobody could see it.
+    missed: bool,
+    /// How long after a run its script wants the next one.
+    every: Option<Duration>,
     /// When this script came.
     changed: Instant,
     failures: u8,
@@ -82,6 +86,8 @@ impl Item {
             width: None,
             reads: parts_read(&widget.script),
             due: Some(now),
+            missed: false,
+            every: None,
             changed: now,
             failures: 0,
             limit_hits: 0,
@@ -118,6 +124,8 @@ pub struct Desk {
     /// Whether the desktop is being shown so that the widgets can be seen: then the hidden ones
     /// are seen too, and stay hidden as far as [`Self::away`] goes.
     peek: bool,
+    /// The widgets on the screen that nobody can see now: it is dark, or a window hides them.
+    unseen: BTreeSet<i64>,
     /// Widgets off the screen whose picture is on view, and until when to believe that.
     watched: Option<(Vec<i64>, Instant)>,
     /// For [`Self::fingerprint`].
@@ -144,6 +152,7 @@ impl Desk {
             away: BTreeSet::new(),
             aside: false,
             peek: false,
+            unseen: BTreeSet::new(),
             watched: None,
             hasher: RandomState::new(),
             alerts: Alerts::default(),
@@ -312,6 +321,21 @@ impl Desk {
         self.peek = peek;
     }
 
+    /// Sets which widgets nobody can see although they are on the screen. Their scripts do not
+    /// run meanwhile. What they missed they make up for as soon as they are seen again.
+    pub fn set_unseen(&mut self, unseen: BTreeSet<i64>, now: Instant) {
+        if unseen == self.unseen {
+            return;
+        }
+        self.unseen = unseen;
+        for item in &mut self.items {
+            if item.missed && !self.unseen.contains(&item.widget.id) {
+                item.missed = false;
+                item.due = Some(now);
+            }
+        }
+    }
+
     /// Whether `item` is to be seen on the screen now.
     #[must_use]
     pub fn is_shown(&self, item: &Item) -> bool {
@@ -323,11 +347,17 @@ impl Desk {
     /// Whether `item`'s script may run at `now`: nobody sees one that is not shown, unless
     /// the drawer shows its picture.
     fn runs(&self, item: &Item, now: Instant) -> bool {
-        self.is_shown(item)
+        (self.is_shown(item) && !self.unseen.contains(&item.widget.id))
             || self
                 .watched
                 .as_ref()
                 .is_some_and(|(ids, until)| now < *until && ids.contains(&item.widget.id))
+    }
+
+    /// Whether `item`, which nobody sees, still wants the readings of the machine taken: its
+    /// curves would have a gap otherwise.
+    fn listens(&self, item: &Item) -> bool {
+        self.is_shown(item) && item.reads_system() && item.every.is_some()
     }
 
     /// When the next script is due, as seen at `now`.
@@ -335,7 +365,7 @@ impl Desk {
     pub fn next_due(&self, now: Instant) -> Option<Instant> {
         self.items
             .iter()
-            .filter(|i| self.runs(i, now))
+            .filter(|i| self.runs(i, now) || self.listens(i))
             .filter_map(|i| i.due)
             .min()
     }
@@ -419,13 +449,12 @@ impl Desk {
         if self.snapshot.privacy.hides_content() {
             return;
         }
-        let is_due = |desk: &Self, item: &Item| {
-            item.due.is_some_and(|due| due <= now) && desk.runs(item, now)
-        };
+        let has_come = |item: &Item| item.due.is_some_and(|due| due <= now);
+        let is_due = |desk: &Self, item: &Item| has_come(item) && desk.runs(item, now);
         if self
             .items
             .iter()
-            .any(|i| is_due(self, i) && i.reads_system())
+            .any(|i| i.reads_system() && has_come(i) && (self.runs(i, now) || self.listens(i)))
             && self
                 .sampled
                 .is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_GAP)
@@ -434,8 +463,18 @@ impl Desk {
             self.sampled = Some(now);
         }
         for index in 0..self.items.len() {
-            if self.items.get(index).is_some_and(|i| is_due(self, i)) {
+            let Some(item) = self.items.get(index) else {
+                continue;
+            };
+            if is_due(self, item) {
                 self.run_one(index, now, wall);
+            } else if has_come(item)
+                && self.listens(item)
+                && let Some(item) = self.items.get_mut(index)
+            {
+                // Only the readings were taken.
+                item.missed = true;
+                item.due = item.every.map(|every| now + until_next(every, wall));
             }
         }
     }
@@ -466,6 +505,8 @@ impl Desk {
                 item.width = width;
                 item.failures = 0;
                 item.limit_hits = 0;
+                item.missed = false;
+                item.every = refresh;
                 item.due = refresh.map(|every| now + until_next(every, wall));
                 None
             }

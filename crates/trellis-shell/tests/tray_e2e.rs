@@ -199,6 +199,7 @@ fn tray_icon_is_drawn_and_its_menu_opens_closes_and_clicks() -> TestResult {
         while !pump_stop.load(Ordering::Acquire) {
             if let Ok(mut guard) = pump_comp.lock() {
                 let _ = guard.pump_once();
+                let _ = guard.send_frame_callbacks();
             }
             std::thread::sleep(Duration::from_millis(2));
         }

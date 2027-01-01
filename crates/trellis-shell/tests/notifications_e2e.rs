@@ -237,6 +237,7 @@ impl Desk {
             while !pump_stop.load(Ordering::Acquire) {
                 if let Ok(mut guard) = pump_comp.lock() {
                     let _ = guard.pump_once();
+                    let _ = guard.send_frame_callbacks();
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }

@@ -15,7 +15,8 @@
 //! If a file cannot be watched, that file alone is read at intervals, as before.
 //!
 //! Redraws are at least [`REDRAW_GAP`] apart, so a program that changes its title all the time
-//! costs no more than it did. The first change after a pause is drawn at once.
+//! costs no more than it did. The first change after a pause is drawn at once. While nobody can
+//! see the bar (a dark screen, a fullscreen window) it is not drawn at all ([`crate::seen`]).
 //!
 //! # Research (Rule #5)
 //! - **`timerfd_create(2)`**: an absolute `CLOCK_REALTIME` timer with `TFD_TIMER_CANCEL_ON_SET`
@@ -285,6 +286,8 @@ impl Files {
 /// When the bar was last drawn, and what the clock said.
 struct Drawn {
     at: Option<Instant>,
+    /// Whether a blackout hid what is private then.
+    private: bool,
     clock: String,
 }
 
@@ -335,6 +338,7 @@ pub fn run_bar_from(
     };
     let mut drawn = Drawn {
         at: None,
+        private: false,
         clock: String::new(),
     };
     while !client.is_closed() {
@@ -346,8 +350,17 @@ pub fn run_bar_from(
         until = earlier(until, sync_colors(&mut colors, shared, &waker, now));
         sync_clock(&mut timer, &mut drawn.clock, shared, &waker);
         let next_redraw = drawn.at.map(|at| at + REDRAW_GAP).filter(|at| now < *at);
-        if next_redraw.is_none() && waker.take_redraw() {
+        let (seen, draw_anyway_at) = client.seen(now);
+        let private = shared
+            .lock()
+            .is_ok_and(|g| g.snapshot.privacy.hides_content());
+        // A blackout that began in the dark must not show titles for one frame afterwards.
+        if !seen && private == drawn.private {
+            // The compositor's answer wakes the loop when the bar is on view again.
+            until = earlier(until, draw_anyway_at);
+        } else if next_redraw.is_none() && waker.take_redraw() {
             drawn.at = Some(now);
+            drawn.private = private;
             client.redraw_and_flush()?;
             // A compositor that does not keep up slows the bar down instead of filling memory.
             client.roundtrip()?;

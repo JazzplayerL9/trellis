@@ -18,7 +18,9 @@
 //!
 //! A window that covers the whole output is drawn plain: no corners, border or shadow.
 
+use smithay::backend::allocator::Buffer as _;
 use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::allocator::format::has_alpha;
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -28,6 +30,7 @@ use smithay::wayland::viewporter::ViewportCachedState;
 use trellis_proto::config::BarEdge;
 use trellis_proto::{Rect, WindowSummary, WmState};
 
+use super::behind::solid_parts;
 use super::layout_txn::{ClosingSnapshot, SnapshotContent};
 use super::{
     CapturedShmBuffer, DmabufSurfacePlacement, HeadlessWaylandState, PixelSource,
@@ -95,6 +98,8 @@ pub struct SceneSurface<'a> {
     pub content: SurfaceContent<'a>,
     /// Where they go, physical pixels.
     pub dst: Rect,
+    /// The parts of it nothing shines through, as far as its client said (see `behind`).
+    pub solid: Vec<Rect>,
 }
 
 /// One window, menu or panel, ready to draw: backing, shadow, then surfaces, then border.
@@ -135,7 +140,7 @@ struct WindowDraw {
 }
 
 /// `rect` in physical pixels.
-fn physical_rect(rect: Rect, scale: u32) -> Rect {
+pub(super) fn physical_rect(rect: Rect, scale: u32) -> Rect {
     let s = i32::try_from(scale).unwrap_or(i32::MAX);
     Rect {
         x: rect.x.saturating_mul(s),
@@ -198,6 +203,7 @@ fn remap(r: Rect, from: Rect, to: Rect) -> Rect {
 impl SceneSurface<'_> {
     fn from_dmabuf(id: ObjectId, placed: DmabufSurfacePlacement) -> Self {
         Self {
+            solid: Vec::new(),
             id: PixelSource::Client(id),
             dst: Rect {
                 x: placed.phys_x,
@@ -348,20 +354,25 @@ impl HeadlessWaylandState {
                 if let Some(buf) = self.shm_for(&id) {
                     // Not `with_states` here: the tree walk already holds this lock.
                     let (width, height) = shm_physical_size_from_states(states, buf, scale);
+                    let dst = Rect {
+                        x: loc.x.saturating_mul(scale_i32),
+                        y: loc.y.saturating_mul(scale_i32),
+                        width,
+                        height,
+                    };
                     out.push(SceneSurface {
+                        solid: solid_parts(states, loc, scale, dst, buf.opaque),
                         id: PixelSource::Client(id),
                         content: SurfaceContent::Shm(buf),
-                        dst: Rect {
-                            x: loc.x.saturating_mul(scale_i32),
-                            y: loc.y.saturating_mul(scale_i32),
-                            width,
-                            height,
-                        },
+                        dst,
                     });
                 } else if let Some(committed) = self.dmabuf_for(&id) {
                     let viewport = *states.cached_state.get::<ViewportCachedState>().current();
                     let placed = build_dmabuf_placement(committed, viewport, loc, scale, no_clip());
-                    out.push(SceneSurface::from_dmabuf(id, placed));
+                    let whole = !has_alpha(placed.dmabuf.format().code);
+                    let mut surface = SceneSurface::from_dmabuf(id, placed);
+                    surface.solid = solid_parts(states, loc, scale, surface.dst, whole);
+                    out.push(surface);
                 }
             },
             |_surf, _states, _loc| true,
@@ -409,6 +420,7 @@ impl HeadlessWaylandState {
                     height: p.phys_h,
                 };
                 let surface = SceneSurface {
+                    solid: Vec::new(),
                     id: PixelSource::Client(p.surface_id),
                     content: SurfaceContent::Shm(p.buffer),
                     dst,
@@ -436,6 +448,7 @@ impl HeadlessWaylandState {
             BarEdge::Bottom => i32::try_from(output.height.saturating_sub(height)).unwrap_or(0),
         };
         let surface = SceneSurface {
+            solid: Vec::new(),
             id: PixelSource::Client(id),
             content: SurfaceContent::Shm(buf),
             dst: Rect {
@@ -462,7 +475,7 @@ impl HeadlessWaylandState {
     }
 
     /// The surfaces of window `id`, placed for a window whose frame is `rect`.
-    fn window_surfaces(&self, id: u64, rect: Rect) -> Vec<SceneSurface<'_>> {
+    pub(super) fn window_surfaces(&self, id: u64, rect: Rect) -> Vec<SceneSurface<'_>> {
         if let Some(tracked) = self.toplevels.values().find(|t| t.window_id == id) {
             let root = tracked.surface.wl_surface();
             let client = self.client_rect(root, rect);
@@ -539,6 +552,7 @@ impl HeadlessWaylandState {
             .map_or((layout, 1.0), |p| (pose_rect(p, scale), narrow(p.alpha)));
         let dst = remap(physical_rect(strip_over(draw.rect), scale), layout, rect);
         let surface = SceneSurface {
+            solid: Vec::new(),
             id,
             content: SurfaceContent::Shm(picture),
             dst,
@@ -639,6 +653,7 @@ impl HeadlessWaylandState {
                         phys_w,
                         phys_h,
                     } => SceneSurface {
+                        solid: Vec::new(),
                         id: PixelSource::Client(surface.id.clone()),
                         content: SurfaceContent::Shm(buffer),
                         dst: Rect {

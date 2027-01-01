@@ -33,8 +33,8 @@ use trellis_comp::wayland_headless::{NodeKind, SceneNode};
 use trellis_proto::TrellisConfig;
 use trellis_proto::config::RgbaColor;
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
-    wl_shm_pool, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_pointer, wl_region, wl_registry,
+    wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -62,6 +62,21 @@ struct Client {
     keys: Vec<(Option<wayland_client::backend::ObjectId>, u32)>,
     pointer_focus: Option<wayland_client::backend::ObjectId>,
     layer_configures: Vec<(wayland_client::backend::ObjectId, u32, u32)>,
+    /// Frame callbacks that arrived.
+    frames: u32,
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.frames += 1;
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
@@ -1266,4 +1281,82 @@ fn nothing_covers_the_chat_panel_on_overlay_while_it_has_the_keyboard() -> TestR
     let _ = pump.join();
     let _ = std::fs::remove_dir_all(&dir);
     outcome
+}
+
+/// A widget behind a window is drawn for nobody, but only if nothing shines through the window,
+/// and it is paced as usual again the moment something does.
+#[test]
+fn a_widget_behind_a_solid_window_gets_no_callbacks() -> TestResult {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let plain = |server: &mut HeadlessWaylandServer| {
+        let _ = server
+            .state_mut()
+            .apply_config(still(TrellisConfig::default()));
+    };
+    with_session(
+        "wayland-trellis-behind",
+        plain,
+        |client, queue, srv, dir| {
+            let qh = queue.handle();
+            let (window, xdg, _toplevel) = map_xdg_window(client, queue, dir, 0x8000_00ff)?;
+            let place = with_server(srv, |s| s.wm_state().windows.first().map(|w| w.geometry))?
+                .ok_or("no window")?;
+            let (w, h) = (i32::try_from(place.width)?, i32::try_from(place.height)?);
+            let buffer = solid_buffer(
+                &client.shm.clone().ok_or("no wl_shm")?,
+                &qh,
+                dir,
+                (w, h),
+                0x8000_00ff,
+            )?;
+            xdg.set_window_geometry(0, 0, w, h);
+            window.attach(Some(&buffer), 0, 0);
+            window.commit();
+            queue.roundtrip(client)?;
+
+            let widget = create_layer(
+                client,
+                queue,
+                "trellis-widget",
+                zwlr_layer_shell_v1::Layer::Bottom,
+                Anchor::Top | Anchor::Left,
+                (100, 80),
+                0,
+                KeyboardInteractivity::None,
+            )?;
+            widget.layer.set_margin(200, 0, 0, 300);
+            fill_layer(client, queue, dir, &widget, (100, 80), GREEN)?;
+
+            // One new picture that asks for the next frame: is it answered once a frame was drawn?
+            let served = |client: &mut Client,
+                          queue: &mut EventQueue<Client>|
+             -> Result<bool, Box<dyn std::error::Error>> {
+                with_server(srv, HeadlessWaylandServer::send_frame_callbacks)??;
+                queue.roundtrip(client)?;
+                let before = client.frames;
+                let _callback = widget.surface.frame(&qh, ());
+                fill_layer(client, queue, dir, &widget, (100, 80), RED)?;
+                with_server(srv, HeadlessWaylandServer::send_frame_callbacks)??;
+                queue.roundtrip(client)?;
+                Ok(client.frames > before)
+            };
+            assert!(served(client, queue)?, "it shines through");
+
+            let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+            let region = compositor.create_region(&qh, ());
+            region.add(0, 0, w, h);
+            window.set_opaque_region(Some(&region));
+            window.commit();
+            queue.roundtrip(client)?;
+            assert!(!served(client, queue)?, "nobody sees it");
+
+            // A hole in the region.
+            region.subtract(310, 150, 20, 20);
+            window.set_opaque_region(Some(&region));
+            window.commit();
+            queue.roundtrip(client)?;
+            assert!(served(client, queue)?, "through the hole");
+            Ok(())
+        },
+    )
 }

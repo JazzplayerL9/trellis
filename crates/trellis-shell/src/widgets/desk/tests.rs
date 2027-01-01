@@ -778,3 +778,37 @@ fn only_floating_widgets_make_way() -> TestResult {
     assert!(shown(&f, float));
     Ok(())
 }
+
+/// Behind a window or in the dark no script runs. The machine is still watched for the curves,
+/// and everything is up to date as soon as it is seen again.
+#[test]
+fn what_nobody_sees_does_not_run_and_catches_up_when_seen() -> TestResult {
+    let mut f = Fixture::new("unseen")?;
+    let clock = f.add(
+        "Clock",
+        "refresh_every(1); ui_label(`${format_time(\"%S\")}`)",
+    )?;
+    let load = f.add("Load", "refresh_every(2); ui_label(`${state.system.load}`)")?;
+    let volume_id = f.add("Volume", "ui_label(state.audio.sink_volume_pct)")?;
+    f.run(0);
+    let before = f.text(clock);
+    f.desk
+        .set_unseen([clock, load, volume_id].into(), f.at(100));
+    for ms in [1000, 2000, 3000, 4000, 9000] {
+        f.run(ms);
+        assert_eq!(f.text(clock), before, "{ms}");
+    }
+    assert!(f.desk.sampled.is_some_and(|at| at >= f.at(9000)), "a gap");
+    f.desk.set_snapshot(volume(40), f.at(9100));
+    f.run(9300);
+    assert_eq!(f.text(volume_id), "0");
+    // Only the readings wake the process.
+    assert!(f.next().is_some_and(|at| at > 9300), "{:?}", f.next());
+
+    f.desk.set_unseen(BTreeSet::new(), f.at(9400));
+    assert!(f.next().is_some_and(|at| at <= 9400), "{:?}", f.next());
+    f.run(9400);
+    assert_ne!(f.text(clock), before);
+    assert_eq!(f.text(volume_id), "40");
+    Ok(())
+}

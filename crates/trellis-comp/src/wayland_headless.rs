@@ -126,6 +126,7 @@ use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_r
 mod activation;
 mod ai_windows;
 mod base_frame;
+mod behind;
 mod buffer_ingest;
 mod capture_protocol;
 mod chat_panel;
