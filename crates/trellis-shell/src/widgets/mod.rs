@@ -46,6 +46,7 @@ pub mod desk;
 mod handlers;
 pub mod opened;
 pub mod paint;
+pub mod picture;
 pub mod place;
 pub mod preview;
 pub mod previews;

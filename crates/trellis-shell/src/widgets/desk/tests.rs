@@ -139,6 +139,37 @@ fn times_follow_the_clock_in_the_bar() -> TestResult {
     Ok(())
 }
 
+/// A terminal that animates its title changes the state many times a second, and a widget of
+/// the machine's load used to draw its charts anew each time.
+#[test]
+fn a_widget_does_not_run_for_what_its_script_does_not_read() -> TestResult {
+    let mut f = Fixture::new("parts")?;
+    f.add(
+        "Load",
+        "refresh_every(60); ui_label(`${state.system.load}`)",
+    )?;
+    f.add("Places", "ui_label(state.wm.workspace)")?;
+    f.run(0);
+    let by_itself = f.next();
+    assert!(by_itself.is_some_and(|at| at > 3100), "{by_itself:?}");
+    let mut snapshot = volume(0);
+    snapshot.wm.outputs = vec![trellis_proto::OutputState::default()];
+    f.desk.set_snapshot(snapshot.clone(), f.at(900));
+    f.run(1000);
+    for output in &mut snapshot.wm.outputs {
+        output.focused_title = Some("* busy".to_owned());
+    }
+    snapshot.audio.sink_volume_pct = 30;
+    f.desk.set_snapshot(snapshot.clone(), f.at(2000));
+    assert_eq!(f.next(), by_itself, "a title and the volume");
+    for output in &mut snapshot.wm.outputs {
+        output.selected_tags = 2;
+    }
+    f.desk.set_snapshot(snapshot, f.at(3000));
+    assert_eq!(f.next(), Some(3100), "another workspace");
+    Ok(())
+}
+
 #[test]
 fn a_widget_without_a_clock_runs_only_when_the_state_changes() -> TestResult {
     let mut f = Fixture::new("state")?;

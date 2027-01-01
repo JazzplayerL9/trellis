@@ -10,7 +10,6 @@ use egui::Color32;
 use trellis_rhai_host::UiNode;
 
 use super::scene::{Area, Control, Layout, Look, Mark, Scene, mix};
-use crate::canvas::Canvas;
 
 /// Width of a widget whose script asks for none, in logical pixels.
 pub const DEFAULT_WIDTH: u32 = 260;
@@ -303,9 +302,7 @@ impl Card {
     /// Draws the card into a buffer of the scene's size. Everything outside its rounded frame
     /// is transparent.
     pub fn paint(scene: &Scene, look: &Look, pixels: &mut [u8]) {
-        pixels.fill(0);
-        let mut canvas = Canvas::new(pixels, scene.size.0, scene.size.1);
-        scene.draw(&mut canvas, look);
+        scene.paint_in(scene.whole(), look, pixels);
     }
 }
 
@@ -325,6 +322,7 @@ fn cut(mut scene: Scene, height: u32) -> Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Canvas;
     use crate::text::TextRenderer;
     use crate::theme::ResolvedTheme;
     use std::sync::Arc;

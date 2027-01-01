@@ -53,6 +53,12 @@ const EMPTY: RgbaColor = RgbaColor {
 /// Where the first widget of the default width goes on the 1280 pixel wide test screen.
 const FIRST: (i32, i32) = (996, 24);
 
+/// The program under test: the one just built, or another to compare it with.
+fn shell_program() -> PathBuf {
+    std::env::var_os("TRELLIS_MEASURE_SHELL")
+        .map_or_else(|| env!("CARGO_BIN_EXE_trellis-shell").into(), PathBuf::from)
+}
+
 struct Harness {
     dir: PathBuf,
     srv: Shared,
@@ -94,10 +100,7 @@ impl Harness {
         let broker = SupervisorBroker::new(config);
         let socket = dir.join("supervisor.sock");
         // The widget process, and this one: the AI's side runs inside the test.
-        let known = [
-            PathBuf::from(env!("CARGO_BIN_EXE_trellis-shell")),
-            std::env::current_exe()?,
-        ];
+        let known = [shell_program(), std::env::current_exe()?];
         let listener = runtime.block_on(async { bind_socket(&socket) })?;
         runtime.spawn(serve_with_verifier(
             listener,
@@ -134,7 +137,7 @@ impl Harness {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_trellis-shell"));
+        let mut command = Command::new(shell_program());
         command
             .arg("--widgets")
             .arg("--socket")
@@ -605,6 +608,55 @@ fn a_clock_keeps_time_on_an_idle_desktop_and_a_still_widget_draws_nothing() -> T
     thread::sleep(Duration::from_millis(4500));
     let ticks = h.commits().ok_or("no compositor")? - start;
     assert!((4..=5).contains(&ticks), "{ticks} frames in 4.5 s");
+    Ok(())
+}
+
+/// What widgets cost while nothing else happens: the bundled ones, or those in the folder
+/// `TRELLIS_MEASURE_WIDGETS`. `TRELLIS_MEASURE_SHELL` names another `trellis-shell` to compare
+/// with, such as the installed one.
+#[test]
+#[ignore = "a measurement, not a check"]
+#[allow(clippy::print_stdout)]
+fn what_widgets_cost() -> TestResult {
+    let mut h = Harness::start("cost")?;
+    let bundled =
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../trellis-rhai-host/examples/widgets");
+    let from = std::env::var_os("TRELLIS_MEASURE_WIDGETS").map_or_else(bundled, PathBuf::from);
+    for (n, entry) in std::fs::read_dir(from)?.enumerate() {
+        h.add(&format!("W{n}"), &std::fs::read_to_string(entry?.path())?)?;
+    }
+    h.run()?;
+    let pid = h.host.as_ref().ok_or("no process")?.id();
+    // Time on a processor in nanoseconds, of all threads.
+    let busy = || -> Result<u64, Box<dyn std::error::Error>> {
+        let mut sum = 0;
+        for thread in std::fs::read_dir(format!("/proc/{pid}/task"))? {
+            let text = std::fs::read_to_string(thread?.path().join("schedstat"))?;
+            sum += text.split(' ').next().unwrap_or_default().parse::<u64>()?;
+        }
+        Ok(sum)
+    };
+    let work = |h: &Harness| -> Result<(u64, u64), &str> {
+        let guard = h.srv.lock().map_err(|_| "compositor mutex poisoned")?;
+        let stats = guard.state().perf_stats();
+        let work = (stats.shm_commits, stats.shm_bytes_copied);
+        drop(guard);
+        Ok(work)
+    };
+    assert!(wait_until(|| h.commits().is_some_and(|n| n >= 3)));
+    thread::sleep(Duration::from_secs(3));
+    let (cpu, (commits, bytes), woken) = (busy()?, work(&h)?, h.wakeups());
+    let seconds = 20;
+    thread::sleep(Duration::from_secs(seconds));
+    let (cpu, now, later) = (busy()? - cpu, work(&h)?, h.wakeups());
+    let woken = later.zip(woken).map_or(0, |(b, a)| b - a);
+    println!(
+        "{}: per second {} us of CPU, {woken} wake-ups, {} commits and {} bytes copied in {seconds} s",
+        shell_program().display(),
+        cpu / 1000 / seconds,
+        now.0 - commits,
+        now.1 - bytes,
+    );
     Ok(())
 }
 

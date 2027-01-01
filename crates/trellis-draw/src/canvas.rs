@@ -26,6 +26,28 @@ pub struct Canvas<'a> {
     pixels: &'a mut [u8],
     width: u32,
     height: u32,
+    clip: Clip,
+}
+
+/// The part of a canvas that is drawn on: columns `x0..x1` of the rows `y0..y1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clip {
+    /// First column.
+    pub x0: u32,
+    /// First row.
+    pub y0: u32,
+    /// Past the last column.
+    pub x1: u32,
+    /// Past the last row.
+    pub y1: u32,
+}
+
+impl Clip {
+    /// Whether nothing at all is in it.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
 }
 
 impl<'a> Canvas<'a> {
@@ -39,7 +61,36 @@ impl<'a> Canvas<'a> {
             pixels,
             width,
             height,
+            clip: Clip {
+                x0: 0,
+                y0: 0,
+                x1: width,
+                y1: height,
+            },
         }
+    }
+
+    /// The same canvas, drawn on only inside `(x, y, w, h)` and inside what it was limited to
+    /// already. Its size and all positions stay as they are.
+    #[must_use]
+    pub fn clipped(&mut self, x: u32, y: u32, w: u32, h: u32) -> Canvas<'_> {
+        Canvas {
+            pixels: &mut *self.pixels,
+            width: self.width,
+            height: self.height,
+            clip: Clip {
+                x0: self.clip.x0.max(x),
+                y0: self.clip.y0.max(y),
+                x1: self.clip.x1.min(x.saturating_add(w)),
+                y1: self.clip.y1.min(y.saturating_add(h)),
+            },
+        }
+    }
+
+    /// The part that is drawn on.
+    #[must_use]
+    pub const fn clip(&self) -> Clip {
+        self.clip
     }
 
     /// Canvas width in buffer pixels.
@@ -79,8 +130,9 @@ impl<'a> Canvas<'a> {
     /// Overwrites the rectangle `(x, y, w, h)` with `color` (no blending), clipped to the
     /// canvas.
     pub fn fill_rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: Color32) {
-        let x_end = x.saturating_add(w).min(self.width);
-        let y_end = y.saturating_add(h).min(self.height);
+        let x_end = x.saturating_add(w).min(self.clip.x1);
+        let y_end = y.saturating_add(h).min(self.clip.y1);
+        let (x, y) = (x.max(self.clip.x0), y.max(self.clip.y0));
         let bgra = [color.b(), color.g(), color.r(), color.a()];
         for py in y..y_end {
             self.copy_span(x, x_end, py, bgra);
@@ -88,7 +140,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Overwrites the pixels `x..x_end` of row `y`, which is a memory fill and so far cheaper
-    /// than going pixel by pixel. `x_end` must not be past the canvas.
+    /// than going pixel by pixel. Both must be inside the clip.
     fn copy_span(&mut self, x: u32, x_end: u32, y: u32, bgra: [u8; 4]) {
         let len = usize::try_from(x_end.saturating_sub(x)).unwrap_or(0);
         let Some(start) = self.offset(i64::from(x), i64::from(y)) else {
@@ -114,11 +166,17 @@ impl<'a> Canvas<'a> {
     }
 
     /// Composites `color` over pixel `(x, y)` with `coverage` (`0` = untouched, `255` = the
-    /// full colour). Coordinates outside the canvas are ignored.
+    /// full colour). Coordinates outside the clip are ignored.
     ///
     /// Uses premultiplied source-over: `dst = src·c + dst·(1 − αsrc·c)`, rounding to nearest.
     pub fn blend(&mut self, x: i64, y: i64, color: Color32, coverage: u8) {
         if coverage == 0 {
+            return;
+        }
+        let (columns, rows) = (self.clip.x0..self.clip.x1, self.clip.y0..self.clip.y1);
+        if !columns.contains(&u32::try_from(x).unwrap_or(u32::MAX))
+            || !rows.contains(&u32::try_from(y).unwrap_or(u32::MAX))
+        {
             return;
         }
         let Some(idx) = self.offset(x, y) else {
@@ -159,8 +217,9 @@ impl<'a> Canvas<'a> {
         } else {
             0.0
         };
-        let x_end = left.saturating_add(rect_w).min(self.width);
-        let y_end = top.saturating_add(rect_h).min(self.height);
+        let x_end = left.saturating_add(rect_w).min(self.clip.x1);
+        let y_end = top.saturating_add(rect_h).min(self.clip.y1);
+        let x_start = left.max(self.clip.x0).min(x_end);
         // Only the columns and rows of the corners need the distance below.
         // At most half of a `u32` by the clamp above.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -168,17 +227,17 @@ impl<'a> Canvas<'a> {
         let straight = |at: u32, from: u32, size: u32| {
             at >= from.saturating_add(bend) && at < from.saturating_add(size.saturating_sub(bend))
         };
-        let inner = left.saturating_add(bend).min(x_end);
+        let inner = left.saturating_add(bend).clamp(x_start, x_end);
         let inner_end = left
             .saturating_add(rect_w.saturating_sub(bend))
             .clamp(inner, x_end);
-        for py in top..y_end {
+        for py in top.max(self.clip.y0)..y_end {
             if straight(py, top, rect_h) {
-                self.blend_span(left, x_end, py, color);
+                self.blend_span(x_start, x_end, py, color);
                 continue;
             }
             self.blend_span(inner, inner_end, py, color);
-            for px in (left..inner).chain(inner_end..x_end) {
+            for px in (x_start..inner).chain(inner_end..x_end) {
                 // Distance from the pixel centre to the nearest point of the inner (unrounded)
                 // rectangle; inside a corner region this is the distance to the corner centre.
                 let cx = f64::from(px) + 0.5 - f64::from(left);
@@ -293,6 +352,49 @@ mod tests {
                         assert_eq!(fast, plain, "{at:?} radius {radius} {color:?}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clipped_canvas_draws_the_same_and_only_inside() {
+        let draw = |canvas: &mut Canvas<'_>| {
+            canvas.fill_rect(2, 1, 30, 9, BG);
+            canvas.fill_rounded_rect(1, 3, 36, 26, 9.5, RED.gamma_multiply(0.6));
+            canvas.fill_rounded_rect(10, 8, 12, 12, 4.0, BG);
+            canvas.blit_premultiplied(20, 20, 3, 3, &[200; 36]);
+            canvas.blend(0, 0, RED, 99);
+        };
+        let blank = vec![70_u8; 40 * 32 * 4];
+        let mut whole = blank.clone();
+        draw(&mut Canvas::new(&mut whole, 40, 32));
+        for [x, y, w, h] in [
+            [0, 0, 40, 32],
+            [0, 0, 1, 1],
+            [3, 4, 9, 11],
+            [20, 0, 3, 32],
+            [30, 20, 99, u32::MAX],
+            [12, 12, 0, 5],
+            [50, 50, 4, 4],
+        ] {
+            let mut part = blank.clone();
+            let mut canvas = Canvas::new(&mut part, 40, 32);
+            let mut clipped = canvas.clipped(x, y, w, h);
+            draw(&mut clipped);
+            let empty = w == 0 || x >= 40;
+            assert_eq!(clipped.clip().is_empty(), empty);
+            for (i, px) in part.as_chunks::<4>().0.iter().enumerate() {
+                let i = u32::try_from(i).unwrap_or(0);
+                let (px_x, px_y) = (i % 40, i / 40);
+                let inside = (x..x.saturating_add(w)).contains(&px_x)
+                    && (y..y.saturating_add(h)).contains(&px_y);
+                let like = if inside {
+                    &mut whole
+                } else {
+                    &mut blank.clone()
+                };
+                let want = Canvas::new(like, 40, 32).pixel(px_x, px_y);
+                assert_eq!(Some(*px), want, "({px_x}, {px_y}) in {x} {y} {w} {h}");
             }
         }
     }

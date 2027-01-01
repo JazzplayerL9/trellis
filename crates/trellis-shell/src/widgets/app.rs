@@ -58,9 +58,10 @@ use super::aside::{Aside, desktop_shown, is_covered};
 use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
 use super::opened::Opened;
+use super::picture::Picture;
 use super::place::{Size, find_room, keep_inside};
 use super::previews::Previews;
-use super::scene::{Control, Look, Scene};
+use super::scene::{Area, Control, Look};
 use super::system::Sampler;
 use crate::gallery::wire::{Act, socket_path};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
@@ -119,7 +120,7 @@ pub(super) struct Surface {
     pool: Option<SlotPool>,
     /// The card it shows, and the look version it was drawn with.
     shown: Option<(Card, u64)>,
-    scene: Scene,
+    picture: Picture,
     /// Logical size.
     size: Size,
     /// Where it belongs. It sits higher while its menu would not fit below.
@@ -505,7 +506,7 @@ impl App {
                 .surfaces
                 .iter()
                 .find(|s| s.id == id)
-                .and_then(|s| s.scene.control_at(self.to_buffer(at)))
+                .and_then(|s| s.picture.scene().control_at(self.to_buffer(at)))
                 .cloned();
         }
         Some(card)
@@ -551,11 +552,17 @@ impl App {
             .as_ref()
             .is_some_and(|(shown, v)| *v == version && *shown == card);
         if !looks_the_same {
-            surface.scene = card.compose(&self.look);
-            surface.size = logical(surface.scene.size, self.look.scale);
-            draw(surface, &self.look, &self.shm)?;
+            let scene = card.compose(&self.look);
+            surface.size = logical(scene.size, self.look.scale);
+            let places = surface.picture.update(scene, &self.look, version);
+            if !places.is_empty() {
+                if let Err(err) = attach(surface, &places, self.look.scale, &self.shm) {
+                    surface.picture.forget();
+                    return Err(err);
+                }
+                commit = true;
+            }
             surface.shown = Some((card, version));
-            commit = true;
         }
         let at = keep_inside(surface.place, surface.size, output.area);
         if at != surface.at {
@@ -610,7 +617,7 @@ impl App {
             configured: false,
             pool: None,
             shown: None,
-            scene,
+            picture: Picture::unpainted(scene),
             size,
             place,
             at,
@@ -678,7 +685,11 @@ impl App {
 
     fn control_under(&self, id: i64, at: (f64, f64)) -> Option<Control> {
         let surface = self.surfaces.iter().find(|s| s.id == id)?;
-        surface.scene.control_at(self.to_buffer(at)).cloned()
+        surface
+            .picture
+            .scene()
+            .control_at(self.to_buffer(at))
+            .cloned()
     }
 
     /// The left button went down at `at`.
@@ -788,10 +799,10 @@ fn due_time(alert: &Alert, twelve_hour: bool) -> String {
 }
 
 /// Attaches a freshly drawn buffer; the caller commits.
-fn draw(surface: &mut Surface, look: &Look, shm: &Shm) -> Result<(), String> {
-    let (w, h) = surface.scene.size;
+fn attach(surface: &mut Surface, places: &[Area], scale: u32, shm: &Shm) -> Result<(), String> {
+    let (w, h) = surface.picture.scene().size;
     let int = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
-    let (wi, hi, scale) = (int(w)?, int(h)?, int(look.scale)?);
+    let (wi, hi, scale) = (int(w)?, int(h)?, int(scale)?);
     if surface.pool.is_none() {
         let needed = usize::try_from(u64::from(w) * u64::from(h) * 4).map_err(|e| e.to_string())?;
         surface.pool = Some(SlotPool::new(needed, shm).map_err(|e| e.to_string())?);
@@ -802,10 +813,16 @@ fn draw(surface: &mut Surface, look: &Look, shm: &Shm) -> Result<(), String> {
     let (buffer, pixels) = pool
         .create_buffer(wi, hi, int(w * 4)?, wl_shm::Format::Argb8888)
         .map_err(|e| e.to_string())?;
-    Card::paint(&surface.scene, look, pixels);
+    // The buffer may be a new one or hold an older picture, so it gets all of it.
+    let painted = surface.picture.pixels();
+    if let Some(pixels) = pixels.get_mut(..painted.len()) {
+        pixels.copy_from_slice(painted);
+    }
     let wl = surface.layer.wl_surface();
     wl.set_buffer_scale(scale);
-    wl.damage_buffer(0, 0, wi, hi);
+    for place in places {
+        wl.damage_buffer(int(place.x)?, int(place.y)?, int(place.w)?, int(place.h)?);
+    }
     buffer.attach_to(wl).map_err(|e| e.to_string())?;
     surface.layer.set_size(surface.size.0, surface.size.1);
     Ok(())

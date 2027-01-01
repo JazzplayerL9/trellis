@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
 use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
-use trellis_rhai_host::api::state::state_map;
+use trellis_rhai_host::api::state::{changed_parts, parts_read, state_map};
 use trellis_rhai_host::sandbox::toggled;
 use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::brief;
@@ -65,7 +65,8 @@ pub struct Item {
     pub contents: Option<Contents>,
     /// The width it asked for.
     pub width: Option<u32>,
-    reads_state: bool,
+    /// The parts of the desktop's state its script may read.
+    reads: Vec<&'static str>,
     due: Option<Instant>,
     /// When this script came.
     changed: Instant,
@@ -79,7 +80,7 @@ impl Item {
             script: host.compile(&widget.script).map_err(|e| e.to_string()),
             contents: None,
             width: None,
-            reads_state: widget.script.contains("state"),
+            reads: parts_read(&widget.script),
             due: Some(now),
             changed: now,
             failures: 0,
@@ -243,17 +244,15 @@ impl Desk {
     /// Takes the newest desktop state. Widgets that read it run shortly after a change.
     pub fn set_snapshot(&mut self, snapshot: StateSnapshot, now: Instant) {
         let same_clock = snapshot.config.bar.clock_format == self.snapshot.config.bar.clock_format;
-        let same = snapshot.audio == self.snapshot.audio
-            && snapshot.power == self.snapshot.power
-            && snapshot.wm == self.snapshot.wm
-            && same_clock
-            && snapshot.privacy.hides_content() == self.snapshot.privacy.hides_content();
+        // While they are to be hidden nothing runs, so afterwards nothing is up to date.
+        let same_privacy =
+            snapshot.privacy.hides_content() == self.snapshot.privacy.hides_content();
+        let changed = changed_parts(&self.snapshot, &snapshot);
         self.snapshot = snapshot;
-        if same {
-            return;
-        }
         for item in &mut self.items {
-            if (item.reads_state || !same_clock) && !item.paused() {
+            let reads_it = item.reads.iter().any(|part| changed.contains(part));
+            let unsure = !same_privacy && !item.reads.is_empty();
+            if (reads_it || unsure || !same_clock) && !item.paused() {
                 let soon = now + STATE_DELAY;
                 item.due = Some(item.due.map_or(soon, |due| due.min(soon)));
             }

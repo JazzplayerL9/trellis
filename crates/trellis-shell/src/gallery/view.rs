@@ -235,6 +235,7 @@ impl Draw<'_> {
         block.marks.push(Mark::Text {
             x,
             baseline,
+            width: u32::MAX,
             text: text.to_owned(),
             size,
             color,
@@ -287,6 +288,7 @@ impl Draw<'_> {
         block.marks.push(Mark::Text {
             x: area.x + left,
             baseline,
+            width: area.w,
             text: label,
             size,
             color,

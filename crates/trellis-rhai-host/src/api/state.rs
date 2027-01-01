@@ -75,52 +75,77 @@ fn map<const N: usize>(entries: [(&str, Dynamic); N]) -> Dynamic {
         .into()
 }
 
+fn audio(snapshot: &StateSnapshot) -> Dynamic {
+    let audio = &snapshot.audio;
+    map([
+        ("sink_name", text(audio.default_sink_name.as_ref())),
+        ("sink_volume_pct", i64::from(audio.sink_volume_pct).into()),
+        ("sink_muted", audio.sink_muted.into()),
+        ("mic_hot", audio.is_mic_hot().into()),
+    ])
+}
+
+fn power(snapshot: &StateSnapshot) -> Dynamic {
+    let power = &snapshot.power;
+    let charging = power.battery_status == BatteryStatus::Charging;
+    map([
+        ("battery_pct", optional(power.battery_pct.map(i64::from))),
+        ("charging", charging.into()),
+        ("on_ac_power", power.on_ac_power.into()),
+        ("lid_closed", power.lid_closed.into()),
+        ("profile", profile_name(power.profile).into()),
+    ])
+}
+
+fn wm(snapshot: &StateSnapshot) -> Dynamic {
+    let tags = snapshot.wm.outputs.first().map_or(1, |o| o.selected_tags);
+    let workspace = tags.trailing_zeros().saturating_add(1).min(9);
+    map([
+        ("output_count", count(snapshot.wm.outputs.len())),
+        ("window_count", count(snapshot.wm.windows.len())),
+        ("workspace", i64::from(workspace).into()),
+    ])
+}
+
+/// What makes one part of `state`.
+type Part = (&'static str, fn(&StateSnapshot) -> Dynamic);
+
+/// The parts of `state` that come from the desktop, and so can change at any time.
+const PARTS: [Part; 3] = [("audio", audio), ("power", power), ("wm", wm)];
+
+/// The names of the parts of `state` in which a script sees `new` differ from `old`. Most of
+/// what happens on a desktop, such as a window that changes its title, is not among them.
+#[must_use]
+pub fn changed_parts(old: &StateSnapshot, new: &StateSnapshot) -> Vec<&'static str> {
+    // Values of a script cannot be compared, but what they print as can: maps are sorted.
+    let differs = |part: fn(&StateSnapshot) -> Dynamic| {
+        format!("{:?}", part(old)) != format!("{:?}", part(new))
+    };
+    let changed = PARTS.into_iter().filter(|(_, part)| differs(*part));
+    changed.map(|(name, _)| name).collect()
+}
+
+/// The names of the parts of `state`, as [`changed_parts`] has them, that `script` may read.
+/// When in doubt that is all of them: a script can go through `state` without naming a part.
+#[must_use]
+pub fn parts_read(script: &str) -> Vec<&'static str> {
+    if !script.contains("state") {
+        return Vec::new();
+    }
+    let all = || PARTS.into_iter().map(|(name, _)| name);
+    let named: Vec<_> = all().filter(|name| script.contains(name)).collect();
+    if named.is_empty() && !script.contains("system") {
+        return all().collect();
+    }
+    named
+}
+
 /// The `state` variable for `snapshot` and `system`.
 pub fn state_map(snapshot: &StateSnapshot, system: &SystemReadings) -> Dynamic {
-    let audio = &snapshot.audio;
-    let power = &snapshot.power;
-    let output = snapshot.wm.outputs.first();
     map([
-        (
-            "audio",
-            map([
-                ("sink_name", text(audio.default_sink_name.as_ref())),
-                ("sink_volume_pct", i64::from(audio.sink_volume_pct).into()),
-                ("sink_muted", audio.sink_muted.into()),
-                ("mic_hot", audio.is_mic_hot().into()),
-            ]),
-        ),
-        (
-            "power",
-            map([
-                ("battery_pct", optional(power.battery_pct.map(i64::from))),
-                (
-                    "charging",
-                    (power.battery_status == BatteryStatus::Charging).into(),
-                ),
-                ("on_ac_power", power.on_ac_power.into()),
-                ("lid_closed", power.lid_closed.into()),
-                ("profile", profile_name(power.profile).into()),
-            ]),
-        ),
-        (
-            "wm",
-            map([
-                ("output_count", count(snapshot.wm.outputs.len())),
-                ("window_count", count(snapshot.wm.windows.len())),
-                (
-                    "workspace",
-                    i64::from(
-                        output
-                            .map_or(1, |o| o.selected_tags)
-                            .trailing_zeros()
-                            .saturating_add(1)
-                            .min(9),
-                    )
-                    .into(),
-                ),
-            ]),
-        ),
+        ("audio", audio(snapshot)),
+        ("power", power(snapshot)),
+        ("wm", wm(snapshot)),
         (
             "system",
             map([
@@ -206,6 +231,43 @@ mod tests {
         real.sort();
         listed.sort();
         assert_eq!(real, listed);
+    }
+
+    #[test]
+    fn only_what_a_script_sees_counts_as_changed() {
+        let old = StateSnapshot {
+            wm: trellis_proto::WmState {
+                outputs: vec![trellis_proto::OutputState::default()],
+                ..trellis_proto::WmState::default()
+            },
+            ..StateSnapshot::default()
+        };
+        assert_eq!(changed_parts(&old, &old), [""; 0]);
+        let mut new = old.clone();
+        for output in &mut new.wm.outputs {
+            output.focused_title = Some("another title".to_owned());
+        }
+        assert_eq!(changed_parts(&old, &new), [""; 0], "a title");
+        for output in &mut new.wm.outputs {
+            output.selected_tags = 4;
+        }
+        assert_eq!(changed_parts(&old, &new), ["wm"]);
+        new.audio.sink_volume_pct = 77;
+        new.power.lid_closed = !old.power.lid_closed;
+        assert_eq!(changed_parts(&old, &new), ["audio", "power", "wm"]);
+    }
+
+    #[test]
+    fn a_script_reads_what_it_names_or_else_anything() {
+        for (script, parts) in [
+            ("ui_label(\"hi\")", &[][..]),
+            ("state.system.load", &[]),
+            ("let s = state; s.power.profile", &["power"]),
+            ("state.wm.workspace + state.audio.mic_hot", &["audio", "wm"]),
+            ("for part in state.keys() { }", &["audio", "power", "wm"]),
+        ] {
+            assert_eq!(parts_read(script), parts, "{script}");
+        }
     }
 
     #[test]
