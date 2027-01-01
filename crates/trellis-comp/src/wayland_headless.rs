@@ -146,6 +146,7 @@ mod dialogs;
 mod frame_pacing;
 mod fullscreen;
 mod idle_inhibit;
+mod kept_title;
 mod key_sheet;
 mod keyboard_focus;
 mod layer_shell;
@@ -353,6 +354,8 @@ struct TrackedToplevel {
     sizing: dialogs::Sizing,
     /// Set until it draws, if it came into the tiled layout.
     newcomer: Option<newcomer::Newcomer>,
+    /// Its title from before the reload, until it gives itself another.
+    kept_title: Option<kept_title::KeptTitle>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -506,6 +509,8 @@ pub struct HeadlessWaylandState {
     retired_dmabuf_buffers: Vec<WlBuffer>,
     /// Reload-restored client PIDs mapped to their saved tiling slot, tags, and focus flag.
     pending_restores: HashMap<i32, PendingRestore>,
+    /// What the terminals that are still to open were called, by process.
+    pending_titles: HashMap<i32, kept_title::KeptTitle>,
     /// Reload-restored GUI apps matched by `app_id` (handles apps like Firefox/Brave that fork
     /// through wrapper scripts and connect under a child PID).
     pending_app_restores: Vec<PendingAppRestore>,
@@ -559,7 +564,6 @@ impl HeadlessWaylandState {
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
         let keyboard = Self::add_keyboard(&mut seat, core.config())?;
         let pointer = seat.add_pointer();
-        let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
         let output = create_headless_output(dh, phys_width, phys_height, scale);
 
@@ -585,7 +589,7 @@ impl HeadlessWaylandState {
             xdg_shell_state: XdgShellState::new::<Self>(dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(dh),
             layer_shell_state: WlrLayerShellState::new::<Self>(dh),
-            session_lock_state,
+            session_lock_state: SessionLockManagerState::new::<Self, _>(dh, |_client| true),
             xwayland_shell_state: XWaylandShellState::new::<Self>(dh),
             xwm: None,
             x11_display: None,
@@ -635,6 +639,7 @@ impl HeadlessWaylandState {
             dmabuf_buffers: HashMap::new(),
             retired_dmabuf_buffers: Vec::new(),
             pending_restores: HashMap::new(),
+            pending_titles: HashMap::new(),
             pending_app_restores: Vec::new(),
             ai_windows: ai_windows::AiWindows::default(),
             scene_windows: scene_windows::SceneWindows::default(),
@@ -2124,6 +2129,12 @@ impl HeadlessWaylandState {
             .and_then(|client| client.get_credentials(&self.display_handle).ok())
             .map(|creds| creds.pid);
         let (may_focus, owner) = self.focus_on_map(pid, app_id.as_deref().unwrap_or_default());
+        let mut kept_title = pid.and_then(|pid| self.pending_titles.remove(&pid));
+        let title = kept_title
+            .as_mut()
+            .and_then(|kept| kept.instead_of(title.as_deref()))
+            .map(str::to_owned)
+            .or(title);
         let pending_by_pid = pid.and_then(|pid| self.pending_restores.remove(&pid));
         let pending_restore = pending_by_pid.or_else(|| {
             app_id
@@ -2169,6 +2180,7 @@ impl HeadlessWaylandState {
                 sizing,
                 newcomer: (!self.core.floats(window_id) && !restored_now && !wants_fullscreen)
                     .then(|| newcomer::Newcomer::now(focused_before)),
+                kept_title,
             },
         );
         self.note_size_limits(window_id);
@@ -2384,7 +2396,15 @@ impl HeadlessWaylandState {
         else {
             return;
         };
-        let (title, app_id) = read_toplevel_metadata(surface);
+        let (mut title, app_id) = read_toplevel_metadata(surface);
+        if let Some(tracked) = self.toplevels.get_mut(&surf_id)
+            && let Some(kept) = &mut tracked.kept_title
+        {
+            match kept.instead_of(title.as_deref()) {
+                Some(old) => title = Some(old.to_owned()),
+                None => tracked.kept_title = None,
+            }
+        }
         let (changed, mut relayout) =
             self.core
                 .update_window_metadata(window_id, title, app_id.clone());
@@ -3655,6 +3675,10 @@ impl HeadlessWaylandServer {
                 let cwd = resolve_client_cwd(pid);
                 if session.is_some() || cwd.is_some() {
                     terminals.push(SavedTerminal {
+                        title: session
+                            .is_some()
+                            .then(|| kept_title::to_keep(&summary.title))
+                            .flatten(),
                         cwd: cwd.unwrap_or_else(|| PathBuf::from("/")),
                         tag_mask: summary.tag_mask,
                         focused,
@@ -3730,7 +3754,12 @@ impl HeadlessWaylandServer {
             let restore = i32::try_from(pid)
                 .ok()
                 .and_then(|p| self.state.pending_restores.get(&p).copied());
+            let title = i32::try_from(pid)
+                .ok()
+                .and_then(|p| self.state.pending_titles.get(&p))
+                .map(|kept| kept.title().to_owned());
             terminals.push(SavedTerminal {
+                title,
                 cwd: PathBuf::from("/"),
                 tag_mask: restore.map_or(1, |r| r.tag_mask),
                 focused: restore.is_some_and(|r| r.focused),
@@ -3820,6 +3849,7 @@ impl HeadlessWaylandServer {
         );
         self.state.surface_dirty = true;
         self.state.pending_restores.clear();
+        self.state.pending_titles.clear();
         self.state.pending_app_restores.clear();
         let has_focused_peer =
             ckpt.terminals.iter().any(|t| t.focused) || ckpt.apps.iter().any(|a| a.focused);
@@ -3838,6 +3868,9 @@ impl HeadlessWaylandServer {
             if let Some(pid) = self.spawn_terminal_session(dir, session)
                 && let Ok(pid_i32) = i32::try_from(pid)
             {
+                if session.is_some() {
+                    self.state.keep_title(pid_i32, saved.title.as_ref());
+                }
                 self.state.pending_restores.insert(
                     pid_i32,
                     PendingRestore {
@@ -4629,6 +4662,7 @@ impl HeadlessWaylandServer {
             // a reused PID to fall into.
             if let Ok(pid_i32) = i32::try_from(pid) {
                 let _ = self.state.pending_restores.remove(&pid_i32);
+                let _ = self.state.pending_titles.remove(&pid_i32);
             }
             let was_mapped = self.terminal_mapped.remove(&pid);
             // After a reload checkpoint is saved, sessions belong to the next compositor.

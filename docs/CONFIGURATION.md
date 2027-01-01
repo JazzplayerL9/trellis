@@ -660,7 +660,8 @@ given up on.
 `keep_terminals_on_logout = true` keeps terminals running after you log out and opens them again
 at the next login. It needs `shpool` and `loginctl enable-linger`.
 
-With `shpool` installed, terminals survive a `trellis-reload`. Trellis tells each new one about the
+With `shpool` installed, terminals survive a `trellis-reload`. They keep their titles until the
+program inside sets another. Trellis tells each new one about the
 session (its message bus, Wayland, the desktop's name), so programs started there behave as if
 started from the launcher, and passes on the terminal's `COLORTERM`, without which `ls` prints no
 color in foot. Your `~/.config/shpool/config.toml` still counts and is not changed: a
