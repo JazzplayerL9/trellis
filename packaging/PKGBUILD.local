@@ -1,6 +1,6 @@
 # Maintainer: Trellis Desktop Contributors
 pkgname=trellis-desktop-local
-pkgver=0.1.0.r723.g8529009
+pkgver=0.1.0.r734.g7a07468
 pkgrel=1
 pkgdesc="Exploratory Rust + Wayland living desktop environment (local checkout build)"
 arch=('x86_64' 'aarch64')
@@ -82,6 +82,8 @@ package() {
     install -Dm755 "${target_dir}/trellis-awake" "${pkgdir}/usr/bin/trellis-awake"
     # Warmer screen at night (`trellis-night on|off|pause|warm|toggle|status`).
     install -Dm755 "${target_dir}/trellis-night" "${pkgdir}/usr/bin/trellis-night"
+    # What the pieces of the desktop take, and which are late.
+    install -Dm755 "${target_dir}/trellis-pieces" "${pkgdir}/usr/bin/trellis-pieces"
     # Programs for one kind of work, each on its workspace (`trellis-scene list|start`).
     install -Dm755 "${target_dir}/trellis-scene" "${pkgdir}/usr/bin/trellis-scene"
     # Keeps what was copied when its program closes; only trellis-comp starts it.
