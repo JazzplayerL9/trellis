@@ -470,6 +470,8 @@ impl Harness {
         let mut config = config;
         // These checks compare whole pixels right after a change.
         config.theme.animations = false;
+        // The minute can change between two pictures.
+        "12:00".clone_into(&mut config.bar.clock_format);
         config.theme.corner_radius_px = 0;
         config.rules.push(trellis_proto::config::WindowRuleConfig {
             name: "float-capture-probes".to_owned(),
@@ -666,6 +668,29 @@ fn trusted_tool_captures_a_window_and_the_output_pixel_exact() -> TestResult {
     Ok(())
 }
 
+/// Where two pictures of one size differ: left, top, right, bottom, how many pixels, and the first
+/// one of each.
+fn differing(a: &trellis_shot::Image, b: &trellis_shot::Image) -> Option<String> {
+    let width = usize::try_from(a.width).ok()?.max(1);
+    let pairs = a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4));
+    let places: Vec<_> = pairs
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(n, colors)| (n % width, n / width, colors))
+        .collect();
+    let xs = || places.iter().map(|(x, _, _)| *x);
+    let ys = || places.iter().map(|(_, y, _)| *y);
+    Some(format!(
+        "x {}..={}, y {}..={}, {} pixels, {:?}",
+        xs().min()?,
+        xs().max()?,
+        ys().min()?,
+        ys().max()?,
+        places.len(),
+        places.first()?
+    ))
+}
+
 /// While the desktop is shown (`Super+Ctrl+D`) a screenshot of the output is what is on the
 /// screen, so without the windows, and a window can still be captured by itself, as one on
 /// another tag can. Afterwards both are as before.
@@ -697,9 +722,11 @@ fn an_output_capture_shows_the_desktop_and_a_window_capture_the_window() -> Test
     assert!(h.with_server(|s| s.state().shown_desktop().hides_windows())?);
     let screen = h.shoot(&Target::Output(None))?;
     assert_eq!((screen.width, screen.height), (1280, 800));
-    assert!(
-        screen.rgba == empty.rgba,
-        "something of a window out of view is in the screenshot"
+    assert_eq!(
+        differing(&screen, &empty),
+        None,
+        "something of a window out of view is in the screenshot; the window was at {:?}",
+        win.geometry
     );
     let shot = h.shoot(&Target::Window(win.id))?;
     assert_eq!((shot.width, shot.height), content_size(&win));

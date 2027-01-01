@@ -98,6 +98,7 @@ pub mod cursor;
 pub mod direction;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;
+pub mod hang_watch;
 pub mod headless_render;
 pub mod hold_cycle;
 pub mod hold_gesture;
