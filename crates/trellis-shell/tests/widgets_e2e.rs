@@ -590,7 +590,7 @@ fn a_clock_keeps_time_on_an_idle_desktop_and_a_still_widget_draws_nothing() -> T
     let mut h = Harness::start("clock")?;
     h.add("Still", "ui_label(\"hello\")")?;
     // Runs every second, but always looks the same.
-    h.add("Same", "ui_label(format_time(\"%Y\"))")?;
+    h.add("Same", "refresh_every(1); ui_label(format_time(\"%Y\"))")?;
     h.run()?;
     assert!(wait_until(|| h.commits().is_some_and(|n| n >= 2)));
     thread::sleep(Duration::from_millis(1200));

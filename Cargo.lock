@@ -4214,6 +4214,7 @@ dependencies = [
  "toml",
  "tracing",
  "trellis-proto",
+ "trellis-values",
 ]
 
 [[package]]
@@ -4281,6 +4282,7 @@ dependencies = [
  "trellis-supervisor",
  "trellis-test-support",
  "trellis-tray",
+ "trellis-values",
  "vello_cpu",
  "wayland-client",
  "wayland-protocols",
@@ -4360,6 +4362,10 @@ dependencies = [
  "trellis-test-support",
  "zbus",
 ]
+
+[[package]]
+name = "trellis-values"
+version = "0.1.0"
 
 [[package]]
 name = "trellis-web"

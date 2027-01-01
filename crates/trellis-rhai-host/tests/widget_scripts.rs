@@ -144,7 +144,13 @@ fn mistakes_are_explained_with_their_line() {
 fn a_timer_is_set_only_for_what_needs_one() -> TestResult {
     let refresh = |script: &str| draw(script).map(|o| o.refresh.map(|r| r.as_secs()));
     assert_eq!(refresh("ui_label(state.power.profile)")?, None);
-    assert_eq!(refresh("ui_label(format_time(\"%H:%M\"))")?, Some(1));
+    // A clock runs as often as what it shows changes.
+    assert_eq!(refresh("ui_label(format_time(\"%H:%M\"))")?, Some(60));
+    assert_eq!(refresh("ui_label(clock_time())")?, Some(60));
+    assert_eq!(refresh("ui_label(format_time(\"%H:%M:%S\"))")?, Some(1));
+    assert_eq!(refresh("clock_time(); ui_label(now().hour)")?, Some(1));
+    let both = "ui_label(`${clock_time()} ${state.system.load}`)";
+    assert_eq!(refresh(both)?, Some(2), "the faster of the two");
     assert_eq!(
         refresh("ui_sparkline(\"\", state.system.cpu_history)")?,
         Some(2)

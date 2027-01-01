@@ -46,6 +46,7 @@ trellis-lock.workspace = true
 trellis-notify.workspace = true
 trellis-tray.workspace = true
 trellis-rhai-host = { path = "../trellis-rhai-host" }
+trellis-values.workspace = true
 trellis-sandbox.workspace = true
 vello_cpu.workspace = true
 png.workspace = true

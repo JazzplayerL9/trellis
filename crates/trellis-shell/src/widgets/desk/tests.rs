@@ -812,3 +812,23 @@ fn what_nobody_sees_does_not_run_and_catches_up_when_seen() -> TestResult {
     assert_eq!(f.text(volume_id), "40");
     Ok(())
 }
+
+/// The timers here stand still while the machine sleeps, so a clock without seconds would be
+/// wrong for up to a minute afterwards.
+#[test]
+fn a_clock_without_seconds_runs_every_minute_and_when_the_clock_jumps() -> TestResult {
+    let mut f = Fixture::new("minute")?;
+    let id = f.add("Clock", "ui_label(format_time(\"%H:%M\"))")?;
+    let fixed = f.add("Fixed", "ui_label(\"same\")")?;
+    f.run(0);
+    assert_eq!(f.text(id), "14:30");
+    // It is 14:30:05.250.
+    assert!(f.next().is_some_and(|at| (54_750..54_900).contains(&at)));
+    f.desk.clock_jumped(f.at(1000));
+    assert_eq!(f.next(), Some(1000));
+    assert_eq!(f.desk.due_of(fixed), None, "it does not go by the clock");
+    f.wall += chrono::TimeDelta::hours(2);
+    f.run(1000);
+    assert_eq!(f.text(id), "16:30");
+    Ok(())
+}

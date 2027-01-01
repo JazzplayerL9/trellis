@@ -26,7 +26,6 @@ use serde_json::{Value, json};
 use trellis_proto::config::BarEdge;
 use trellis_proto::widget_tool::{WidgetReply as Reply, WidgetRequest};
 use trellis_proto::{OutputState, Rect, StateSnapshot};
-use trellis_rhai_host::api::state::state_map;
 use trellis_rhai_host::widgets::{StoredWidget, brief};
 use trellis_rhai_host::{
     NewWidget, Origin, RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetStorage, WidgetStore,
@@ -250,7 +249,6 @@ impl Tools {
             sampler.sample();
         }
         let input = WidgetInput {
-            state: state_map(&self.snapshot, sampler.readings()),
             storage,
             ..WidgetInput::new(&self.snapshot, sampler.readings())
         };

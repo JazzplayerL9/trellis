@@ -93,6 +93,7 @@ Later on 2026-12-30, the packages of `66ab0f8` and `939da62`:
 ### Not yet confirmed on hardware
 
 - **Painting only what changed on screen (2027-01-01):** compared with whole frames on the software renderer only. Look for leftovers of windows, menus and the pointer, after waking the screen and after a VT switch as well. `TRELLIS_WHOLE_FRAMES=1` turns it off.
+- **Clock widgets after sleep (2027-01-01):** one without seconds runs every minute, and at once when the wall clock is set or the machine wakes up. Look at one right after opening the lid.
 - **Widgets and the bar rest while nobody can see them (2027-01-01):** on a dark screen, behind a window that says it is opaque, and the bar behind a fullscreen window. They must be right again at once when they come back.
 - The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)
 - Shortcuts for single layouts (`[keys.layouts]`), and `tag_layouts` changed while running

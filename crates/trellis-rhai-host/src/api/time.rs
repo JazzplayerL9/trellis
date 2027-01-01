@@ -11,7 +11,7 @@ use chrono::{
 };
 use rhai::{Dynamic, Map};
 
-use super::{ApiResult, Frame, Registrar, SharedFrame, number_of};
+use super::{ApiResult, ClockPart, Frame, Registrar, SharedFrame, number_of};
 
 /// Longest `format_time` pattern, in bytes.
 const MAX_PATTERN_LEN: usize = 64;
@@ -20,13 +20,13 @@ const MAX_PATTERN_LEN: usize = 64;
 pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     let clock = |frame: &SharedFrame| {
         let frame = frame.clone();
-        move || read_clock(&mut frame.lock())
+        move |part| read_clock(&mut frame.lock(), part)
     };
     let now = clock(frame);
-    add!(r, "now", move || now_map(&now()));
+    add!(r, "now", move || now_map(&now(ClockPart::Second)));
     let now = clock(frame);
     add!(r, "format_time", move |pattern: &str| {
-        format_time(&now(), pattern)
+        format_time(&now(part_shown(pattern)), pattern)
     });
     add!(r, "format_time", |unix: i64, pattern: &str| {
         format_time(&moment(unix)?, pattern)
@@ -34,7 +34,8 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     let shared = frame.clone();
     add!(r, "clock_time", move || {
         let mut frame = shared.lock();
-        format_time(&read_clock(&mut frame), clock_pattern(frame.twelve_hour))
+        let now = read_clock(&mut frame, ClockPart::Minute);
+        format_time(&now, clock_pattern(frame.twelve_hour))
     });
     let shared = frame.clone();
     add!(r, "clock_time", move |unix: i64| {
@@ -42,7 +43,8 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     });
     let now = clock(frame);
     add!(r, "time_at", move |text: &str| -> ApiResult<i64> {
-        let now = now();
+        // Only which day it is.
+        let now = now(ClockPart::Minute);
         Ok(match parse_moment("time_at", text)? {
             Moment::TimeOfDay(time) => local(now.date_naive().and_time(time))?,
             Moment::Date(moment) => local(moment)?,
@@ -51,7 +53,7 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     });
     let now = clock(frame);
     add!(r, "seconds_until", move |text: &str| {
-        seconds_until(&now(), text)
+        seconds_until(&now(ClockPart::Second), text)
     });
     add!(
         r,
@@ -81,9 +83,23 @@ const fn clock_pattern(twelve_hour: bool) -> &'static str {
     if twelve_hour { "%-I:%M %p" } else { "%H:%M" }
 }
 
-const fn read_clock(frame: &mut Frame) -> DateTime<Local> {
-    frame.used_time = true;
+fn read_clock(frame: &mut Frame, part: ClockPart) -> DateTime<Local> {
+    frame.used_time = Some(frame.used_time.map_or(part, |before| before.min(part)));
     frame.now
+}
+
+/// The shortest part of the clock that `pattern` shows, found by trying it out.
+fn part_shown(pattern: &str) -> ClockPart {
+    let at = |nanos| {
+        let time = DateTime::from_timestamp(0, 0)? + chrono::TimeDelta::nanoseconds(nanos);
+        format_time(&time.with_timezone(&Local), pattern).ok()
+    };
+    // Another second, and another part of it.
+    if at(0) == at(1_234_567_891) {
+        ClockPart::Minute
+    } else {
+        ClockPart::Second
+    }
 }
 
 fn now_map(now: &DateTime<Local>) -> Map {
@@ -223,6 +239,16 @@ mod tests {
             .with_ymd_and_hms(2026, 12, 23, 14, 30, 5)
             .earliest()
             .ok_or("no such time")
+    }
+
+    #[test]
+    fn a_pattern_turns_over_as_often_as_what_it_shows() {
+        for pattern in ["%H:%M", "%-I:%M %p", "%A %d %B", "", "%Y"] {
+            assert_eq!(part_shown(pattern), ClockPart::Minute, "{pattern}");
+        }
+        for pattern in ["%H:%M:%S", "%T", "%s", "%c", "%.3f", "%X"] {
+            assert_eq!(part_shown(pattern), ClockPart::Second, "{pattern}");
+        }
     }
 
     #[test]

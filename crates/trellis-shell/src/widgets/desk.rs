@@ -30,13 +30,14 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
 use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
-use trellis_rhai_host::api::state::{changed_parts, parts_read, state_map};
+use trellis_rhai_host::api::state::{groups_read, publish_desktop, publish_machine, state_map};
 use trellis_rhai_host::sandbox::toggled;
 use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::brief;
 use trellis_rhai_host::{
     RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetOutput, WidgetScript, WidgetStore,
 };
+use trellis_values::Values;
 
 use super::alerts::Alerts;
 use super::card::Contents;
@@ -84,7 +85,7 @@ impl Item {
             script: host.compile(&widget.script).map_err(|e| e.to_string()),
             contents: None,
             width: None,
-            reads: parts_read(&widget.script),
+            reads: groups_read(&widget.script),
             due: Some(now),
             missed: false,
             every: None,
@@ -111,6 +112,8 @@ pub struct Desk {
     sampler: Sampler,
     sampled: Option<Instant>,
     snapshot: StateSnapshot,
+    /// What scripts may know, by name and with its age.
+    values: Values,
     /// The widgets, oldest first.
     items: Vec<Item>,
     version: Option<i64>,
@@ -140,12 +143,15 @@ impl Desk {
     /// The widgets in `store`. Nothing is loaded until [`Self::reload`].
     #[must_use]
     pub fn new(store: WidgetStore, sampler: Sampler) -> Self {
+        let mut values = Values::default();
+        publish_desktop(&mut values, &StateSnapshot::default(), Instant::now());
         Self {
             store,
             host: RhaiHost::default(),
             sampler,
             sampled: None,
             snapshot: StateSnapshot::default(),
+            values,
             items: Vec::new(),
             version: None,
             steps: Vec::new(),
@@ -256,10 +262,14 @@ impl Desk {
         // While they are to be hidden nothing runs, so afterwards nothing is up to date.
         let same_privacy =
             snapshot.privacy.hides_content() == self.snapshot.privacy.hides_content();
-        let changed = changed_parts(&self.snapshot, &snapshot);
+        let before = self.values.version();
+        publish_desktop(&mut self.values, &snapshot, now);
         self.snapshot = snapshot;
         for item in &mut self.items {
-            let reads_it = item.reads.iter().any(|part| changed.contains(part));
+            let reads_it = item
+                .reads
+                .iter()
+                .any(|group| self.values.changed(group, before));
             let unsure = !same_privacy && !item.reads.is_empty();
             if (reads_it || unsure || !same_clock) && !item.paused() {
                 let soon = now + STATE_DELAY;
@@ -370,10 +380,10 @@ impl Desk {
             .min()
     }
 
-    fn input(&self, item: &Item, wall: DateTime<Local>) -> WidgetInput {
+    fn input(&self, item: &Item, now: Instant, wall: DateTime<Local>) -> WidgetInput {
         WidgetInput {
             blackout: self.snapshot.privacy.hides_content(),
-            state: state_map(&self.snapshot, self.sampler.readings()),
+            state: state_map(&self.values, now),
             now: wall,
             twelve_hour: is_twelve_hour_clock(&self.snapshot.config.bar.clock_format),
             storage: item.widget.storage.clone(),
@@ -459,8 +469,7 @@ impl Desk {
                 .sampled
                 .is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_GAP)
         {
-            self.sampler.sample();
-            self.sampled = Some(now);
+            self.sample(now);
         }
         for index in 0..self.items.len() {
             let Some(item) = self.items.get(index) else {
@@ -479,6 +488,22 @@ impl Desk {
         }
     }
 
+    fn sample(&mut self, now: Instant) {
+        self.sampler.sample();
+        self.sampled = Some(now);
+        publish_machine(&mut self.values, self.sampler.readings(), now);
+    }
+
+    /// The wall clock was set, or the machine slept, which the timers here do not notice:
+    /// whatever runs by the clock runs now.
+    pub fn clock_jumped(&mut self, now: Instant) {
+        for item in &mut self.items {
+            if item.every.is_some() && !item.paused() {
+                item.due = Some(now);
+            }
+        }
+    }
+
     fn run_one(&mut self, index: usize, now: Instant, wall: DateTime<Local>) {
         let Some(item) = self.items.get(index) else {
             return;
@@ -486,7 +511,7 @@ impl Desk {
         let result = match &item.script {
             Ok(script) => self
                 .host
-                .draw(script, &self.input(item, wall))
+                .draw(script, &self.input(item, now, wall))
                 .map_err(|err| (err.to_string(), is_limit(&err))),
             // It cannot get better until someone changes it.
             Err(why) => Err((why.clone(), true)),
@@ -543,13 +568,20 @@ impl Desk {
         let Some(index) = index.filter(|_| !self.snapshot.privacy.hides_content()) else {
             return;
         };
+        // A click on a widget that runs rarely: its readings may be old by now.
+        let sampled_long_ago = self
+            .sampled
+            .is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_GAP);
+        if sampled_long_ago && self.items.get(index).is_some_and(Item::reads_system) {
+            self.sample(now);
+        }
         let Some(item) = self.items.get(index) else {
             return;
         };
         let result = match (control, &item.script) {
             (Control::Button { action, arg }, Ok(script)) => {
                 self.host
-                    .act(script, &self.input(item, wall), action, arg.as_ref())
+                    .act(script, &self.input(item, now, wall), action, arg.as_ref())
             }
             (Control::Checkbox { key, checked }, _) => toggled(&item.widget.storage, key, *checked),
             _ => return,

@@ -21,6 +21,7 @@ mod gallery;
 
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions, TryLockError};
+use std::os::fd::AsFd as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -30,8 +31,11 @@ use chrono::{DateTime, Local, TimeDelta, Utc};
 use notify::Watcher as _;
 use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::output::{OutputInfo, OutputState};
-use smithay_client_toolkit::reexports::calloop::EventLoop;
 use smithay_client_toolkit::reexports::calloop::channel::{self, Sender};
+use smithay_client_toolkit::reexports::calloop::generic::Generic;
+use smithay_client_toolkit::reexports::calloop::{
+    EventLoop, Interest, LoopHandle, Mode, PostAction,
+};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::QueueHandle;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
@@ -63,6 +67,7 @@ use super::place::{Size, find_room, keep_inside};
 use super::previews::Previews;
 use super::scene::{Area, Control, Look};
 use super::system::Sampler;
+use crate::bar_loop::ClockTimer;
 use crate::gallery::wire::{Act, socket_path};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
@@ -971,6 +976,7 @@ pub fn run_widgets(
             }
         })
         .map_err(|e| WidgetsError::Loop(e.to_string()))?;
+    watch_clock(&event_loop.handle())?;
     spawn_ipc_thread(supervisor_socket, shared, move || {
         let _ = sender.send(Incoming::State);
     });
@@ -980,6 +986,37 @@ pub fn run_widgets(
         event_loop
             .dispatch(wait, &mut app)
             .map_err(|e| WidgetsError::Loop(e.to_string()))?;
+    }
+}
+
+/// Has the widgets that run by the clock run at once when it is set or the machine has slept:
+/// the loop's own timers stand still during sleep.
+fn watch_clock(handle: &LoopHandle<'static, App>) -> Result<(), WidgetsError> {
+    let failed = |why: String| WidgetsError::Loop(why);
+    let mut timer = ClockTimer::new().map_err(|e| failed(e.to_string()))?;
+    set_far(&mut timer);
+    let ready = timer.as_fd().try_clone_to_owned();
+    let ready = ready.map_err(|e| failed(e.to_string()))?;
+    handle
+        .insert_source(
+            Generic::new(ready, Interest::READ, Mode::Level),
+            move |_, _, app| {
+                set_far(&mut timer);
+                app.desk.clock_jumped(Instant::now());
+                Ok(PostAction::Continue)
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| failed(e.to_string()))
+}
+
+/// Sets `timer` for a time that hardly comes: only the clock's jumps matter.
+fn set_far(timer: &mut ClockTimer) {
+    const DAY: i64 = 86_400;
+    for _ in 0..3 {
+        if timer.set(Utc::now().timestamp().saturating_add(DAY)) {
+            return;
+        }
     }
 }
 

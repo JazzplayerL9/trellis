@@ -1,12 +1,16 @@
 //! The read-only `state` variable: a projection of the desktop's State Graph and of the
-//! machine readings the host takes.
+//! machine readings the host takes, both by way of the named values ([`trellis_values`]), which
+//! know how old they are.
 //!
 //! Only what a widget can sensibly show is here. Window lists, health messages and
 //! configuration are left out: a script has no use for them that would justify the exposure.
 //! So are window titles: a web page chooses its own, and a widget could hand it to the AI.
 
+use std::time::{Duration, Instant};
+
 use rhai::{Dynamic, Map};
 use trellis_proto::{BatteryStatus, PowerProfile, StateSnapshot};
+use trellis_values::{Freshness, Lifetime, Value, Values};
 
 /// Most samples kept in each of [`SystemReadings`]' histories.
 pub const MAX_HISTORY: usize = 60;
@@ -37,23 +41,9 @@ pub struct SystemReadings {
     pub temperature_history: Vec<f64>,
 }
 
-fn optional<T: Into<Dynamic>>(value: Option<T>) -> Dynamic {
-    value.map_or(Dynamic::UNIT, Into::into)
-}
-
-fn text(value: Option<&String>) -> Dynamic {
-    value.cloned().unwrap_or_default().into()
-}
-
-fn history(values: &[f64]) -> Dynamic {
-    let skip = values.len().saturating_sub(MAX_HISTORY);
-    values
-        .iter()
-        .skip(skip)
-        .map(|v| Dynamic::from(*v))
-        .collect::<rhai::Array>()
-        .into()
-}
+/// How long a reading of the machine is good. They are taken every few seconds while somebody
+/// wants them; one that is missing for this long comes from a sensor that no longer answers.
+pub const READING_GOOD_FOR: Duration = Duration::from_secs(10);
 
 const fn profile_name(profile: PowerProfile) -> &'static str {
     match profile {
@@ -63,105 +53,144 @@ const fn profile_name(profile: PowerProfile) -> &'static str {
     }
 }
 
-fn count(items: usize) -> Dynamic {
-    i64::try_from(items).unwrap_or(i64::MAX).into()
+fn count(items: usize) -> Value {
+    Value::Whole(i64::try_from(items).unwrap_or(i64::MAX))
 }
 
-fn map<const N: usize>(entries: [(&str, Dynamic); N]) -> Dynamic {
-    entries
-        .into_iter()
-        .map(|(key, value)| (key.into(), value))
-        .collect::<Map>()
-        .into()
-}
-
-fn audio(snapshot: &StateSnapshot) -> Dynamic {
-    let audio = &snapshot.audio;
-    map([
-        ("sink_name", text(audio.default_sink_name.as_ref())),
-        ("sink_volume_pct", i64::from(audio.sink_volume_pct).into()),
-        ("sink_muted", audio.sink_muted.into()),
-        ("mic_hot", audio.is_mic_hot().into()),
-    ])
-}
-
-fn power(snapshot: &StateSnapshot) -> Dynamic {
-    let power = &snapshot.power;
-    let charging = power.battery_status == BatteryStatus::Charging;
-    map([
-        ("battery_pct", optional(power.battery_pct.map(i64::from))),
-        ("charging", charging.into()),
-        ("on_ac_power", power.on_ac_power.into()),
-        ("lid_closed", power.lid_closed.into()),
-        ("profile", profile_name(power.profile).into()),
-    ])
-}
-
-fn wm(snapshot: &StateSnapshot) -> Dynamic {
+/// Puts what scripts may know of the desktop into `values`, as of `now`. Each has the name that
+/// scripts know it by, without `state.`.
+pub fn publish_desktop(values: &mut Values, snapshot: &StateSnapshot, now: Instant) {
+    let StateSnapshot { audio, power, .. } = snapshot;
     let tags = snapshot.wm.outputs.first().map_or(1, |o| o.selected_tags);
     let workspace = tags.trailing_zeros().saturating_add(1).min(9);
-    map([
-        ("output_count", count(snapshot.wm.outputs.len())),
-        ("window_count", count(snapshot.wm.windows.len())),
-        ("workspace", i64::from(workspace).into()),
-    ])
+    let charging = power.battery_status == BatteryStatus::Charging;
+    let battery = power
+        .battery_pct
+        .map_or(Value::Nothing, |pct| Value::Whole(i64::from(pct)));
+    let sink = audio.default_sink_name.clone().unwrap_or_default();
+    let volume = i64::from(audio.sink_volume_pct);
+    for (name, value) in [
+        ("audio.sink_name", Value::Text(sink)),
+        ("audio.sink_volume_pct", Value::Whole(volume)),
+        ("audio.sink_muted", Value::Flag(audio.sink_muted)),
+        ("audio.mic_hot", Value::Flag(audio.is_mic_hot())),
+        ("power.battery_pct", battery),
+        ("power.charging", Value::Flag(charging)),
+        ("power.on_ac_power", Value::Flag(power.on_ac_power)),
+        ("power.lid_closed", Value::Flag(power.lid_closed)),
+        (
+            "power.profile",
+            Value::Text(profile_name(power.profile).to_owned()),
+        ),
+        ("wm.output_count", count(snapshot.wm.outputs.len())),
+        ("wm.window_count", count(snapshot.wm.windows.len())),
+        ("wm.workspace", Value::Whole(i64::from(workspace))),
+    ] {
+        values.set(name, value, Lifetime::UntilChanged, now);
+    }
 }
 
-/// What makes one part of `state`.
-type Part = (&'static str, fn(&StateSnapshot) -> Dynamic);
-
-/// The parts of `state` that come from the desktop, and so can change at any time.
-const PARTS: [Part; 3] = [("audio", audio), ("power", power), ("wm", wm)];
-
-/// The names of the parts of `state` in which a script sees `new` differ from `old`. Most of
-/// what happens on a desktop, such as a window that changes its title, is not among them.
-#[must_use]
-pub fn changed_parts(old: &StateSnapshot, new: &StateSnapshot) -> Vec<&'static str> {
-    // Values of a script cannot be compared, but what they print as can: maps are sorted.
-    let differs = |part: fn(&StateSnapshot) -> Dynamic| {
-        format!("{:?}", part(old)) != format!("{:?}", part(new))
+/// Puts the readings of the machine taken at `now` into `values`. What could not be read keeps
+/// its last value, which gets old.
+pub fn publish_machine(values: &mut Values, system: &SystemReadings, now: Instant) {
+    let number = |value: Option<f64>| value.map(Value::Number);
+    let series = |samples: &[f64]| {
+        let skip = samples.len().saturating_sub(MAX_HISTORY);
+        Some(Value::Series(samples.iter().skip(skip).copied().collect()))
     };
-    let changed = PARTS.into_iter().filter(|(_, part)| differs(*part));
-    changed.map(|(name, _)| name).collect()
+    for (name, value) in [
+        ("system.cpu_pct", number(system.cpu_pct)),
+        ("system.memory_pct", number(system.memory_pct)),
+        ("system.memory_used_gb", number(system.memory_used_gb)),
+        ("system.memory_total_gb", number(system.memory_total_gb)),
+        ("system.temperature_c", number(system.temperature_c)),
+        ("system.load", number(system.load)),
+        ("system.uptime_secs", system.uptime_secs.map(Value::Whole)),
+        ("system.cpu_history", series(&system.cpu_history)),
+        ("system.memory_history", series(&system.memory_history)),
+        (
+            "system.temperature_history",
+            series(&system.temperature_history),
+        ),
+    ] {
+        if let Some(value) = value {
+            values.set(name, value, Lifetime::For(READING_GOOD_FOR), now);
+        }
+    }
 }
 
-/// The names of the parts of `state`, as [`changed_parts`] has them, that `script` may read.
-/// When in doubt that is all of them: a script can go through `state` without naming a part.
+fn to_script(value: &Value) -> Dynamic {
+    match value {
+        Value::Nothing => Dynamic::UNIT,
+        Value::Flag(yes) => (*yes).into(),
+        Value::Whole(number) => (*number).into(),
+        Value::Number(number) => (*number).into(),
+        Value::Text(text) => text.clone().into(),
+        Value::Series(samples) => samples
+            .iter()
+            .map(|v| Dynamic::from(*v))
+            .collect::<rhai::Array>()
+            .into(),
+    }
+}
+
+/// The fields of [`STATE_FIELDS`] as `(group, field)`.
+fn fields() -> impl Iterator<Item = (&'static str, &'static str)> {
+    STATE_FIELDS
+        .iter()
+        .filter_map(|(path, _)| path.strip_prefix("state.")?.split_once('.'))
+}
+
+/// The groups of `state` that come from the desktop, and so can change at any time.
+fn desktop_groups() -> Vec<&'static str> {
+    let mut groups: Vec<_> = fields().map(|(group, _)| group).collect();
+    groups.retain(|group| *group != "system");
+    groups.sort_unstable();
+    groups.dedup();
+    groups
+}
+
+/// The groups of `state` that `script` may read, apart from `system`, which it gets whenever it
+/// runs. When in doubt that is all of them: a script can go through `state` without naming a
+/// group.
 #[must_use]
-pub fn parts_read(script: &str) -> Vec<&'static str> {
+pub fn groups_read(script: &str) -> Vec<&'static str> {
     if !script.contains("state") {
         return Vec::new();
     }
-    let all = || PARTS.into_iter().map(|(name, _)| name);
-    let named: Vec<_> = all().filter(|name| script.contains(name)).collect();
+    let all = desktop_groups();
+    let named: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|name| script.contains(name))
+        .collect();
     if named.is_empty() && !script.contains("system") {
-        return all().collect();
+        return all;
     }
     named
 }
 
-/// The `state` variable for `snapshot` and `system`.
-pub fn state_map(snapshot: &StateSnapshot, system: &SystemReadings) -> Dynamic {
-    map([
-        ("audio", audio(snapshot)),
-        ("power", power(snapshot)),
-        ("wm", wm(snapshot)),
-        (
-            "system",
-            map([
-                ("cpu_pct", optional(system.cpu_pct)),
-                ("memory_pct", optional(system.memory_pct)),
-                ("memory_used_gb", optional(system.memory_used_gb)),
-                ("memory_total_gb", optional(system.memory_total_gb)),
-                ("temperature_c", optional(system.temperature_c)),
-                ("load", optional(system.load)),
-                ("uptime_secs", optional(system.uptime_secs)),
-                ("cpu_history", history(&system.cpu_history)),
-                ("memory_history", history(&system.memory_history)),
-                ("temperature_history", history(&system.temperature_history)),
-            ]),
-        ),
-    ])
+/// The `state` variable made of `values` at `now`. A value that is missing or too old to be
+/// believed is `()`, and a history then empty: nobody should take it for the truth of now.
+pub fn state_map(values: &Values, now: Instant) -> Dynamic {
+    let mut state = Map::new();
+    for (group, field) in fields() {
+        let believed = values
+            .get(&format!("{group}.{field}"))
+            .filter(|entry| entry.freshness(now) == Freshness::Fresh);
+        let value = match believed {
+            Some(entry) => to_script(entry.value()),
+            None if field.ends_with("_history") => rhai::Array::new().into(),
+            None => Dynamic::UNIT,
+        };
+        let fields = state
+            .entry(group.into())
+            .or_insert_with(|| Dynamic::from_map(Map::new()));
+        if let Some(mut fields) = fields.write_lock::<Map>() {
+            fields.insert(field.into(), value);
+        }
+    }
+    state.into()
 }
 
 /// Every field of `state` as `(path, what it is)`, for the reference.
@@ -219,7 +248,14 @@ mod tests {
             focused_title: Some("a page's own words".to_owned()),
             ..trellis_proto::OutputState::default()
         }];
-        let state = state_map(&snapshot, &SystemReadings::default());
+        let (mut values, now) = (Values::default(), Instant::now());
+        publish_desktop(&mut values, &snapshot, now);
+        publish_machine(&mut values, &SystemReadings::default(), now);
+        for (name, _) in values.below("") {
+            let path = format!("state.{name}");
+            assert!(STATE_FIELDS.iter().any(|(p, _)| *p == path), "{path}");
+        }
+        let state = state_map(&values, now);
         assert!(!format!("{state:?}").contains("own words"), "window titles");
         let mut real = Vec::new();
         for (group, fields) in state.cast::<Map>() {
@@ -233,6 +269,17 @@ mod tests {
         assert_eq!(real, listed);
     }
 
+    /// The groups that differ for a script once `new` follows `old`.
+    fn changed(old: &StateSnapshot, new: &StateSnapshot) -> Vec<&'static str> {
+        let (mut values, now) = (Values::default(), Instant::now());
+        publish_desktop(&mut values, old, now);
+        let before = values.version();
+        publish_desktop(&mut values, new, now);
+        let mut groups = desktop_groups();
+        groups.retain(|group| values.changed(group, before));
+        groups
+    }
+
     #[test]
     fn only_what_a_script_sees_counts_as_changed() {
         let old = StateSnapshot {
@@ -242,19 +289,49 @@ mod tests {
             },
             ..StateSnapshot::default()
         };
-        assert_eq!(changed_parts(&old, &old), [""; 0]);
+        assert_eq!(changed(&old, &old), [""; 0]);
         let mut new = old.clone();
         for output in &mut new.wm.outputs {
             output.focused_title = Some("another title".to_owned());
         }
-        assert_eq!(changed_parts(&old, &new), [""; 0], "a title");
+        assert_eq!(changed(&old, &new), [""; 0], "a title");
         for output in &mut new.wm.outputs {
             output.selected_tags = 4;
         }
-        assert_eq!(changed_parts(&old, &new), ["wm"]);
+        assert_eq!(changed(&old, &new), ["wm"]);
         new.audio.sink_volume_pct = 77;
         new.power.lid_closed = !old.power.lid_closed;
-        assert_eq!(changed_parts(&old, &new), ["audio", "power", "wm"]);
+        assert_eq!(changed(&old, &new), ["audio", "power", "wm"]);
+    }
+
+    /// A sensor that no longer answers must not leave a number that looks like one of now.
+    #[test]
+    fn a_reading_that_is_not_renewed_disappears_and_the_others_stay() {
+        let start = Instant::now();
+        let mut values = Values::default();
+        let mut readings = SystemReadings {
+            temperature_c: Some(61.0),
+            load: Some(0.5),
+            temperature_history: vec![60.0, 61.0],
+            ..SystemReadings::default()
+        };
+        publish_machine(&mut values, &readings, start);
+        readings.temperature_c = None;
+        let field = |values: &Values, name: &str, at| {
+            let system = state_map(values, at).cast::<Map>().remove("system");
+            system.and_then(|s| s.cast::<Map>().remove(name))
+        };
+        let soon = start + Duration::from_secs(2);
+        publish_machine(&mut values, &readings, soon);
+        let temperature = |at| field(&values, "temperature_c", at).and_then(|v| v.as_float().ok());
+        assert_eq!(temperature(soon), Some(61.0), "once may happen");
+        let later = start + READING_GOOD_FOR + Duration::from_secs(1);
+        assert_eq!(temperature(later), None);
+        let load = field(&values, "load", later).and_then(|v| v.as_float().ok());
+        assert_eq!(load, Some(0.5));
+        // Nobody measured for a long time: no old curve either.
+        let history = field(&values, "temperature_history", later + READING_GOOD_FOR);
+        assert!(history.is_some_and(|h| h.cast::<rhai::Array>().is_empty()));
     }
 
     #[test]
@@ -266,15 +343,23 @@ mod tests {
             ("state.wm.workspace + state.audio.mic_hot", &["audio", "wm"]),
             ("for part in state.keys() { }", &["audio", "power", "wm"]),
         ] {
-            assert_eq!(parts_read(script), parts, "{script}");
+            assert_eq!(groups_read(script), parts, "{script}");
         }
     }
 
     #[test]
     fn histories_are_bounded_to_the_newest() {
-        let values: Vec<f64> = (0..100_u8).map(f64::from).collect();
-        let kept = history(&values).cast::<rhai::Array>();
-        assert_eq!(kept.len(), MAX_HISTORY);
-        assert_eq!(kept.last().and_then(|v| v.as_float().ok()), Some(99.0));
+        let readings = SystemReadings {
+            cpu_history: (0..100_u8).map(f64::from).collect(),
+            ..SystemReadings::default()
+        };
+        let mut values = Values::default();
+        publish_machine(&mut values, &readings, Instant::now());
+        let newest: Vec<f64> = (40..100_u8).map(f64::from).collect();
+        assert_eq!(newest.len(), MAX_HISTORY);
+        let kept = values
+            .get("system.cpu_history")
+            .map(trellis_values::Entry::value);
+        assert_eq!(kept, Some(&Value::Series(newest)));
     }
 }

@@ -23,10 +23,11 @@ use chrono::{DateTime, Local};
 use rhai::serde::to_dynamic;
 use rhai::{AST, CallFnOptions, Dynamic, Engine, EvalAltResult, Scope};
 use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
+use trellis_values::Values;
 
-use crate::api::state::{SystemReadings, state_map};
+use crate::api::state::{SystemReadings, publish_desktop, publish_machine, state_map};
 use crate::api::ui::node_of;
-use crate::api::{self, Frame, Phase, SharedFrame};
+use crate::api::{self, ClockPart, Frame, Phase, SharedFrame};
 use crate::error::{Result, RhaiHostError};
 use crate::storage::WidgetStorage;
 use crate::ui_tree::UiNode;
@@ -98,9 +99,12 @@ impl WidgetInput {
     /// The input for a widget with nothing stored, at the current time.
     #[must_use]
     pub fn new(snapshot: &StateSnapshot, system: &SystemReadings) -> Self {
+        let (mut values, now) = (Values::default(), Instant::now());
+        publish_desktop(&mut values, snapshot, now);
+        publish_machine(&mut values, system, now);
         Self {
             blackout: snapshot.privacy.hides_content(),
-            state: state_map(snapshot, system),
+            state: state_map(&values, now),
             now: Local::now(),
             twelve_hour: is_twelve_hour_clock(&snapshot.config.bar.clock_format),
             storage: WidgetStorage::default(),
@@ -152,7 +156,12 @@ pub struct WidgetOutput {
 }
 
 /// Refresh interval of a script that reads the clock and names none.
-const CLOCK_REFRESH: Duration = Duration::from_secs(1);
+const fn clock_refresh(shown: ClockPart) -> Duration {
+    Duration::from_secs(match shown {
+        ClockPart::Second => 1,
+        ClockPart::Minute => 60,
+    })
+}
 
 /// Refresh interval of a script that reads the machine and names none.
 const SYSTEM_REFRESH: Duration = Duration::from_secs(2);
@@ -270,12 +279,12 @@ impl RhaiHost {
         let _ = tree.validate_and_count()?;
         check_handlers(&tree, script)?;
         let frame = self.frame.lock();
-        let refresh = match frame.refresh_secs {
-            Some(secs) => Some(Duration::from_secs(u64::from(secs))),
-            None if frame.used_time => Some(CLOCK_REFRESH),
-            None if script.reads_system => Some(SYSTEM_REFRESH),
-            None => None,
-        };
+        let asked = frame
+            .refresh_secs
+            .map(|secs| Duration::from_secs(u64::from(secs)));
+        let clock = frame.used_time.map(clock_refresh);
+        let machine = script.reads_system.then_some(SYSTEM_REFRESH);
+        let refresh = asked.or_else(|| clock.into_iter().chain(machine).min());
         Ok(WidgetOutput {
             tree,
             refresh,
