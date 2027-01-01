@@ -28,11 +28,20 @@ impl Laps {
         }
     }
 
-    /// The round is over: notes its parts in `record`, each of which may take `limit`.
+    /// The round is over: notes its parts in `record`. All of them together may take `limit`; if
+    /// they took longer and none did so alone, the slowest one counts as late.
     pub fn finish(&mut self, record: &mut Record, limit: Duration) {
         self.last = None;
+        let together: Duration = self.parts.iter().map(|(_, took)| *took).sum();
+        let slowest = self.parts.iter().max_by_key(|(_, took)| *took).copied();
         for (name, took) in self.parts.drain(..) {
             record.note(name, took, limit);
+        }
+        if let Some((name, took)) = slowest
+            && together > limit
+            && took <= limit
+        {
+            record.blame(name);
         }
     }
 }
@@ -40,6 +49,26 @@ impl Laps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_slowest_part_is_late_if_only_all_together_took_too_long() {
+        let late = |parts: &[(&'static str, u64)]| {
+            let mut record = Record::default();
+            let mut laps = Laps {
+                last: None,
+                parts: parts
+                    .iter()
+                    .map(|&(name, ms)| (name, Duration::from_millis(ms)))
+                    .collect(),
+            };
+            laps.finish(&mut record, Duration::from_millis(16));
+            let pieces = &record.report().pieces;
+            ["a", "b"].map(|name| pieces.get(name).map_or(0, |piece| piece.late))
+        };
+        assert_eq!(late(&[("a", 7), ("b", 9)]), [0, 0]);
+        assert_eq!(late(&[("a", 8), ("b", 9)]), [0, 1]);
+        assert_eq!(late(&[("a", 20), ("b", 9)]), [1, 0]);
+    }
 
     #[test]
     fn each_part_is_noted_once_and_only_within_a_round() {

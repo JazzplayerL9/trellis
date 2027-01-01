@@ -134,6 +134,17 @@ impl Record {
         self.news = true;
     }
 
+    /// Counts the last run of `piece` as late although it kept its own limit: of several pieces
+    /// that took too long together it was the slowest.
+    pub fn blame(&mut self, piece: &str) {
+        let name = &piece[..piece.floor_char_boundary(MAX_NAME)];
+        if let Some(entry) = self.report.pieces.get_mut(name) {
+            entry.late = entry.late.saturating_add(1);
+            entry.late_at = Some(unix_now());
+            self.news = true;
+        }
+    }
+
     /// Forgets the pieces that `keep` does not want, such as widgets that are gone.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         let before = self.report.pieces.len();
