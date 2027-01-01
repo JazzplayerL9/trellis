@@ -59,6 +59,7 @@ trellis-layout.workspace = true
 trellis-layout-script.workspace = true
 trellis-pointer.workspace = true
 trellis-proto.workspace = true
+trellis-watch.workspace = true
 zbus.workspace = true
 zune-jpeg.workspace = true
 

@@ -140,7 +140,7 @@ place of `Super`:
 
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
-    trellis-clip trellis-night trellis-scene \
+    trellis-clip trellis-night trellis-scene trellis-pieces \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
     trellis-workbench-mcp trellis-printer-link trellis-settings \
     trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
@@ -486,7 +486,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-shot` | Screenshots from the command line. |
 | `trellis-clip` | The clipboard keeper: what was copied stays when its program closes. The session starts it; it also works on any compositor with `ext-data-control-v1`. |
 | `trellis-values` | Named values with their age: whoever measures something sets it, whoever wants it reads the last one and can tell whether it is still good. Knows nothing of Trellis. |
-| `trellis-watch` | A sign of life for the service manager (`sd_notify`), sent from a program's main loop, so that one that hangs is started again. Knows nothing of Trellis. |
+| `trellis-watch` | Counts what each piece of a program takes and how often it was late (`trellis-pieces` shows it), and sends the service manager a sign of life (`sd_notify`) from a program's main loop, so that one that hangs is started again. Knows nothing of Trellis. |
 | `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |
 | `trellis-layout-script` | Layouts written as small scripts, from a folder: for `trellis-layout`, without widgets or a compositor. |
 | `trellis-layout` | The tiling layouts: windows and an area go in, rectangles come out. With the list of layouts, the rule for gaps and an example that draws a layout as text. Works without the rest of Trellis. |

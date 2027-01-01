@@ -1,12 +1,23 @@
 [package]
 name = "trellis-watch"
-description = "Keeps an eye on the pieces of a desktop: a sign of life for the service manager"
+description = "Keeps an eye on the pieces of a desktop: what each takes, which are late, and a sign of life for the service manager"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+
+[[bin]]
+name = "trellis-pieces"
+path = "src/bin/trellis_pieces.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+trellis-test-support.workspace = true
 
 [lints]
 workspace = true

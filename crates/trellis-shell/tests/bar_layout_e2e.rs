@@ -194,6 +194,7 @@ impl Desk {
             backlight_root: dir.join("backlight"),
             text: Some(text),
             bus: ServiceBus::Off,
+            record: None,
         };
         let source = Box::new(Mirror {
             comp: Arc::clone(&comp),

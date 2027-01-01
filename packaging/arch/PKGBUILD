@@ -61,6 +61,7 @@ _programs=(
     trellis-lock
     trellis-mcp
     trellis-night
+    trellis-pieces
     trellis-printer-link
     trellis-rescue-tui
     trellis-safe-shell

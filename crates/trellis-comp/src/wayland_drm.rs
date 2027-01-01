@@ -386,6 +386,7 @@ impl DrmRuntime {
             .state_mut()
             .perf_stats_mut()
             .note_tick(started.elapsed());
+        self.note_round(started);
     }
 
     fn run_frame_tick(&mut self) {
@@ -755,6 +756,9 @@ impl DrmRuntime {
         perf.note_shm_upload(uploaded);
         for (took, painted) in frame_times {
             perf.note_frame(took, painted.submit, painted.pixels);
+            self.perf_log
+                .record
+                .note("one picture", took, perf::FRAME_TIME);
         }
         if unchanged && !drawn {
             perf.note_frame_skipped();

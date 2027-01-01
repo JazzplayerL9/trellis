@@ -4091,6 +4091,7 @@ dependencies = [
  "trellis-proto",
  "trellis-shot",
  "trellis-test-support",
+ "trellis-watch",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
@@ -4372,6 +4373,11 @@ version = "0.1.0"
 [[package]]
 name = "trellis-watch"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "trellis-test-support",
+]
 
 [[package]]
 name = "trellis-web"

@@ -31,6 +31,9 @@ use crate::broker::SupervisorBroker;
 /// Hard maximum byte size buffered for a single `pw-dump` JSON snapshot (4 MiB).
 pub const MAX_PW_DUMP_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
+/// Reading one piece of news should take no longer. The first one, with everything, does.
+const MAX_NEWS_TIME: Duration = Duration::from_millis(5);
+
 /// The two kinds of objects that [`AudioState`] is made of.
 const METADATA: &str = "PipeWire:Interface:Metadata";
 const NODE: &str = "PipeWire:Interface:Node";
@@ -594,7 +597,10 @@ pub async fn stream_pw_dump<R: AsyncRead + Unpin>(
         }
         let text = decode_utf8_chunk(&mut carry, &chunk);
         for frame in framer.push_line(&text) {
-            match tracker.apply_frame(&frame) {
+            let started = Instant::now();
+            let applied = tracker.apply_frame(&frame);
+            broker.note("sound news", started, MAX_NEWS_TIME);
+            match applied {
                 Ok(state) if last_published.as_ref() != Some(&state) => {
                     debug!(?state, "publishing updated PipeWire AudioState");
                     let _ = broker

@@ -1,7 +1,8 @@
 //! Keeps an eye on the pieces of the desktop, so that one that hangs is noticed without anybody
 //! looking.
 //!
-//! [`Watchdog`] tells the service manager that a program's main loop still turns. A service with
+//! [`record::Record`] counts what each piece of a program takes and how often it was late;
+//! `trellis-pieces` shows it. [`Watchdog`] tells the service manager that a program's main loop still turns. A service with
 //! `WatchdogSec=` that falls silent is ended and started again by systemd.
 //!
 //! # Rules
@@ -14,6 +15,9 @@
 //! # Standard
 //! `sd_notify(3)` and `sd_watchdog_enabled(3)`: `WATCHDOG=1` sent to `$NOTIFY_SOCKET`, at half the
 //! time in `$WATCHDOG_USEC`. Written out here, since it is one datagram and needs no library.
+
+pub mod record;
+pub mod table;
 
 use std::ffi::{OsStr, OsString};
 use std::os::linux::net::SocketAddrExt as _;

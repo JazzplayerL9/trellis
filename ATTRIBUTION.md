@@ -735,3 +735,4 @@ No code was copied.
 | :--- | :--- | :--- |
 | **systemd** (`sd_notify(3)`, `sd_watchdog_enabled(3)`, `systemd.service(5)`) | documentation | The protocol: `WATCHDOG=1` to `$NOTIFY_SOCKET`, at half of `$WATCHDOG_USEC`, only if `$WATCHDOG_PID` is this process. |
 | **KWin** (`src/watchdog.cpp`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read and compared: a timer in the main loop sends the sign at half the time. Followed; for the supervisor its state has to be readable too. |
+| **Hyprland** (`src/debug/Overlay.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | Read and compared: average and spread of the time per frame, per render and per animation tick. Averages and the longest run are kept here too, for every piece; not followed is the overlay, which has to be drawn. |

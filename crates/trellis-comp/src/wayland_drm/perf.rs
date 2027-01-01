@@ -5,13 +5,19 @@
 //! session runs.
 //! The counters themselves are always kept: they cost a few additions per tick.
 
+use std::time::{Duration, Instant};
+
 use tracing::info;
+use trellis_proto::runtime_paths::pieces_file;
+use trellis_watch::record::Record;
 
 use super::DrmRuntime;
 use crate::perf_stats::{PERF_LOG_ENV, perf_log_enabled};
 
 /// While this file is in the runtime directory, the counters are logged.
 const SWITCH_FILE: &str = "trellis-perf-log";
+/// A piece that takes longer than this loses a picture on a screen with 60 of them a second.
+pub(super) const FRAME_TIME: Duration = Duration::from_micros(16_667);
 /// Seconds between two `trellis_perf` lines.
 const REPORT_EVERY_SECS: u8 = 10;
 
@@ -20,6 +26,8 @@ const REPORT_EVERY_SECS: u8 = 10;
 pub(super) struct PerfLog {
     enabled: bool,
     seconds: u8,
+    /// What the compositor's pieces take, for `trellis-pieces`.
+    pub(super) record: Record,
 }
 
 impl PerfLog {
@@ -28,6 +36,7 @@ impl PerfLog {
         Self {
             enabled: perf_log_enabled(std::env::var(PERF_LOG_ENV).ok().as_deref()),
             seconds: 0,
+            record: Record::new(pieces_file("compositor")),
         }
     }
 
@@ -48,6 +57,16 @@ impl PerfLog {
 }
 
 impl DrmRuntime {
+    /// One round of the loop that began at `started` is over.
+    pub(super) fn note_round(&mut self, started: Instant) {
+        let now = Instant::now();
+        let took = now.saturating_duration_since(started);
+        self.perf_log
+            .record
+            .note("one round of everything", took, FRAME_TIME);
+        self.perf_log.record.tend(now);
+    }
+
     /// Once a second: logs and resets the counters when ten seconds are over.
     pub(super) fn report_perf(&mut self) {
         if self
@@ -71,7 +90,7 @@ mod tests {
 
         let mut on = PerfLog {
             enabled: true,
-            seconds: 0,
+            ..PerfLog::default()
         };
         let fired: Vec<bool> = (0..20).map(|_| on.second_passed(false)).collect();
         let at: Vec<usize> = fired

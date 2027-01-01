@@ -1,7 +1,7 @@
 //! Binary entrypoint for `trellis-supervisor`.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use tracing::{info, warn};
@@ -10,6 +10,7 @@ use trellis_proto::TrellisConfig;
 use trellis_proto::ai_actions::ACTION_LOG_DIR;
 use trellis_proto::ai_web_config::AiWebConfig;
 use trellis_proto::desktop_apps::application_dirs;
+use trellis_proto::runtime_paths::pieces_file;
 use trellis_proto::xdg::{BaseDir, trellis_path};
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
 use trellis_supervisor::ai_status::spawn_ai_status;
@@ -23,6 +24,7 @@ use trellis_supervisor::watcher::{
     default_config_path, default_socket_path, load_or_create_default_config, spawn_config_watcher,
 };
 use trellis_watch::Watchdog;
+use trellis_watch::record::Record;
 
 /// Command-line flags for `trellis-supervisor`.
 #[derive(Debug, Parser)]
@@ -49,11 +51,16 @@ struct Cli {
     no_pipewire: bool,
 }
 
+/// Longer than this, and everybody who asks the supervisor something notices.
+const MAX_ANSWER_TIME: Duration = Duration::from_millis(50);
+
 /// Tells the service manager that the broker still answers: a lock that never comes free is as bad
 /// as a loop that stands still.
 async fn vouch(mut watchdog: Watchdog, broker: SupervisorBroker) {
     while let Some(every) = watchdog.every() {
+        let started = Instant::now();
         let _ = broker.is_privacy_active().await;
+        broker.note("answering", started, MAX_ANSWER_TIME);
         let _ = watchdog.alive(Instant::now());
         tokio::time::sleep(every).await;
     }
@@ -94,7 +101,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Commands the user approves run in their home folder.
     let home = std::env::var("HOME").ok();
-    let mut broker = SupervisorBroker::new(initial_config);
+    let record = Record::new(pieces_file("supervisor"));
+    let mut broker = SupervisorBroker::new(initial_config).with_record(record);
     if let Some(dir) = trellis_path(BaseDir::State, ACTION_LOG_DIR) {
         broker = broker.with_actions(
             ActionDesk::with_log(ActionLog::new(dir))
