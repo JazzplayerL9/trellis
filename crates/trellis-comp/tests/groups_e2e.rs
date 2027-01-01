@@ -13,6 +13,7 @@ use scene_support::{BLUE, GREEN, RED, Scene, TestResult, Window, check, expect_f
 use smithay::backend::input::{AxisSource, ButtonState};
 use trellis_comp::reload::{ReloadCheckpoint, SavedGuiApp};
 use trellis_comp::scroll::{Scroll, ScrollStep};
+use trellis_comp::wayland_headless::NodeKind;
 use trellis_comp::{CompositorCore, KeyModifiers, KeySymbol};
 use trellis_proto::{Rect, TrellisConfig};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::State;
@@ -481,4 +482,55 @@ fn a_tile_dropped_on_the_tabs_becomes_one() -> TestResult {
     let now = tab_names(&scene, "left")?;
     check(now == ["right", "left", "third"], format!("{now:?}"))?;
     check(listed(&scene)? == ["left"], "not one tile")
+}
+
+/// The place the outline shows, and whether it is above every floating window.
+fn outline(scene: &Scene) -> Result<Option<(Rect, bool)>, Box<dyn std::error::Error>> {
+    let server = scene.server()?;
+    let drawn: Vec<_> = server
+        .state()
+        .scene()
+        .iter()
+        .map(|node| (node.kind, node.border.as_ref().map(|border| border.rect)))
+        .collect();
+    drop(server);
+    let place = |kind| drawn.iter().rposition(|node| node.0 == kind);
+    let above = place(NodeKind::Landing) > place(NodeKind::Floating);
+    let landing = drawn.iter().find(|node| node.0 == NodeKind::Landing);
+    Ok(landing.and_then(|node| node.1).map(|rect| (rect, above)))
+}
+
+#[test]
+fn a_floating_window_let_go_of_on_the_tabs_becomes_one() -> TestResult {
+    let mut scene = start("group-drop-floating")?;
+    let (_left, _right, _third, tile) = tabbed(&mut scene)?;
+    let loose = scene.open("loose")?;
+    scene.answer(&loose, YELLOW)?;
+    {
+        let mut server = scene.server()?;
+        let core = &mut server.state_mut().core;
+        let id = core.focused_window_id().ok_or("no focus")?;
+        let floats = core.lift_tab(id) && core.toggle_floating();
+        drop(server);
+        check(floats, "not floating")?;
+    }
+    scene.roundtrip()?;
+    let frame = scene.geometry("loose")?;
+    let [first, _] = two_tabs(tile)?;
+    let held = (frame.x + 40, frame.y + 40);
+    pointer(&mut scene, held)?;
+    scene.server()?.inject_evdev_key(125, true)?;
+    left(&mut scene, ButtonState::Pressed)?;
+    pointer(&mut scene, (held.0 + 30, held.1 + 30))?;
+    check(outline(&scene)?.is_none(), "an outline away from tabs")?;
+    pointer(&mut scene, (first.0 + 200, first.1))?;
+    let (place, above) = outline(&scene)?.ok_or("no outline on the tabs")?;
+    check(above, "the window hides the outline")?;
+    check(place.width < tile.width / 2, format!("{place:?}"))?;
+    left(&mut scene, ButtonState::Released)?;
+    scene.server()?.inject_evdev_key(125, false)?;
+    let now = tab_names(&scene, "loose")?;
+    check(now == ["right", "loose", "third"], format!("{now:?}"))?;
+    check(!scene.server()?.state().is_dragging(), "still held")?;
+    check(outline(&scene)?.is_none(), "an outline is left")
 }

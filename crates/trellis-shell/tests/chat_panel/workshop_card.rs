@@ -35,11 +35,15 @@ fn ask(desk: &Desk, call: WorkshopCall) -> JoinHandle<Result<Heard, std::io::Err
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        for _ in 0..100 {
+        for _ in 0..50 {
             let heard = runtime.block_on(ask_user(&socket, token.clone(), call.clone()));
             match heard {
                 Err(e) if e.code == ActionErrorCode::Unsupported => {
-                    thread::sleep(Duration::from_millis(50));
+                    thread::sleep(Duration::from_millis(200));
+                }
+                // Every try counts as an action, and a slow machine needs many.
+                Err(e) if e.code == ActionErrorCode::RateLimited => {
+                    thread::sleep(Duration::from_secs(1));
                 }
                 heard => return Ok(heard),
             }

@@ -176,7 +176,11 @@ fn a_folder_swapped_for_a_link_wins_no_race() -> TestResult {
                 let _ = std::fs::rename(&real, &parked);
                 let _ = symlink(&outside, &real);
                 let _ = std::fs::remove_file(&real);
-                let _ = std::fs::rename(&parked, &real);
+                if std::fs::rename(&parked, &real).is_err() {
+                    // `create` made the missing folder anew. Left there, it would end the race.
+                    let _ = std::fs::remove_dir_all(&real);
+                    let _ = std::fs::rename(&parked, &real);
+                }
             }
         }
     });

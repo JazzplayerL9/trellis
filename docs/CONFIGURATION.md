@@ -316,8 +316,8 @@ Hold `Super` and drag anywhere in a window.
 
 | | Left button | Right button |
 | :-- | :-- | :-- |
-| Floating window | Moves it. It sticks to the edges of the screen and the bar. | Resizes it at the nearest corner; near the middle of a side, only that side. |
-| Tiled window | Swaps it with the tile you drag it onto. With a group, once you let go; on the tabs of the group it becomes one of them. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
+| Floating window | Moves it. It sticks to the edges of the screen and the bar. Let go with the pointer on the tabs of a group, it becomes one of them. | Resizes it at the nearest corner; near the middle of a side, only that side. |
+| Tiled window | Swaps it with the tile you drag it onto. With a group, once you let go; on the tabs of the group it becomes one of them, with all its own if it is a group. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
 
 A tiled window stays tiled. While you drag it, an outline shows the place it gets when you let
 go. A tab dragged off its strip, without `Super`, takes its window out of the group in the same

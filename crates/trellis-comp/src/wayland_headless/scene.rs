@@ -254,12 +254,16 @@ impl HeadlessWaylandState {
         self.leaving_nodes(&wm, &look, false, &mut nodes);
         self.ghost_nodes(&wm, &look, |id| cover != Some(id), &mut nodes);
         self.window_nodes(&wm, &look, |w| !w.floating && !is_cover(w), &mut nodes);
-        nodes.extend(self.landing_node(&look));
+        let mut landing = self.landing_node(&look);
+        if !self.moves_floating() {
+            nodes.extend(landing.take());
+        }
         if cover.is_none() {
             self.leaving_nodes(&wm, &look, true, &mut nodes);
         }
         let below = |w: &WindowSummary| w.floating && !is_cover(w) && !rose(w);
         self.window_nodes(&wm, &look, below, &mut nodes);
+        nodes.extend(landing);
         nodes.extend(self.bar_node());
         let mut layers = self.layer_nodes(true);
         if cover.is_some() {
