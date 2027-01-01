@@ -398,6 +398,39 @@ tag = 9                         # 1 to 9
 # floating = true
 # sticky = true                 # on every tag
 # scratchpad = "terminal"       # Super+Shift+Enter shows and hides the slot named "terminal"
+# size = [400, "60%"]           # width, height: pixels, or a part of the screen
+# place = "bottom-right"        # or center, top, left, top-left, …, or [x, y] in pixels
+# slot = "master"               # the large tile; "side" for a place beside it
+# share = 2.0                   # twice the space of its neighbours in a row or column
+# tabs = true                   # a tab of the other windows of this rule; false: never a tab
+# output = "HDMI-A-1"           # the screen, by its connector
+```
+
+A rule holds when a window opens. After that you move and resize the window as you like. If
+several rules match, the later one wins, setting by setting.
+
+- `size` and `place` are for floating windows (`floating = true`). A tiled window gets them when
+  you make it float. The dialogs of a program are not affected.
+- `slot = "master"`: windows that open later go behind it. `slot = "side"`: alone on a workspace
+  the window has all of it, and makes room for the next one.
+- `tabs = true`: the second window of the rule on a workspace makes a group with the first.
+- `output`: without that screen the window opens on the one in use, and moves over when the
+  screen is connected.
+
+The calculator always at the lower right, and terminals always as tabs:
+
+```toml
+[[rules]]
+name = "calculator"
+app_id_regex = "calculator|kcalc"
+floating = true
+size = [400, 560]
+place = "bottom-right"
+
+[[rules]]
+name = "terminals"
+app_id_regex = "^foot$"
+tabs = true
 ```
 
 The default rules float picture-in-picture windows, the terminal launcher, the note popup, the

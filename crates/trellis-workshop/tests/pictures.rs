@@ -225,11 +225,8 @@ impl Harness {
         config.rules.push(trellis_proto::config::WindowRuleConfig {
             name: "float-workshop-probes".to_owned(),
             app_id_regex: Some("^probe-".to_owned()),
-            title_regex: None,
-            tag: None,
             floating: Some(true),
-            sticky: None,
-            scratchpad: None,
+            ..trellis_proto::config::WindowRuleConfig::default()
         });
         let mut server = HeadlessWaylandServer::bind_in_dir(&dir, DISPLAY, config, 1280, 800)?;
         let capture_socket = server.enable_capture_socket()?;

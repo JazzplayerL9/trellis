@@ -36,11 +36,8 @@ fn config(animations: bool) -> TrellisConfig {
     config.rules.push(WindowRuleConfig {
         name: "float".to_owned(),
         app_id_regex: Some("^float".to_owned()),
-        title_regex: None,
-        tag: None,
         floating: Some(true),
-        sticky: None,
-        scratchpad: None,
+        ..WindowRuleConfig::default()
     });
     config
 }

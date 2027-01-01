@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use trellis_layout::Registry;
 use trellis_proto::config::TilingConfig;
+use trellis_proto::window_place::TileSlot;
 use trellis_proto::{
     LayoutId, OutputState, ProtoError, Rect, ShowDesktop, TrellisConfig, WindowSummary, WmState,
 };
@@ -27,6 +28,7 @@ mod floating;
 mod fullscreen;
 mod groups;
 mod layouts;
+mod rule_place;
 mod scene_place;
 mod show_desktop;
 mod window_keys;
@@ -168,8 +170,8 @@ struct ManagedWindow {
     least: (u32, u32),
     /// The greatest size of the frame, `0` for none.
     most: (u32, u32),
-    /// The scene it came with gave it the master area; see [`scene_place`].
-    scene_master: bool,
+    /// The tile a scene ([`scene_place`]) or a rule ([`rule_place`]) gave it.
+    slot: Option<TileSlot>,
     scratchpad: Option<ScratchpadSlot>,
     /// If `Some(child_id)`, this terminal is currently swallowed by `child_id`.
     swallowed_by: Option<u64>,
@@ -402,9 +404,12 @@ impl CompositorCore {
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.saturating_add(1);
 
-        let output_name = self
-            .focused_output
+        let decision = self.rules.evaluate(&spec.app_id, &spec.title, spec.kind);
+        let named = decision.output.clone();
+        let output_name = named
             .clone()
+            .filter(|name| self.outputs.contains_key(name))
+            .or_else(|| self.focused_output.clone())
             .or_else(|| self.outputs.keys().next().cloned())
             .unwrap_or_else(|| "default".to_owned());
 
@@ -421,24 +426,13 @@ impl CompositorCore {
             |o| (o.selected_tags, self.work_area_for(o.geometry, o.insets)),
         );
 
-        let decision = self.rules.evaluate(&spec.app_id, &spec.title, spec.kind);
-
         let tags = decision.tag_override.unwrap_or(selected_tags);
         if tags.intersects(selected_tags) {
             // A window that opens in view is seen, among the others and with their focus
             // rules, whether or not it takes the focus itself.
             let _ = self.end_show_desktop(&output_name);
         }
-        let geometry = if decision.floating && decision.center_on_map {
-            center_rect(work_area, spec.initial_size.0, spec.initial_size.1)
-        } else {
-            Rect {
-                x: work_area.x,
-                y: work_area.y,
-                width: spec.initial_size.0,
-                height: spec.initial_size.1,
-            }
-        };
+        let (geometry, by_rule) = self.opening_frame(&decision, &spec, work_area);
 
         // Handle terminal window swallowing if enabled and parent terminal exists.
         let swallows_terminal = if self.config.tiling.enable_window_swallowing
@@ -457,24 +451,28 @@ impl CompositorCore {
 
         let output_name_for_focus = output_name.clone();
         let behind_tab = swallows_terminal.is_some_and(|terminal| self.is_behind_tab(terminal));
+        let slot = decision
+            .slot
+            .filter(|_| spec.kind != WindowKind::DialogOrModal && !decision.floating);
         let win = ManagedWindow {
             id,
             app_id: spec.app_id,
             title: spec.title,
             output: output_name.clone(),
-            origin_output: output_name,
+            // A screen that is not there yet gets it when it is connected.
+            origin_output: named.unwrap_or(output_name),
             tags,
             floating: decision.floating,
-            free_place: None,
+            free_place: by_rule,
             urgent: false,
             geometry,
             windowed: None,
             above_fullscreen: false,
             has_drawn,
-            weight: 1.0,
+            weight: decision.share.unwrap_or(1.0),
             least: (0, 0),
             most: (0, 0),
-            scene_master: false,
+            slot,
             scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
                 name,
                 visible: true,
@@ -519,14 +517,19 @@ impl CompositorCore {
                 .get(&win.output)
                 .map(|o| self.work_area_for(o.geometry, o.insets))
         });
-        let (Some(win), Some(area)) = (self.windows.get_mut(&id), work) else {
+        let Some((app_id, area)) = self.windows.get(&id).map(|win| &win.app_id).zip(work) else {
+            return false;
+        };
+        let (float_w, float_h) = late_float_size(app_id);
+        let centered = self
+            .frame_by_rules(id, (float_w, float_h))
+            .unwrap_or_else(|| center_rect(area, float_w, float_h));
+        let Some(win) = self.windows.get_mut(&id) else {
             return false;
         };
         if !win.floating || win.is_fullscreen() {
             return false;
         }
-        let (float_w, float_h) = late_float_size(&win.app_id);
-        let centered = center_rect(area, float_w, float_h);
         let changed = win.geometry != centered;
         win.geometry = centered;
         changed
@@ -623,11 +626,13 @@ impl CompositorCore {
                     .map(|o| self.work_area_for(o.geometry, o.insets));
                 // It joined a group before anyone knew.
                 self.take_out_dialog(id);
+                let size = late_float_size(&cur_app_id);
+                let by_rule = self.frame_by_rules(id, size);
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.floating = true;
                     if let Some(area) = work {
-                        let (float_w, float_h) = late_float_size(&cur_app_id);
-                        win.set_windowed_geometry(center_rect(area, float_w, float_h));
+                        let frame = by_rule.unwrap_or_else(|| center_rect(area, size.0, size.1));
+                        win.set_windowed_geometry(frame);
                     }
                     needs_relayout = true;
                 }
@@ -1463,11 +1468,8 @@ mod tests {
         cfg.rules.push(WindowRuleConfig {
             name: "btop-scratch".to_owned(),
             app_id_regex: Some("^btop2$".to_owned()),
-            title_regex: None,
-            tag: None,
-            floating: None,
-            sticky: None,
             scratchpad: Some("btop2".to_owned()),
+            ..WindowRuleConfig::default()
         });
         let mut core = CompositorCore::new(cfg)?;
         core.connect_output(
@@ -1506,11 +1508,8 @@ mod tests {
         cfg.rules.push(WindowRuleConfig {
             name: "mail-to-tag-3".to_owned(),
             app_id_regex: Some("^mail$".to_owned()),
-            title_regex: None,
             tag: Some(3),
-            floating: None,
-            sticky: None,
-            scratchpad: None,
+            ..WindowRuleConfig::default()
         });
         core = CompositorCore::new(cfg)?;
         core.connect_output(
@@ -2173,10 +2172,8 @@ mod tests {
             name: name.to_owned(),
             app_id_regex: app.map(str::to_owned),
             title_regex: title.map(str::to_owned),
-            tag: None,
             floating: Some(true),
-            sticky: None,
-            scratchpad: None,
+            ..WindowRuleConfig::default()
         }
     }
 

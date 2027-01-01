@@ -302,11 +302,8 @@ fn a_window_that_opens_on_another_tag_does_not_end_it() -> Result<(), ProtoError
     config.rules.push(WindowRuleConfig {
         name: "elsewhere".to_owned(),
         app_id_regex: Some("^mail$".to_owned()),
-        title_regex: None,
-        sticky: None,
-        floating: None,
-        scratchpad: None,
         tag: Some(4),
+        ..WindowRuleConfig::default()
     });
     let mut core = CompositorCore::new(config)?;
     core.connect_output(OUT, SCREEN);
@@ -460,11 +457,9 @@ fn showing_a_scratchpad_ends_it() -> Result<(), ProtoError> {
     config.rules.push(WindowRuleConfig {
         name: "pad".to_owned(),
         app_id_regex: Some("^pad$".to_owned()),
-        title_regex: None,
-        sticky: None,
         floating: Some(true),
         scratchpad: Some("terminal".to_owned()),
-        tag: None,
+        ..WindowRuleConfig::default()
     });
     let mut core = CompositorCore::new(config)?;
     core.connect_output(OUT, SCREEN);

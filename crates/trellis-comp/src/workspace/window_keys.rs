@@ -524,7 +524,10 @@ impl CompositorCore {
     pub(super) fn place_in_tiling_order(&mut self, id: u64) {
         let end = self.window_order.len();
         let slot = self.new_window_slot(id).unwrap_or(end);
-        let slot = slot.max(self.slot_behind_scene_master(id)).min(end);
+        let slot = self
+            .slot_by_rules(id, slot)
+            .max(self.slot_behind_scene_master(id))
+            .min(end);
         self.window_order.insert(slot, id);
     }
 

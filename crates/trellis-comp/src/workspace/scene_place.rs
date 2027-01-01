@@ -7,6 +7,7 @@
 
 use trellis_proto::LayoutId;
 use trellis_proto::ai_actions::WindowMove;
+use trellis_proto::window_place::TileSlot;
 
 use super::CompositorCore;
 use crate::tags::TagMask;
@@ -50,7 +51,7 @@ impl CompositorCore {
     /// Whether window `id` keeps the master area once it has it.
     pub fn keep_as_master(&mut self, id: u64, keep: bool) {
         if let Some(win) = self.windows.get_mut(&id) {
-            win.scene_master = keep;
+            win.slot = keep.then_some(TileSlot::Master);
         }
     }
 
@@ -58,7 +59,11 @@ impl CompositorCore {
     /// where it is.
     pub(super) fn slot_behind_scene_master(&self, id: u64) -> usize {
         self.first_tiled_peer(id)
-            .filter(|first| self.windows.get(first).is_some_and(|win| win.scene_master))
+            .filter(|first| {
+                self.windows
+                    .get(first)
+                    .is_some_and(|win| win.slot == Some(TileSlot::Master))
+            })
             .and_then(|first| self.window_order.iter().position(|&w| w == first))
             .map_or(0, |at| at.saturating_add(1))
     }

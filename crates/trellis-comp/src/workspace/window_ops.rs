@@ -84,7 +84,7 @@ impl CompositorCore {
 
     /// The tiled windows on `id`'s output sharing a tag with it, in tiling order; includes
     /// `id` itself when it is tiled.
-    fn tiled_peers(&self, id: u64) -> Vec<u64> {
+    pub(super) fn tiled_peers(&self, id: u64) -> Vec<u64> {
         let Some(win) = self.windows.get(&id) else {
             return Vec::new();
         };

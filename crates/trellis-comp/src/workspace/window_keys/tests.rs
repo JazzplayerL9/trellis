@@ -950,11 +950,8 @@ fn windows_that_are_not_tiled_when_they_open_go_to_the_end_whatever_is_set()
         config.rules.push(WindowRuleConfig {
             name: "pad".to_owned(),
             app_id_regex: Some("^pad$".to_owned()),
-            title_regex: None,
-            tag: None,
-            floating: None,
-            sticky: None,
             scratchpad: Some("pad".to_owned()),
+            ..WindowRuleConfig::default()
         });
         let mut core = core_with(config)?;
         let a = open(&mut core);
@@ -989,11 +986,8 @@ fn a_rule_that_sends_a_window_to_a_tag_still_does_and_it_leads_there_as_master()
     config.rules.push(WindowRuleConfig {
         name: "mail".to_owned(),
         app_id_regex: Some("^mail$".to_owned()),
-        title_regex: None,
         tag: Some(3),
-        floating: None,
-        sticky: None,
-        scratchpad: None,
+        ..WindowRuleConfig::default()
     });
     let mut core = core_with(config)?;
     let a = open(&mut core);

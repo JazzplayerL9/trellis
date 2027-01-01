@@ -157,12 +157,9 @@ impl Fixture {
         config.theme.corner_radius_px = 0;
         config.rules.push(WindowRuleConfig {
             name: "float the sized window".to_owned(),
-            app_id_regex: None,
             title_regex: Some("trellis-sized".to_owned()),
-            tag: None,
             floating: Some(true),
-            sticky: None,
-            scratchpad: None,
+            ..WindowRuleConfig::default()
         });
         let mut server = HeadlessWaylandServer::bind_in_dir(
             &runtime_dir,
