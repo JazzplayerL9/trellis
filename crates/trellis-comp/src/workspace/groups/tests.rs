@@ -388,11 +388,8 @@ fn a_tab_that_a_rule_floats_later_leaves_the_group() -> Result<(), ProtoError> {
     config.rules.push(trellis_proto::config::WindowRuleConfig {
         name: "late".to_owned(),
         app_id_regex: Some("^late$".to_owned()),
-        title_regex: None,
-        tag: None,
         floating: Some(true),
-        sticky: None,
-        scratchpad: None,
+        ..trellis_proto::config::WindowRuleConfig::default()
     });
     let mut core = CompositorCore::new(config)?;
     core.connect_output("one", SCREEN);

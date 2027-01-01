@@ -128,6 +128,16 @@ Surveyed 2026-12-23 per Rule #5 from the upstream sources before writing `crates
 | **sway** (`sway/desktop/xdg_shell.c`: `wants_floating`, `handle_commit`) and **GTK** 3 (`gdkwindow-wayland.c`: size limits sent with the first buffer) | MIT / LGPL-2.1-or-later *(behavior reference only; zero code copied)* | A toplevel floats if it names a parent or if its least and greatest width or height are the same; a floating one chooses its size and its frame follows later changes. sway decides when the first buffer arrives; Trellis maps earlier, so it looks again until then. |
 | **Niri** (`src/handlers/xdg_shell.rs`: `unmapped_windows`, `send_initial_configure`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | New toplevels wait outside the layout as "unmapped"; window rules are resolved and the first configure sent only after the initial commit. Trellis follows the same order (and, like niri, sizes the first configure from the real layout). |
 
+## Where window rules put a window (`trellis-comp`, 2026-12-31)
+
+Surveyed per Rule #0 before writing `workspace/rule_place.rs` and `trellis_proto::window_place`. No code was copied.
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **KWin** (`src/rules.h`, `src/rules.cpp`: `SetRule`, `checkGeometrySafe`, `checkPositionSafe`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | "Apply initially": a place or size holds when the window opens and is the user's afterwards. A position on a screen that is not there is ignored. |
+| **Hyprland** (`src/desktop/rule/windowRule/`: static effects `move`, `size`, `center`, `monitor`, `group`; `WindowGroupMembership.cpp`) | BSD-3-Clause *(behavior reference only; zero code copied)* | Which things a rule can say; rules for groups, including one that keeps a window out of them; the later rule wins for each effect, and a place replaces "centred". |
+| **Awesome** (`lib/ruled/client.lua`: `add_rule_source`, `high_priority_properties`, `geometry`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | What a program is started with comes before the rules; in Trellis that is a scene. Screen and tag are settled before the geometry. |
+
 ## The AI loop: `trellis-ai` and `trellis-desktop-mcp` (2026-12-23)
 
 | Project / Specification | Upstream License | What Inspired Trellis |

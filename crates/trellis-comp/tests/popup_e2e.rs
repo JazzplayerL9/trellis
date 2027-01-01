@@ -551,11 +551,8 @@ fn overlapping_floating_windows_paint_and_focus_the_same_topmost_window() -> Tes
     config.rules.push(trellis_proto::config::WindowRuleConfig {
         name: "float-probes".to_owned(),
         app_id_regex: Some("^stack-".to_owned()),
-        title_regex: None,
-        tag: None,
         floating: Some(true),
-        sticky: None,
-        scratchpad: None,
+        ..trellis_proto::config::WindowRuleConfig::default()
     });
     let server =
         HeadlessWaylandServer::bind_in_dir(&dir, "wayland-trellis-stack-0", config, 1280, 800)?;

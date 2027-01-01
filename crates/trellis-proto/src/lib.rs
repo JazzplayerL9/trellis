@@ -112,6 +112,7 @@ pub mod tool_lifecycle;
 pub mod trusted_folders;
 pub mod web;
 pub mod widget_tool;
+pub mod window_place;
 pub mod workshop_call;
 pub mod xdg;
 pub mod zone_place;

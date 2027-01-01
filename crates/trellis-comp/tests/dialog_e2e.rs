@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use trellis_comp::HeadlessWaylandServer;
 use trellis_proto::config::WindowRuleConfig;
+use trellis_proto::window_place::{FloatPlace, Length, Spot};
 use trellis_proto::{Rect, TrellisConfig, WindowSummary};
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
@@ -387,10 +388,8 @@ fn a_rule_can_tile_a_dialog() -> TestResult {
         name: "tile-it".to_owned(),
         app_id_regex: Some("^slicer$".to_owned()),
         title_regex: Some("^settings$".to_owned()),
-        tag: None,
         floating: Some(false),
-        sticky: None,
-        scratchpad: None,
+        ..WindowRuleConfig::default()
     });
     let mut desk = Desk::start("rule", config)?;
     let (main, tile) = desk.main_window()?;
@@ -432,5 +431,48 @@ fn a_window_slow_to_draw_is_waited_for_only_briefly() -> TestResult {
     desk.sync()?;
     let beside = desk.last_told(1).ok_or("not configured")?;
     assert!(beside.0 < whole.0, "{beside:?}");
+    Ok(())
+}
+
+/// A program for the lower right corner: one that is told its size, one that has only one, and
+/// a dialog, which belongs over its parent.
+#[test]
+fn a_rule_gives_a_program_its_size_and_corner_but_not_its_dialogs() -> TestResult {
+    let mut config = TrellisConfig::default();
+    config.rules.push(WindowRuleConfig {
+        name: "corner".to_owned(),
+        app_id_regex: Some("^slicer$".to_owned()),
+        floating: Some(true),
+        size: Some([Length::Pixels(400), Length::Pixels(300)]),
+        place: Some(FloatPlace::Spot(Spot::BottomRight)),
+        ..WindowRuleConfig::default()
+    });
+    let gap = i32::from(config.tiling.outer_gap_px);
+    let mut desk = Desk::start("corner", config)?;
+    let end = |rect: Rect| -> TestResult<(i32, i32)> {
+        Ok((
+            rect.x + i32::try_from(rect.width)?,
+            rect.y + i32::try_from(rect.height)?,
+        ))
+    };
+    let main = desk.open("main", None)?;
+    let size = desk.last_told(1).ok_or("not configured")?;
+    assert_eq!(size, (396, 296), "told at once, without the borders");
+    desk.draw(&main, size)?;
+    let shown = desk.window("main")?;
+    assert!(shown.floating);
+    assert_eq!(end(shown.geometry)?, (1280 - gap, 800 - gap));
+
+    let dialog = desk.open("settings", Some(&main))?;
+    assert_eq!(desk.last_told(2), Some((0, 0)), "asked for its size");
+    desk.draw(&dialog, (200, 100))?;
+    assert_centred(desk.window("settings")?.geometry, shown.geometry)?;
+
+    let fixed = desk.open("fixed", None)?;
+    fixed.toplevel.set_min_size(250, 150);
+    fixed.toplevel.set_max_size(250, 150);
+    desk.draw(&fixed, (250, 150))?;
+    let fixed = desk.window("fixed")?.geometry;
+    assert_eq!(end(fixed)?, (1280 - gap, 800 - gap));
     Ok(())
 }

@@ -27,6 +27,7 @@
 //!   have the same rectangle.
 
 use trellis_proto::Rect;
+use trellis_proto::window_place::TileSlot;
 
 use super::{CompositorCore, ManagedWindow};
 use crate::direction::{self, Direction};
@@ -67,7 +68,7 @@ struct Place {
     windowed: Option<Rect>,
     above_fullscreen: bool,
     weight: f32,
-    scene_master: bool,
+    slot: Option<TileSlot>,
     restore_slot: Option<usize>,
 }
 
@@ -83,7 +84,7 @@ impl Place {
             windowed: win.windowed,
             above_fullscreen: win.above_fullscreen,
             weight: win.weight,
-            scene_master: win.scene_master,
+            slot: win.slot,
             restore_slot: win.restore_slot,
         }
     }
@@ -94,7 +95,7 @@ impl Place {
             geometry: self.windowed.unwrap_or(self.geometry),
             windowed: None,
             above_fullscreen: false,
-            scene_master: false,
+            slot: None,
             restore_slot: None,
             ..self
         }
@@ -110,7 +111,7 @@ impl Place {
         win.windowed = self.windowed;
         win.above_fullscreen = self.above_fullscreen;
         win.weight = self.weight;
-        win.scene_master = self.scene_master;
+        win.slot = self.slot;
         win.restore_slot = self.restore_slot;
     }
 }
@@ -183,7 +184,7 @@ impl CompositorCore {
         true
     }
 
-    fn may_be_grouped(&self, id: u64) -> bool {
+    pub(super) fn may_be_grouped(&self, id: u64) -> bool {
         self.windows
             .get(&id)
             .is_some_and(|win| win.scratchpad.is_none() && win.swallowed_by.is_none())
@@ -315,7 +316,7 @@ impl CompositorCore {
     }
 
     /// Makes `id` the tab after `anchor`, which is in a group or starts one, and shows it.
-    fn join(&mut self, id: u64, anchor: u64) {
+    pub(super) fn join(&mut self, id: u64, anchor: u64) {
         let _ = self.leave_group(id);
         let _ = self.show_tab(anchor);
         let at = self.group_index(anchor).unwrap_or_else(|| {

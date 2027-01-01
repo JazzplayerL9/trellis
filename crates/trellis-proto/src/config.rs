@@ -23,6 +23,7 @@ pub use crate::launcher_config::{
 use crate::layout_id::LayoutId;
 pub use crate::notifications_config::{NotificationPosition, NotificationsConfig};
 pub use crate::session_config::SessionConfig;
+use crate::window_place::{FloatPlace, Length, TileSlot};
 
 /// Minimum supported master-area fraction in master-stack tiling.
 pub const MIN_MFACT: f32 = 0.1;
@@ -193,50 +194,36 @@ impl Default for TrellisConfig {
             rules: vec![
                 WindowRuleConfig {
                     name: "picture-in-picture".to_owned(),
-                    app_id_regex: None,
                     title_regex: Some("(?i-u)picture[- ]in[- ]picture".to_owned()),
-                    tag: None,
                     floating: Some(true),
                     sticky: Some(true),
-                    scratchpad: None,
+                    ..WindowRuleConfig::default()
                 },
                 WindowRuleConfig {
                     name: "trellis-launcher".to_owned(),
                     app_id_regex: Some("^trellis-launcher$".to_owned()),
-                    title_regex: None,
-                    tag: None,
                     floating: Some(true),
-                    sticky: None,
-                    scratchpad: None,
+                    ..WindowRuleConfig::default()
                 },
                 WindowRuleConfig {
                     name: "trellis-note".to_owned(),
                     app_id_regex: Some("^trellis-note$".to_owned()),
-                    title_regex: None,
-                    tag: None,
                     floating: Some(true),
-                    sticky: None,
-                    scratchpad: None,
+                    ..WindowRuleConfig::default()
                 },
                 WindowRuleConfig {
                     name: "trellis-safe-shell".to_owned(),
                     app_id_regex: Some("^trellis-safe-shell$".to_owned()),
-                    title_regex: None,
-                    tag: None,
                     floating: Some(true),
-                    sticky: None,
-                    scratchpad: None,
+                    ..WindowRuleConfig::default()
                 },
                 // Password prompts from the session's polkit agent are small dialogs: tiling
                 // one would squash every other window to make room for it.
                 WindowRuleConfig {
                     name: "polkit-agent".to_owned(),
                     app_id_regex: Some(POLKIT_AGENT_APP_ID_REGEX.to_owned()),
-                    title_regex: None,
-                    tag: None,
                     floating: Some(true),
-                    sticky: None,
-                    scratchpad: None,
+                    ..WindowRuleConfig::default()
                 },
             ],
             autostart: Vec::new(),
@@ -1101,7 +1088,9 @@ impl PrivacyConfig {
 }
 
 /// Declarative regex rule evaluated against newly mapped or updated windows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// What a rule says holds when a window opens; after that the window is the user's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WindowRuleConfig {
     /// Human-readable rule identifier (for diagnostics and AI diffs).
@@ -1118,9 +1107,59 @@ pub struct WindowRuleConfig {
     pub sticky: Option<bool>,
     /// Optional named scratchpad bucket (e.g., `"terminal"` or `"btop2"`).
     pub scratchpad: Option<String>,
+    /// Width and height of a floating window, each in pixels (`400`) or as a part of the
+    /// screen (`"40%"`). A tiled window takes it when it is made to float.
+    pub size: Option<[Length; 2]>,
+    /// Where a floating window opens: `"bottom-right"`, `"center"`, … or `[x, y]`.
+    pub place: Option<FloatPlace>,
+    /// Which tile a window gets: `"master"` (the large one) or `"side"`.
+    pub slot: Option<TileSlot>,
+    /// Its share of the row or column it is tiled in; `1.0` is an equal one, `2.0` twice that.
+    pub share: Option<f32>,
+    /// `true`: it becomes a tab of a window of the same rule on its workspace. `false`: it
+    /// never joins a group by itself.
+    pub tabs: Option<bool>,
+    /// The screen it opens on, by its connector (`"HDMI-A-1"`). Without that screen it opens on
+    /// the one in use, and moves over when the screen is connected.
+    pub output: Option<String>,
 }
 
+/// Least and greatest [`WindowRuleConfig::share`].
+pub const RULE_SHARE_RANGE: std::ops::RangeInclusive<f32> = 0.01..=10.0;
+
 impl WindowRuleConfig {
+    fn validate_placement(&self, index: usize) -> Result<(), ProtoError> {
+        let refuse = |field: &str, reason: String| {
+            Err(ProtoError::Validation {
+                field: format!("rules[{index}].{field}"),
+                reason,
+            })
+        };
+        for length in self.size.iter().flatten() {
+            if length.of(1000).is_none_or(|pixels| pixels == 0) {
+                return refuse(
+                    "size",
+                    "each side is a number of pixels (400) or a part from \"1%\" to \"100%\""
+                        .to_owned(),
+                );
+            }
+        }
+        if let Some(share) = self.share
+            && !RULE_SHARE_RANGE.contains(&share)
+        {
+            let (least, most) = (RULE_SHARE_RANGE.start(), RULE_SHARE_RANGE.end());
+            return refuse("share", format!("{share} must be within {least}..={most}"));
+        }
+        if self
+            .output
+            .as_ref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            return refuse("output", "the name of a screen cannot be blank".to_owned());
+        }
+        Ok(())
+    }
+
     /// Validates rule identity, matcher presence, regex syntax, and tag bounds.
     ///
     /// # Errors
@@ -1167,7 +1206,7 @@ impl WindowRuleConfig {
                 reason: "scratchpad name cannot be blank".to_owned(),
             });
         }
-        Ok(())
+        self.validate_placement(index)
     }
 }
 
@@ -2102,15 +2141,55 @@ mod tests {
     }
 
     #[test]
+    fn a_window_rule_says_where_a_window_goes() -> Result<(), ProtoError> {
+        let text = r#"
+            [[rules]]
+            name = "calculator"
+            app_id_regex = "calc"
+            floating = true
+            size = [400, "50%"]
+            place = "bottom-right"
+
+            [[rules]]
+            name = "terminals"
+            app_id_regex = "^foot$"
+            slot = "side"
+            share = 2.0
+            tabs = true
+            place = [20, 40]
+            output = "HDMI-A-1"
+        "#;
+        let config = TrellisConfig::parse_and_validate(text)?;
+        let [calculator, terminals] = config.rules.as_slice() else {
+            return Err(ProtoError::Validation {
+                field: "rules".to_owned(),
+                reason: "two expected".to_owned(),
+            });
+        };
+        assert_eq!(
+            calculator.size,
+            Some([Length::Pixels(400), Length::Percent("50%".to_owned())])
+        );
+        assert_eq!(terminals.slot, Some(TileSlot::Side));
+        assert_eq!(terminals.place, Some(FloatPlace::At([20, 40])));
+        assert_eq!(terminals.tabs, Some(true));
+
+        let wrong = text.replace("bottom-right", "down there");
+        let error = TrellisConfig::parse_and_validate(&wrong)
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("bottom-right"), "names the choices: {error}");
+        Ok(())
+    }
+
+    #[test]
     fn window_rules_and_autostart_reject_malformed_entries() {
         let base_rule = WindowRuleConfig {
             name: "valid".to_owned(),
             app_id_regex: Some("^foot$".to_owned()),
-            title_regex: None,
             tag: Some(1),
-            floating: None,
-            sticky: None,
-            scratchpad: None,
+            ..WindowRuleConfig::default()
         };
         assert!(base_rule.validate(0).is_ok());
 
@@ -2141,6 +2220,17 @@ mod tests {
         let mut blank_scratchpad = base_rule;
         blank_scratchpad.scratchpad = Some(" ".to_owned());
         assert!(blank_scratchpad.validate(0).is_err());
+
+        for wrong in [
+            "size = [0, 300]",
+            "size = [\"40\", 300]",
+            "share = 0.0",
+            "share = nan",
+            "output = \" \"",
+        ] {
+            let text = format!("[[rules]]\nname = \"r\"\napp_id_regex = \"a\"\n{wrong}");
+            assert!(TrellisConfig::parse_and_validate(&text).is_err(), "{wrong}");
+        }
 
         let bad_auto = AutostartEntry {
             name: String::new(),

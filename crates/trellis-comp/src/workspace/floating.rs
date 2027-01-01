@@ -193,29 +193,29 @@ impl CompositorCore {
             return;
         }
         let terminal = win.swallows_terminal.and_then(|t| self.windows.get(&t));
-        let place = terminal.map_or_else(
-            || {
-                let size = (width.min(area.width), height.min(area.height));
-                let mut place = center_rect(area, size.0, size.1);
-                let taken = |at: Rect| {
-                    self.windows.values().any(|other| {
-                        let there = other.windowed_geometry();
-                        other.id != id
-                            && self.is_on_display(other.id)
-                            && (there.x, there.y) == (at.x, at.y)
-                    })
-                };
-                for _ in 0..8 {
-                    if !taken(place) {
-                        break;
-                    }
-                    place.x = place.x.saturating_add(CASCADE);
-                    place.y = place.y.saturating_add(CASCADE);
+        let chosen = terminal
+            .map(ManagedWindow::windowed_geometry)
+            .or(win.free_place);
+        let place = chosen.unwrap_or_else(|| {
+            let size = (width.min(area.width), height.min(area.height));
+            let mut place = center_rect(area, size.0, size.1);
+            let taken = |at: Rect| {
+                self.windows.values().any(|other| {
+                    let there = other.windowed_geometry();
+                    other.id != id
+                        && self.is_on_display(other.id)
+                        && (there.x, there.y) == (at.x, at.y)
+                })
+            };
+            for _ in 0..8 {
+                if !taken(place) {
+                    break;
                 }
-                place
-            },
-            ManagedWindow::windowed_geometry,
-        );
+                place.x = place.x.saturating_add(CASCADE);
+                place.y = place.y.saturating_add(CASCADE);
+            }
+            place
+        });
         if let Some(win) = self.windows.get_mut(&id) {
             win.set_windowed_geometry(place);
         }
@@ -294,11 +294,17 @@ impl CompositorCore {
         let Some(area) = self.work_area_of(id) else {
             return false;
         };
+        let size = (size.0.min(area.width), size.1.min(area.height));
+        if parent.is_none()
+            && let Some(place) = self.place_by_rules(id, size)
+        {
+            return self.set_dialog_frame(id, place, area);
+        }
         let parent = parent
             .filter(|&parent| self.is_on_display(parent))
             .filter(|&parent| self.output_rect_of(parent) == self.output_rect_of(id))
             .and_then(|parent| self.windows.get(&parent));
-        let mut place = center_rect(area, size.0.min(area.width), size.1.min(area.height));
+        let mut place = center_rect(area, size.0, size.1);
         if let Some(over) = parent.map(|parent| parent.geometry) {
             place.x = middle_of(over.x, over.width, place.width);
             place.y = middle_of(over.y, over.height, place.height);

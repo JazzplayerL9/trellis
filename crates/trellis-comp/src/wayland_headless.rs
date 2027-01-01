@@ -2157,8 +2157,9 @@ impl HeadlessWaylandState {
             self.core.place_new_window(window_id);
             if let Some(place) = in_scene {
                 self.settle_scene_window(window_id, place);
-            } else if may_focus {
-                let _ = self.core.join_opener(window_id, focused_before);
+            } else {
+                let opener = focused_before.filter(|_| may_focus);
+                let _ = self.core.join_by_rules(window_id, opener);
             }
             if may_focus {
                 self.core.focus_window(Some(window_id));
@@ -2299,8 +2300,9 @@ impl HeadlessWaylandState {
             spec,
             auto_focus && !restored && in_scene.is_none_or(|came| came.is_users),
         );
-        if auto_focus && !restored && in_scene.is_none() {
-            let _ = self.core.join_opener(window_id, opener);
+        if !restored && in_scene.is_none() {
+            let opener = opener.filter(|_| auto_focus);
+            let _ = self.core.join_by_rules(window_id, opener);
         }
         if let Some(restore) = restore {
             self.restore_placement(window_id, &restore);
