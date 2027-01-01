@@ -16,7 +16,7 @@
 //!   with capped exponential backoff when it exits (e.g. `PipeWire` restarts), and
 //!   degrades gracefully when `pw-dump` is not installed (e.g., headless CI).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,10 @@ use crate::broker::SupervisorBroker;
 
 /// Hard maximum byte size buffered for a single `pw-dump` JSON snapshot (4 MiB).
 pub const MAX_PW_DUMP_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+/// The two kinds of objects that [`AudioState`] is made of.
+const METADATA: &str = "PipeWire:Interface:Metadata";
+const NODE: &str = "PipeWire:Interface:Node";
 
 /// Converts a `PipeWire` cubic linear gain factor (`0.0..=3.375+`) into a clamped
 /// `0..=150` UI percentage (`cbrt(gain) * 100`, matching `WirePlumber`/`wpctl`).
@@ -70,7 +74,11 @@ pub fn parse_pw_dump_snapshot(raw_json: &str) -> Result<AudioState, serde_json::
     let Some(objects) = root.as_array() else {
         return Ok(AudioState::default());
     };
+    Ok(audio_state(objects))
+}
 
+/// What the sound system's `objects` say about the sink, the source and the microphones in use.
+fn audio_state<'a>(objects: impl IntoIterator<Item = &'a Value>) -> AudioState {
     let mut default_sink_key: Option<String> = None;
     let mut configured_sink_key: Option<String> = None;
     let mut default_source_key: Option<String> = None;
@@ -79,7 +87,7 @@ pub fn parse_pw_dump_snapshot(raw_json: &str) -> Result<AudioState, serde_json::
 
     for obj in objects {
         let obj_type = obj.get("type").and_then(Value::as_str).unwrap_or_default();
-        if obj_type == "PipeWire:Interface:Metadata" {
+        if obj_type == METADATA {
             extract_default_metadata(
                 obj,
                 &mut default_sink_key,
@@ -87,7 +95,7 @@ pub fn parse_pw_dump_snapshot(raw_json: &str) -> Result<AudioState, serde_json::
                 &mut default_source_key,
                 &mut configured_source_key,
             );
-        } else if obj_type == "PipeWire:Interface:Node"
+        } else if obj_type == NODE
             && let Some(node) = extract_node(obj)
         {
             nodes.push(node);
@@ -123,7 +131,7 @@ pub fn parse_pw_dump_snapshot(raw_json: &str) -> Result<AudioState, serde_json::
         state.source_muted = src.muted;
     }
 
-    Ok(state.clamped())
+    state.clamped()
 }
 
 fn extract_default_metadata(
@@ -346,9 +354,14 @@ impl PwDumpJsonFramer {
 /// containing only changed or removed objects (`info: null` indicates deletion).
 /// Nodes and devices are resent whole, but a metadata object lists only the entries that
 /// changed (none at all when a key was deleted), so those are merged entry by entry.
+///
+/// Every program that opens a sound connection causes a dozen of these arrays, most of them about
+/// clients, ports and links. Only the objects that matter are kept, and the state is worked out
+/// again only when one of them changed.
 #[derive(Debug, Default)]
 pub struct PwDumpGraphTracker {
-    objects: HashMap<u64, Value>,
+    objects: BTreeMap<u64, Value>,
+    state: AudioState,
 }
 
 impl PwDumpGraphTracker {
@@ -359,25 +372,36 @@ impl PwDumpGraphTracker {
     /// Returns `serde_json::Error` if `frame_json` is invalid JSON.
     pub fn apply_frame(&mut self, frame_json: &str) -> Result<AudioState, serde_json::Error> {
         let root: Value = serde_json::from_str(frame_json)?;
-        if let Some(arr) = root.as_array() {
-            for obj in arr {
-                if let Some(id) = obj.get("id").and_then(Value::as_u64) {
-                    if obj.get("info").is_some_and(Value::is_null) && obj.get("metadata").is_none()
-                    {
-                        let _ = self.objects.remove(&id);
-                    } else {
-                        let mut updated = obj.clone();
-                        if let Some(previous) = self.objects.get(&id) {
-                            keep_unmentioned_metadata(previous, &mut updated);
-                        }
-                        let _ = self.objects.insert(id, updated);
-                    }
-                }
-            }
+        let Value::Array(frame) = root else {
+            return Ok(self.state.clone());
+        };
+        let mut changed = false;
+        for object in frame {
+            changed |= self.apply_object(object);
         }
-        let merged = Value::Array(self.objects.values().cloned().collect());
-        let serialized = serde_json::to_string(&merged)?;
-        parse_pw_dump_snapshot(&serialized)
+        if changed {
+            self.state = audio_state(self.objects.values());
+        }
+        Ok(self.state.clone())
+    }
+
+    /// Takes over one object. Returns whether it is, or was, one that matters.
+    fn apply_object(&mut self, mut object: Value) -> bool {
+        let Some(id) = object.get("id").and_then(Value::as_u64) else {
+            return false;
+        };
+        let gone =
+            object.get("info").is_some_and(Value::is_null) && object.get("metadata").is_none();
+        let kind = object.get("type").and_then(Value::as_str);
+        // Ids are used again, possibly for an object of another kind.
+        if gone || !matches!(kind, Some(METADATA | NODE)) {
+            return self.objects.remove(&id).is_some();
+        }
+        if let Some(previous) = self.objects.get(&id) {
+            keep_unmentioned_metadata(previous, &mut object);
+        }
+        let _ = self.objects.insert(id, object);
+        true
     }
 }
 
@@ -901,6 +925,22 @@ mod tests {
         let after_stop = tracker.apply_frame(r#"[{"id": 77, "info": null}]"#)?;
         assert_eq!(after_stop.active_capture_streams, 0);
         assert!(!after_stop.is_mic_hot());
+        Ok(())
+    }
+
+    /// A dozen programs coming and going send hundreds of these, and none is about the volume.
+    #[test]
+    fn objects_that_do_not_matter_are_not_kept_and_a_reused_id_replaces_the_old_one()
+    -> Result<(), serde_json::Error> {
+        let mut tracker = PwDumpGraphTracker::default();
+        let initial = tracker.apply_frame(SAMPLE_PW_DUMP)?;
+        let kept = tracker.objects.len();
+        let client = r#"[{"id": 900, "type": "PipeWire:Interface:Client", "info": {"props": {}}}]"#;
+        assert_eq!(tracker.apply_frame(client)?, initial);
+        assert_eq!(tracker.objects.len(), kept);
+        assert!(initial.is_mic_hot());
+        let reused = r#"[{"id": 77, "type": "PipeWire:Interface:Link", "info": {"props": {}}}]"#;
+        assert!(!tracker.apply_frame(reused)?.is_mic_hot());
         Ok(())
     }
 }
