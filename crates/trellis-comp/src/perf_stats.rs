@@ -33,6 +33,8 @@ pub struct PerfStats {
     pub ticks: u64,
     /// Frames composited and queued for a page flip.
     pub frames_drawn: u64,
+    /// Physical pixels painted in those frames (a place painted in two frames counts twice).
+    pub pixels_painted: u64,
     /// Redraws asked for that drew nothing.
     pub frames_skipped: u64,
     /// `wl_shm` buffer commits ingested.
@@ -84,8 +86,9 @@ impl PerfStats {
         self.tick_ns_total = self.tick_ns_total.saturating_add(nanos(took));
     }
 
-    /// Counts one composited frame that took `took`.
-    pub fn note_frame(&mut self, took: Duration) {
+    /// Counts one composited frame that took `took` and painted `pixels`.
+    pub fn note_frame(&mut self, took: Duration, pixels: u64) {
+        self.pixels_painted = self.pixels_painted.saturating_add(pixels);
         let ns = nanos(took);
         self.frames_drawn = self.frames_drawn.saturating_add(1);
         self.frame_ns_total = self.frame_ns_total.saturating_add(ns);
@@ -101,12 +104,13 @@ impl PerfStats {
     pub fn take_report(&mut self) -> String {
         let s = std::mem::take(self);
         format!(
-            "wakes={} ticks={} frames_drawn={} frames_skipped={} shm_commits={} \
+            "wakes={} ticks={} frames_drawn={} pixels_painted={} frames_skipped={} shm_commits={} \
              shm_bytes_copied={} shm_bytes_uploaded={} base_uploads={} tick_ns_total={} \
              frame_ns_total={} frame_ns_max={}",
             s.wakes,
             s.ticks,
             s.frames_drawn,
+            s.pixels_painted,
             s.frames_skipped,
             s.shm_commits,
             s.shm_bytes_copied,
@@ -140,8 +144,8 @@ mod tests {
         stats.note_shm_commit(20);
         stats.note_shm_upload(7);
         stats.note_base_upload();
-        stats.note_frame(Duration::from_nanos(30));
-        stats.note_frame(Duration::from_nanos(10));
+        stats.note_frame(Duration::from_nanos(30), 100);
+        stats.note_frame(Duration::from_nanos(10), 50);
         stats.note_frame_skipped();
         assert_eq!(
             stats,
@@ -149,6 +153,7 @@ mod tests {
                 wakes: 2,
                 ticks: 1,
                 frames_drawn: 2,
+                pixels_painted: 150,
                 frames_skipped: 1,
                 shm_commits: 2,
                 shm_bytes_copied: 120,
@@ -161,7 +166,7 @@ mod tests {
         );
         assert_eq!(
             stats.take_report(),
-            "wakes=2 ticks=1 frames_drawn=2 frames_skipped=1 shm_commits=2 \
+            "wakes=2 ticks=1 frames_drawn=2 pixels_painted=150 frames_skipped=1 shm_commits=2 \
              shm_bytes_copied=120 shm_bytes_uploaded=7 base_uploads=1 tick_ns_total=5 \
              frame_ns_total=40 frame_ns_max=30"
         );
@@ -174,6 +179,7 @@ mod tests {
             wakes: u64::MAX,
             ticks: u64::MAX,
             frames_drawn: u64::MAX,
+            pixels_painted: u64::MAX - 1,
             frames_skipped: u64::MAX,
             shm_commits: u64::MAX,
             shm_bytes_copied: u64::MAX - 1,
@@ -188,7 +194,7 @@ mod tests {
         stats.note_shm_commit(5);
         stats.note_shm_upload(5);
         stats.note_base_upload();
-        stats.note_frame(Duration::MAX);
+        stats.note_frame(Duration::MAX, 5);
         stats.note_frame_skipped();
         assert_eq!(
             stats,
@@ -196,6 +202,7 @@ mod tests {
                 wakes: u64::MAX,
                 ticks: u64::MAX,
                 frames_drawn: u64::MAX,
+                pixels_painted: u64::MAX,
                 frames_skipped: u64::MAX,
                 shm_commits: u64::MAX,
                 shm_bytes_copied: u64::MAX,

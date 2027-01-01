@@ -176,6 +176,17 @@ impl HeadlessWaylandState {
         }
     }
 
+    /// Call instead of [`Self::send_frame_callbacks`] when a redraw was asked for and nothing
+    /// on screen turned out to differ, so that no frame was made. The callbacks are owed: no
+    /// page flip paces the clients now, so they go out with the usual 16 ms between them.
+    /// Superseded GPU buffers are released, for no later frame may come to do it.
+    pub fn frame_not_needed(&mut self) {
+        self.frame_callbacks.owed = true;
+        for buf in self.retired_dmabuf_buffers.drain(..) {
+            buf.release();
+        }
+    }
+
     /// Call regularly whether or not anything is drawn: fires the frame callbacks of surface
     /// trees that are not presented and whose last callback is older than
     /// [`HIDDEN_FRAME_INTERVAL`], so hidden clients advance slowly instead of stalling. Also

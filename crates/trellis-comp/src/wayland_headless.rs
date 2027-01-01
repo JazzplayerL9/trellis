@@ -300,6 +300,9 @@ pub struct CommittedDmabuf {
     buffer: WlBuffer,
     /// `wl_surface.set_buffer_scale` reported by the client (`1` by default, `2` for `HiDPI`).
     pub buffer_scale: u32,
+    /// Number of the commit that brought it: another number may mean other pixels, even in
+    /// the same buffer.
+    pub commit: u64,
 }
 
 /// Positioned GPU `dmabuf` surface ready for zero-copy GLES scanout compositing.
@@ -307,6 +310,8 @@ pub struct CommittedDmabuf {
 pub struct DmabufSurfacePlacement {
     /// Underlying Linux DMA-BUF handle.
     pub dmabuf: Dmabuf,
+    /// [`CommittedDmabuf::commit`].
+    pub commit: u64,
     /// Optional `wp_viewporter` source crop rectangle in buffer pixel coordinates.
     pub src_rect: Option<Rectangle<f64, BufferCoord>>,
     /// Destination physical X coordinate on the output.
@@ -1832,15 +1837,30 @@ impl HeadlessWaylandState {
         )
     }
 
+    /// The place the pointer image takes, physical pixels.
+    #[must_use]
+    pub fn cursor_rect(&self) -> Rect {
+        let (x, y, scale) = self.physical_cursor_geometry();
+        let (width, height) = self.cursor_shape().size();
+        Rect {
+            x,
+            y,
+            width: width.saturating_mul(scale).max(16),
+            height: height.saturating_mul(scale).max(16),
+        }
+    }
+
     /// Renders a tiny transparent RGBA cursor sprite (`(sprite_fb, phys_x, phys_y)`) for GPU
     /// overlay compositing on top of `dmabuf` windows.
     #[must_use]
     pub fn render_cursor_sprite(&self) -> (crate::headless_render::Framebuffer, i32, i32) {
         let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
         let shape = self.cursor_shape();
-        let (width, height) = shape.size();
-        let sprite_w = width.saturating_mul(cursor_scale).max(16);
-        let sprite_h = height.saturating_mul(cursor_scale).max(16);
+        let Rect {
+            width: sprite_w,
+            height: sprite_h,
+            ..
+        } = self.cursor_rect();
         let mut sprite = crate::headless_render::Framebuffer::new(
             sprite_w,
             sprite_h,
@@ -1982,6 +2002,7 @@ fn build_dmabuf_placement(
 
     DmabufSurfacePlacement {
         dmabuf: committed.dmabuf.clone(),
+        commit: committed.commit,
         src_rect,
         phys_x: loc.x.saturating_mul(out_scale_i32),
         phys_y: loc.y.saturating_mul(out_scale_i32),

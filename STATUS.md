@@ -92,6 +92,7 @@ Later on 2026-12-30, the packages of `66ab0f8` and `939da62`:
 
 ### Not yet confirmed on hardware
 
+- **Painting only what changed on screen (2027-01-01):** compared with whole frames on the software renderer only. Look for leftovers of windows, menus and the pointer, after waking the screen and after a VT switch as well. `TRELLIS_WHOLE_FRAMES=1` turns it off.
 - The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)
 - Shortcuts for single layouts (`[keys.layouts]`), and `tag_layouts` changed while running
 - The clipboard keeper: a copy staying across a `trellis-reload` and, since the list, a lock; gone after `wl-copy --clear`

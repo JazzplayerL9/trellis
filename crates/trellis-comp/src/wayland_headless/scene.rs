@@ -75,8 +75,15 @@ pub enum NodeKind {
 pub enum SurfaceContent<'a> {
     /// A `wl_shm` frame.
     Shm(&'a CapturedShmBuffer),
-    /// A GPU buffer and the part of it to show, in buffer pixels (`None`: all of it).
-    Dmabuf(Dmabuf, Option<Rectangle<f64, BufferCoord>>),
+    /// A GPU buffer.
+    Dmabuf {
+        /// The buffer.
+        dmabuf: Dmabuf,
+        /// The part of it to show, in buffer pixels (`None`: all of it).
+        src: Option<Rectangle<f64, BufferCoord>>,
+        /// Number of the commit that brought it.
+        commit: u64,
+    },
 }
 
 /// One client surface and where it goes.
@@ -198,7 +205,11 @@ impl SceneSurface<'_> {
                 width: placed.phys_w,
                 height: placed.phys_h,
             },
-            content: SurfaceContent::Dmabuf(placed.dmabuf, placed.src_rect),
+            content: SurfaceContent::Dmabuf {
+                dmabuf: placed.dmabuf,
+                src: placed.src_rect,
+                commit: placed.commit,
+            },
         }
     }
 

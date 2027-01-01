@@ -119,12 +119,18 @@ pub fn physical(rect: Rect) -> Rectangle<i32, Physical> {
     )
 }
 
-/// `parts` clipped to the output, relative to `dst`'s corner as Smithay's damage wants them.
-fn damage(parts: &[Rect], dst: Rect, output: Rect) -> Vec<Rectangle<i32, Physical>> {
+/// `parts` of `dst` that lie in `places`, relative to `dst`'s corner as Smithay's damage wants
+/// them.
+#[must_use]
+pub fn damage(parts: &[Rect], dst: Rect, places: &[Rect]) -> Vec<Rectangle<i32, Physical>> {
     parts
         .iter()
-        .filter_map(|part| intersect(*part, output))
-        .filter_map(|part| intersect(part, dst))
+        .filter_map(|part| intersect(*part, dst))
+        .flat_map(|part| {
+            places
+                .iter()
+                .filter_map(move |place| intersect(part, *place))
+        })
         .map(|part| {
             physical(Rect {
                 x: part.x.saturating_sub(dst.x),
@@ -186,7 +192,8 @@ impl LookShaders {
         self.get().is_some()
     }
 
-    /// Draws a texture, clipped to its shape and to `output`.
+    /// Draws what lies in `places` of a texture clipped to its shape. Here and below, `places`
+    /// must not overlap.
     ///
     /// # Errors
     /// Returns the GLES error if drawing fails.
@@ -194,7 +201,7 @@ impl LookShaders {
         &self,
         frame: &mut GlesFrame<'_, '_>,
         paint: &TexturePaint<'_>,
-        output: Rect,
+        places: &[Rect],
     ) -> Result<(), GlesError> {
         let bounds = clip_bounds(paint.clip);
         let Some(visible) = intersect(paint.dst, bounds) else {
@@ -208,7 +215,7 @@ impl LookShaders {
         };
         let dst = physical(paint.dst);
         let mut draw = |parts: &[Rect], program, uniforms: &[Uniform<'_>]| {
-            let damage = damage(parts, paint.dst, output);
+            let damage = damage(parts, paint.dst, places);
             if damage.is_empty() {
                 return Ok(());
             }
@@ -258,7 +265,7 @@ impl LookShaders {
         &self,
         frame: &mut GlesFrame<'_, '_>,
         border: &BorderPaint,
-        output: Rect,
+        places: &[Rect],
     ) -> Result<(), GlesError> {
         let Some(programs) = self.get() else {
             return draw_plain_ring(
@@ -267,10 +274,10 @@ impl LookShaders {
                 border.thickness,
                 border.start,
                 border.alpha,
-                output,
+                places,
             );
         };
-        let damage = damage(&border.regions(), border.rect, output);
+        let damage = damage(&border.regions(), border.rect, places);
         if damage.is_empty() {
             return Ok(());
         }
@@ -301,13 +308,13 @@ impl LookShaders {
         &self,
         frame: &mut GlesFrame<'_, '_>,
         shadow: &ShadowPaint,
-        output: Rect,
+        places: &[Rect],
     ) -> Result<(), GlesError> {
         let Some(programs) = self.get() else {
             return Ok(());
         };
         let bounds = shadow.bounds();
-        let damage = damage(&shadow.regions(), bounds, output);
+        let damage = damage(&shadow.regions(), bounds, places);
         if damage.is_empty() {
             return Ok(());
         }
@@ -348,7 +355,7 @@ pub fn draw_plain_ring(
     thickness: u32,
     ring: RgbaColor,
     alpha: f32,
-    output: Rect,
+    places: &[Rect],
 ) -> Result<(), GlesError> {
     if thickness == 0 || rect.width == 0 || rect.height == 0 {
         return Ok(());
@@ -359,9 +366,9 @@ pub fn draw_plain_ring(
     let a = a * alpha;
     let fill = Color32F::new(r * a, g * a, b * a, a);
     for part in frame_regions(rect, shrink(rect, inset)) {
-        if let Some(part) = intersect(part, output) {
-            let part = physical(part);
-            frame.draw_solid(part, &[Rectangle::from_size(part.size)], fill)?;
+        let damage = damage(&[part], part, places);
+        if !damage.is_empty() {
+            frame.draw_solid(physical(part), &damage, fill)?;
         }
     }
     Ok(())

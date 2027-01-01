@@ -466,6 +466,8 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | **niri** (`src/niri.rs`) and **sway / wlroots** (`wl_event_loop`) | GPL-3.0; MIT *(behavior reference only; zero code copied)* | Redraws and client dispatch are driven by events; timers exist only for deadlines. |
 | **Smithay 0.7** (`desktop::utils::send_frames_surface_tree`), **Anvil** (`post_repaint`) and **niri** (`send_frame_callbacks`) | MIT; MIT; GPL-3.0 *(API used; behavior reference only; zero code copied)* | Frame callbacks go to what is on screen after every frame, and to everything else about once a second, so hidden clients neither drive rendering nor stall. |
 | **wlroots** (`types/scene/wlr_scene.c`: `scene_node_update`, `scene_damage_outputs`) | MIT *(behavior reference only; zero code copied)* | What changes damages the place it had and the place it has, and nothing else is painted. Trellis does this inside a widget, mark by mark (`trellis-shell::widgets::picture`, 2026-12-31). |
+| **Smithay 0.7** (`backend::renderer::damage::OutputDamageTracker`) | MIT *(behavior reference only; zero code copied)* | A frame is compared with the last one, element by element; only what differs is painted, older buffers also get what they missed, and no difference means no frame (`gles_composite::repaint`, 2027-01-01). |
+| **wlroots** (`types/wlr_damage_ring.c`) | MIT *(behavior reference only; zero code copied)* | Each buffer that takes its turn is given the damage it missed, an unknown one everything, and a long list of places is joined into fewer. |
 
 ## Power button and power menu (`trellis-comp`: `power_button`, `power_key_lock`, `logind`, `power_losses`; `trellis-shell::power_menu`, 2026-12-24)
 

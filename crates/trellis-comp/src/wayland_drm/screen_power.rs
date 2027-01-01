@@ -43,6 +43,7 @@ impl ActiveDrmOutput {
             warn!(output = %self.name, error = %err, "resetting the display state failed");
         }
         self.surface.reset_buffers();
+        self.repaint.forget();
         self.flip_pending = false;
         self.flip_waits = 0;
         // Whoever had the CRTC meanwhile may have changed its gamma table.

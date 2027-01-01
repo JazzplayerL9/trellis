@@ -1336,7 +1336,13 @@ These keys are accepted, but nothing uses them yet:
 ## Diagnostics
 
 Set `TRELLIS_PERF_LOG=1` in the environment of `trellis-comp --drm` to log every ten seconds how often it
-woke, how many frames it drew and how much it copied and uploaded.
+woke, how many frames it drew, how many pixels it painted and how much it copied and uploaded. In a
+running session, `touch $XDG_RUNTIME_DIR/trellis-perf-log` turns the same lines on, and deleting that file
+turns them off. Read them with `journalctl --user -g trellis_perf`.
+
+Only the places of the screen that changed are painted. Should the picture ever be wrong, for example
+leftovers of a window that is gone, set `TRELLIS_WHOLE_FRAMES=1` there to paint the whole screen in every
+frame, and tell us whether that helped.
 
 Set `TRELLIS_NIGHT_LIGHT_SHADER=1` there to have the [night light](#night-light) drawn instead of
 set in the display's gamma table, to try that way on a display that has one.

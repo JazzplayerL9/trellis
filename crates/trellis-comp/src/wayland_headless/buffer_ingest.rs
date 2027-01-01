@@ -240,12 +240,14 @@ impl HeadlessWaylandState {
         presented: bool,
     ) {
         let _ = self.shm_buffers.remove(&commit.id);
+        let number = self.next_shm_stamp();
         let replaced = self.dmabuf_buffers.insert(
             commit.id.clone(),
             CommittedDmabuf {
                 dmabuf,
                 buffer,
                 buffer_scale: commit.buffer_scale,
+                commit: number,
             },
         );
         if let Some(old) = replaced {
