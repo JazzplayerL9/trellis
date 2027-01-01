@@ -1901,7 +1901,7 @@ impl PointerHit {
 }
 
 /// `true` if the logical point `(x, y)` is in `rect`.
-fn contains(rect: trellis_proto::Rect, x: f64, y: f64) -> bool {
+pub(crate) fn contains(rect: trellis_proto::Rect, x: f64, y: f64) -> bool {
     let (x0, y0) = (f64::from(rect.x), f64::from(rect.y));
     x >= x0 && y >= y0 && x < x0 + f64::from(rect.width) && y < y0 + f64::from(rect.height)
 }

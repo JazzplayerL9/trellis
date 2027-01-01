@@ -521,3 +521,74 @@ fn tabs_change_places_and_windows_drop_between_them() -> Result<(), ProtoError> 
     assert_eq!(listed(&core), [b, a]);
     Ok(())
 }
+
+#[test]
+fn a_group_dropped_on_another_brings_all_its_tabs() -> Result<(), ProtoError> {
+    let mut core = core()?;
+    let (a, [b, c, d]) = one_and_three(&mut core);
+    core.focus_window(Some(a));
+    assert!(core.toggle_group());
+    let fifth = open(&mut core);
+    assert_eq!(tabs(&core, a), Some((vec![a, fifth], fifth)));
+    assert!(!core.drop_on_tabs(fifth, a, 0), "its own group");
+    assert!(core.drop_on_tabs(fifth, d, 1));
+    assert_eq!(tabs(&core, b), Some((vec![b, a, fifth, c, d], fifth)));
+    assert_eq!(listed(&core), [fifth]);
+    assert_eq!(core.focused_window_id(), Some(fifth));
+    // Every one of them can still be seen and taken out.
+    for _ in 0..5 {
+        assert!(core.step_tab(true));
+    }
+    assert!(core.lift_tab(fifth));
+    assert_eq!(tabs(&core, b), Some((vec![b, a, c, d], a)));
+    assert_eq!(listed(&core).len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_floating_window_dropped_on_tabs_is_tiled_with_them() -> Result<(), ProtoError> {
+    let mut core = core()?;
+    let (_, [b, c, d]) = one_and_three(&mut core);
+    let loose = core.map_window(spec(WindowKind::DialogOrModal));
+    let strip = core.tab_strip_of(d).unwrap_or(SCREEN);
+    let on_strip = (f64::from(strip.x + 5), f64::from(strip.y + 5));
+    assert_eq!(core.tabs_beneath(loose, on_strip), Some(d));
+    assert_eq!(core.tabs_beneath(d, on_strip), None, "its own");
+    let below = (on_strip.0, on_strip.1 + 100.0);
+    assert_eq!(
+        core.tabs_beneath(loose, below),
+        None,
+        "the window, not its tabs"
+    );
+    // Another window in between.
+    let lid = core.map_window(spec(WindowKind::DialogOrModal));
+    let _ = core.set_floating_geometry(lid, strip);
+    assert_eq!(core.tabs_beneath(loose, on_strip), None);
+    core.unmap_window(lid);
+
+    assert!(core.drop_on_tabs(loose, d, 0));
+    assert_eq!(tabs(&core, d), Some((vec![loose, b, c, d], loose)));
+    assert!(!core.floats(loose));
+    Ok(())
+}
+
+#[test]
+fn the_tabs_of_a_floating_group_stay_in_reach() -> Result<(), ProtoError> {
+    let mut core = core()?;
+    let a = open(&mut core);
+    assert!(core.toggle_floating());
+    let top = core.work_area_of(a).map_or(0, |area| area.y);
+    let high = Rect {
+        x: 50,
+        y: top,
+        width: 400,
+        height: 300,
+    };
+    let _ = core.set_floating_geometry(a, high);
+    assert_eq!(at(&core, a), Some(high), "no tabs yet");
+    assert!(core.toggle_group());
+    assert_eq!(core.tab_strip_of(a).map(|strip| strip.y), Some(top));
+    let _ = core.set_floating_geometry(a, Rect { y: -200, ..high });
+    assert_eq!(core.tab_strip_of(a).map(|strip| strip.y), Some(top));
+    Ok(())
+}

@@ -1,4 +1,4 @@
-//! Dragging tabs, and dropping a tile on the tabs of a group.
+//! Dragging tabs, and dropping a window on the tabs of a group.
 //!
 //! - A tab dragged along its strip changes places with the others. Dragged off it, its window
 //!   leaves the group and goes on under the pointer like any dragged tile or floating window.
@@ -6,11 +6,16 @@
 //!   when the button is let go of. Over the tabs it becomes one of them, there; over the window
 //!   the two tiles swap. (Other tiles swap at once. If a group did, it would be somewhere else
 //!   before the pointer reaches its tabs.)
+//! - A floating window is moved as always, and becomes a tab if it is let go of with the pointer
+//!   on the tabs. The outline is above it there.
+//! - A group dropped on the tabs of another brings all of its own.
 //!
 //! # Research (Rule #0; see `ATTRIBUTION.md`), read 2026-12-31
 //! **Hyprland** (`CHyprGroupBarDecoration::onBeginWindowDragOnDeco`, `onEndWindowDragOnDeco`;
 //! BSD-3-Clause, behaviour only): a tab dragged off the bar leaves the group and goes on as a
-//! moved window; a window dropped on the bar is put between the two tabs nearest to the pointer.
+//! moved window; a window dropped on the bar is put between the two tabs nearest to the pointer,
+//! a floating one and a whole group too (`merge_floated_into_tiled_on_groupbar`,
+//! `merge_groups_on_groupbar`, both on by default).
 //! There both need the key for moving windows. **Web browsers** need none for a tab, and let it
 //! change places on the strip; so here.
 
@@ -108,39 +113,57 @@ impl HeadlessWaylandState {
             .window_id_under_pointer()
             .filter(|&other| other != window && self.swaps_at_the_end(other))?;
         let (px, py) = self.pointer_pos;
-        let strip = self
+        let on_tabs = self
             .core
             .tab_strip_of(other)
-            .filter(|&strip| crate::wayland_headless::contains(strip, px, py));
-        // A group has no place among the tabs of another one.
-        if let Some(strip) = strip
-            && self.core.tabs_of(window).is_none()
-        {
-            let count = self.core.tabs_of(other)?.0.len();
-            let slot = tabs::slot_at(strip.width, count, px - f64::from(strip.x));
-            return Some(Drop::Tab {
-                member: other,
-                slot,
-            });
+            .is_some_and(|strip| crate::wayland_headless::contains(strip, px, py));
+        if on_tabs {
+            return self.drop_on(other);
         }
         let both = self.core.tile_place(other).is_some() && self.core.tile_place(window).is_some();
         both.then_some(Drop::Swap(other))
     }
 
+    /// A drop on the tabs of the group that `member` is shown for.
+    fn drop_on(&self, member: u64) -> Option<Drop> {
+        let strip = self.core.tab_strip_of(member)?;
+        let count = self.core.tabs_of(member)?.0.len();
+        let slot = tabs::slot_at(strip.width, count, self.pointer_pos.0 - f64::from(strip.x));
+        Some(Drop::Tab { member, slot })
+    }
+
+    fn drop_of_floating(&self, window: u64) -> Option<Drop> {
+        let member = self.core.tabs_beneath(window, self.pointer_pos)?;
+        self.drop_on(member)
+    }
+
+    /// Where among the tabs below it the floating `window` goes.
+    pub(super) fn landing_on_tabs(&self, window: u64) -> Option<Rect> {
+        match self.drop_of_floating(window)? {
+            Drop::Tab { member, slot } => self.place_among_tabs(window, member, slot),
+            Drop::Swap(_) => None,
+        }
+    }
+
+    fn place_among_tabs(&self, window: u64, member: u64, slot: usize) -> Option<Rect> {
+        let count = |id| self.core.tabs_of(id).map(|(all, _)| all.len());
+        let strip = self.core.tab_strip_of(member)?;
+        let coming = count(window).unwrap_or(1);
+        let all = count(member)?.saturating_add(coming);
+        let span = |index| tabs::tab_span(strip.width, tabs::BETWEEN, all, index);
+        let (start, _) = span(slot);
+        let (last, width) = span(slot.saturating_add(coming).saturating_sub(1));
+        Some(Rect {
+            x: strip.x.saturating_add(i32::try_from(start).ok()?),
+            width: last.saturating_add(width).saturating_sub(start),
+            ..strip
+        })
+    }
+
     /// Where lifted tile `window` goes if the button is let go of now.
     pub(super) fn landing_of(&self, window: u64) -> Option<Rect> {
         match self.drop_of(window) {
-            Some(Drop::Tab { member, slot }) => {
-                let strip = self.core.tab_strip_of(member)?;
-                let count = self.core.tabs_of(member)?.0.len();
-                let (start, width) =
-                    tabs::tab_span(strip.width, tabs::BETWEEN, count.saturating_add(1), slot);
-                Some(Rect {
-                    x: strip.x.saturating_add(i32::try_from(start).ok()?),
-                    width,
-                    ..strip
-                })
-            }
+            Some(Drop::Tab { member, slot }) => self.place_among_tabs(window, member, slot),
             Some(Drop::Swap(other)) => self.core.tile_place(other),
             None => self.core.tile_place(window),
         }
@@ -151,10 +174,12 @@ impl HeadlessWaylandState {
         let Some(drag) = self.drag.active.filter(|&drag| self.drag_holds(drag)) else {
             return;
         };
-        if !matches!(drag.what, What::Swap { lifted: true, .. }) {
-            return;
-        }
-        let changed = match self.drop_of(drag.window) {
+        let drop = match drag.what {
+            What::Swap { lifted: true, .. } => self.drop_of(drag.window),
+            What::Move { lifted: true, .. } => self.drop_of_floating(drag.window),
+            _ => return,
+        };
+        let changed = match drop {
             Some(Drop::Tab { member, slot }) => self.core.drop_on_tabs(drag.window, member, slot),
             Some(Drop::Swap(other)) => self.core.swap_tiles(drag.window, other),
             None => false,

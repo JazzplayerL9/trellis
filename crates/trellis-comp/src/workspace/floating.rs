@@ -116,9 +116,9 @@ impl CompositorCore {
     pub fn set_floating_geometry(&mut self, id: u64, requested: Rect) -> Option<Rect> {
         let floats = self.floats(id);
         let output = self.output_rect_of(id);
+        let place = self.below_its_tabs(id, within_reach(requested, output));
         let win = self.windows.get_mut(&id)?;
         if floats {
-            let place = within_reach(requested, output);
             win.set_windowed_geometry(place);
             win.free_place = Some(place);
         }

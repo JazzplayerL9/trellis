@@ -10,7 +10,7 @@
 //!
 //! | | left | right |
 //! | :-- | :-- | :-- |
-//! | floating | moves, sticking to the edges of the free area | resizes |
+//! | floating | moves, sticking to the edges of the free area; onto tabs: becomes one | resizes |
 //! | tiled | swaps places with the tile the pointer enters | moves the borders at the nearest corner or edge |
 //!
 //! Tiles stay tiles: `dwl` would make a dragged tile float, which takes it out of the layout by
@@ -109,7 +109,13 @@ struct ActiveDrag {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum What {
     /// Move a floating window. `told` is where its X11 client last heard it is.
-    Move { from: Move, told: Rect },
+    /// Once the pointer is away from `start`, the window can be dropped on tabs.
+    Move {
+        from: Move,
+        told: Rect,
+        start: (f64, f64),
+        lifted: bool,
+    },
     /// Resize a floating window; the rest is in [`PointerDrag::resize`], which outlives this.
     Resize(Edges),
     /// Swap a tile with the one the pointer enters, once it is `lifted`.
@@ -335,6 +341,8 @@ impl HeadlessWaylandState {
         What::Move {
             from: Move::new(frame, self.pointer_pos),
             told: frame,
+            start: self.pointer_pos,
+            lifted: false,
         }
     }
 
@@ -433,6 +441,12 @@ impl HeadlessWaylandState {
     }
 
     fn move_step(&mut self, window: u64, from: Move) {
+        let at = self.pointer_pos;
+        if let Some(active) = &mut self.drag.active
+            && let What::Move { start, lifted, .. } = &mut active.what
+        {
+            *lifted |= (at.0 - start.0).hypot(at.1 - start.1) >= LIFT_PX;
+        }
         let mut to = from.at(self.pointer_pos);
         if let Some(area) = self.core.work_area_of(window) {
             let distance = u32::from(self.core.config().input.drag_snap_px);
@@ -444,9 +458,18 @@ impl HeadlessWaylandState {
     /// The place the dragged tile has when the button is let go of, once it is lifted.
     pub(super) fn landing_place(&self) -> Option<Rect> {
         let drag = self.drag.active?;
-        matches!(drag.what, What::Swap { lifted: true, .. })
-            .then(|| self.landing_of(drag.window))
-            .flatten()
+        match drag.what {
+            What::Swap { lifted: true, .. } => self.landing_of(drag.window),
+            What::Move { lifted: true, .. } => self.landing_on_tabs(drag.window),
+            _ => None,
+        }
+    }
+
+    /// A floating window is moved: the outline is above it, or it would hide the tabs' one.
+    pub(super) fn moves_floating(&self) -> bool {
+        self.drag
+            .active
+            .is_some_and(|drag| matches!(drag.what, What::Move { .. }))
     }
 
     fn swap_step(&mut self, window: u64, from: (f64, f64), lifted: bool) {
@@ -504,17 +527,16 @@ impl HeadlessWaylandState {
     /// Follows the pointer; `last`: nothing comes after it, so nothing may be left for later.
     fn drag_step(&mut self, drag: ActiveDrag, now: Instant, last: bool) {
         match drag.what {
-            What::Move { from, told } => {
+            What::Move { told, .. } => {
                 let Some(frame) = self.draggable(drag.window) else {
                     return;
                 };
                 if frame.rect != told && self.is_x11(drag.window) {
                     self.push_all_toplevel_configures();
-                    if let Some(active) = &mut self.drag.active {
-                        active.what = What::Move {
-                            from,
-                            told: frame.rect,
-                        };
+                    if let Some(active) = &mut self.drag.active
+                        && let What::Move { told, .. } = &mut active.what
+                    {
+                        *told = frame.rect;
                     }
                 }
             }
@@ -560,8 +582,11 @@ impl HeadlessWaylandState {
             // The client still believes that it is being resized.
             self.push_all_toplevel_configures();
         }
-        // The outline of a dragged tile goes away.
-        self.surface_dirty |= matches!(drag.what, What::Swap { lifted: true, .. });
+        // The outline goes away.
+        self.surface_dirty |= matches!(
+            drag.what,
+            What::Swap { lifted: true, .. } | What::Move { lifted: true, .. }
+        );
         self.drag.active = None;
         self.tick_settling(Instant::now());
         self.sync_pointer_focus();

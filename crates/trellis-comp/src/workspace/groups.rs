@@ -433,19 +433,76 @@ impl CompositorCore {
         lifted
     }
 
-    /// Window `id`, which is in no group, becomes tab number `slot` of the group of `member`
-    /// and is shown. `false`, changing nothing, if that cannot be.
+    /// Window `id`, with all the tabs of its group if it is in one, comes before tab number
+    /// `slot` of the group of `member`, and is shown. `false`, changing nothing, if that cannot
+    /// be.
     pub fn drop_on_tabs(&mut self, id: u64, member: u64, slot: usize) -> bool {
-        if self.group_index(id).is_some()
-            || self.group_index(member).is_none()
-            || !self.may_be_grouped(id)
-        {
+        let Some(target) = self.group_index(member) else {
+            return false;
+        };
+        let own = self.group_index(id);
+        if own == Some(target) || !self.may_be_grouped(id) {
             return false;
         }
+        // The others are behind `id` already, and stay hidden while they change groups.
+        let moving = own.map_or_else(|| vec![id], |own| self.groups.remove(own).tabs);
         self.join(id, member);
-        let _ = self.move_tab(id, slot);
+        if let Some(group) = self.groups.iter_mut().find(|g| g.tabs.contains(&id)) {
+            group.tabs.retain(|tab| *tab != id);
+            let slot = slot.min(group.tabs.len());
+            group.tabs.splice(slot..slot, moving);
+        }
         self.relayout_all();
         true
+    }
+
+    /// The shown window of the group whose tabs are at `at`, below the dragged window `id`.
+    /// `None` if another window lies between, or `id` cannot become a tab.
+    #[must_use]
+    pub fn tabs_beneath(&self, id: u64, at: (f64, f64)) -> Option<u64> {
+        let within = |rect: Rect| crate::wayland_headless::contains(rect, at.0, at.1);
+        let seen = || {
+            let others = self.windows.values().filter(|win| win.id != id);
+            others.filter(|win| self.is_on_display(win.id))
+        };
+        if !self.may_be_grouped(id) || seen().any(ManagedWindow::is_fullscreen) {
+            return None;
+        }
+        seen()
+            .filter(|win| within(win.geometry) || self.tab_strip_of(win.id).is_some_and(within))
+            .max_by_key(|win| (self.floats(win.id), self.stack_position(win.id)))
+            .filter(|win| self.tab_strip_of(win.id).is_some_and(within))
+            .map(|win| win.id)
+    }
+
+    /// The nearest place to `frame`, where window `id` floats, that leaves its tabs in the area
+    /// free for windows.
+    pub(super) fn below_its_tabs(&self, id: u64, frame: Rect) -> Rect {
+        let top = self
+            .tabs_of(id)
+            .and_then(|_| self.work_area_of(id))
+            .and_then(|area| area.y.checked_add_unsigned(STRIP_HEIGHT + STRIP_GAP));
+        Rect {
+            y: top.map_or(frame.y, |top| frame.y.max(top)),
+            ..frame
+        }
+    }
+
+    /// Moves the floating groups down whose tabs are not in reach.
+    fn uncover_tabs(&mut self) {
+        let shown: Vec<u64> = self.groups.iter().map(|group| group.shown).collect();
+        for id in shown {
+            if !self.floats(id) || self.is_fullscreen(id) {
+                continue;
+            }
+            let Some(now) = self.windows.get(&id).map(|win| win.geometry) else {
+                continue;
+            };
+            let place = self.below_its_tabs(id, now);
+            if let Some(win) = self.windows.get_mut(&id).filter(|_| place != now) {
+                win.set_windowed_geometry(place);
+            }
+        }
     }
 
     /// [`Self::take_out`] for a dialog that joined a group by mistake: a group that waits for
@@ -634,6 +691,7 @@ impl CompositorCore {
 
     /// The windows behind a tab are where their group is.
     pub(super) fn settle_groups(&mut self) {
+        self.uncover_tabs();
         for group in &self.groups {
             let Some(place) = self
                 .windows

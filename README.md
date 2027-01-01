@@ -208,7 +208,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
 | `Super+G` | Make the window a group: new windows open as tabs in its tile. Again: take the group apart |
-| `Super+Page Down` / `Super+Page Up` | Next / previous tab of the group; or click a tab, or turn the wheel over the tabs. The middle button closes one. Drag a tab to put it elsewhere on the strip, or off it to take its window out; drag a window with `Super` onto the tabs to add it |
+| `Super+Page Down` / `Super+Page Up` | Next / previous tab of the group; or click a tab, or turn the wheel over the tabs. The middle button closes one. Drag a tab to put it elsewhere on the strip, or off it to take its window out; drag a window or a whole group with `Super` onto the tabs to add it |
 | `Super+Ctrl+Shift+←/→/↑/↓` | Take the window out of its group on that side; or put it into the tile there |
 | `Super+Ctrl+←/→/↑/↓` | Move the border beside the window the way the arrow points; the window on its other side takes or gives the room |
 | `Super+Ctrl+E` | Make all tiles the same size again; once more for the size of the master area from the settings |
