@@ -102,8 +102,17 @@ impl Manager {
     }
 
     fn can_hibernate(&self) -> String {
-        let cannot = self.with(|book| book.cannot_hibernate);
-        if cannot { "na" } else { "yes" }.to_owned()
+        self.with(|book| {
+            let blocked = book.others.iter().any(|(what, _, _, mode, ..)| {
+                mode == "block" && what.split(':').any(|what| what == "sleep")
+            });
+            match (book.cannot_hibernate, blocked) {
+                (true, _) => "na",
+                (false, true) => "inhibited",
+                (false, false) => "yes",
+            }
+        })
+        .to_owned()
     }
 
     fn hibernate_with_flags(&self, flags: u64) -> zbus::fdo::Result<()> {

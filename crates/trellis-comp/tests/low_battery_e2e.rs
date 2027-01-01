@@ -219,6 +219,16 @@ fn it_hibernates_even_without_a_lock_screen() -> TestResult {
 }
 
 #[test]
+fn a_block_does_not_turn_hibernating_into_sleeping() -> TestResult {
+    let mut setup = Setup::new("low-battery-blocked", "")?;
+    setup
+        .logind
+        .add_inhibitor("sleep:idle", "Backup", "Copying", "block");
+    setup.battery(3, true);
+    setup.until("no countdown", |s| s.message().contains("will hibernate"))
+}
+
+#[test]
 fn a_machine_that_cannot_hibernate_sleeps_and_a_block_is_named() -> TestResult {
     let mut setup = Setup::new("low-battery-sleep", "")?;
     setup.logind.forbid_hibernating();

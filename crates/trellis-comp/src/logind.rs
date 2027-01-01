@@ -258,11 +258,12 @@ impl LogindBus {
         done.map_err(|err| err.readable())
     }
 
-    /// Whether this machine can hibernate, and the user may ask for it without a password.
+    /// Whether this machine can hibernate, and the user may ask for it without a password. A
+    /// block held right now ("inhibited") does not change what the machine can do.
     #[must_use]
     pub fn can_hibernate(&self) -> bool {
         self.call::<_, String>("CanHibernate", &())
-            .is_ok_and(|answer| answer == "yes")
+            .is_ok_and(|answer| matches!(answer.as_str(), "yes" | "inhibited"))
     }
 
     /// Asks for what a nearly empty battery calls for ([`crate::low_battery`]).
