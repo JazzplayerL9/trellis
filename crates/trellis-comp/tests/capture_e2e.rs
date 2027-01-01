@@ -672,7 +672,12 @@ fn trusted_tool_captures_a_window_and_the_output_pixel_exact() -> TestResult {
 /// one of each.
 fn differing(a: &trellis_shot::Image, b: &trellis_shot::Image) -> Option<String> {
     let width = usize::try_from(a.width).ok()?.max(1);
-    let pairs = a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4));
+    let pairs = a
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0);
     let places: Vec<_> = pairs
         .enumerate()
         .filter(|(_, (a, b))| a != b)
