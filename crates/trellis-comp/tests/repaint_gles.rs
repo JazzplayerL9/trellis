@@ -321,7 +321,11 @@ fn random_steps_show_the_same_as_whole_frames() -> TestResult {
         let mut rng = Rng(0x1234_5678 + u64::from(scale));
         let mut windows: Vec<(Win, Pool)> = Vec::new();
         let mut partial = 0;
-        for n in 0..120 {
+        for n in 0..600 {
+            // How many frames are partial depends on when the windows answer.
+            if n >= 120 && partial > 40 {
+                break;
+            }
             let what = rng.below(10);
             match what {
                 _ if windows.len() < 2 => {
@@ -379,7 +383,7 @@ fn random_steps_show_the_same_as_whole_frames() -> TestResult {
             partial += u32::from(!step.whole() && !step.changes.is_empty());
         }
         check(
-            partial > 30,
+            partial > 40,
             format!("{name}: only {partial} partial frames"),
         )?;
     }
