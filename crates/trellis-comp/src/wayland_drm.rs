@@ -1754,6 +1754,7 @@ pub fn run_drm_session(
         "Trellis Desktop bare-metal DRM session running (Super+Shift+E logout, Super+Ctrl+R reload)"
     );
 
+    crate::realtime::go_first_if_allowed();
     run_until_exit(&mut event_loop, &mut runtime)?;
     Ok(finalize_drm_exit(&mut runtime))
 }

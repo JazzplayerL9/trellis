@@ -736,6 +736,8 @@ No code was copied.
 | **systemd** (`sd_notify(3)`, `sd_watchdog_enabled(3)`, `systemd.service(5)`) | documentation | The protocol: `WATCHDOG=1` to `$NOTIFY_SOCKET`, at half of `$WATCHDOG_USEC`, only if `$WATCHDOG_PID` is this process. |
 | **KWin** (`src/watchdog.cpp`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read and compared: a timer in the main loop sends the sign at half the time. Followed; for the supervisor its state has to be readable too. |
 | **KWin** (`src/helpers/wayland_wrapper/kwin_wrapper.cpp`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read: the wrapper ends a compositor that hangs when systemd's watchdog says so, and starts it again on the same socket. Followed, but Trellis' wrapper does the waiting too, since the login screen starts it and not systemd. |
+| **KWin** (`src/utils/realtime.cpp`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read: the compositor's thread runs as `SCHED_RR` at the lowest priority, reset on fork. Followed. |
+| **sway** (`sway/realtime.c`) | MIT *(behaviour only; zero code copied)* | Read and compared: the same priority, given back in a fork handler. Trellis uses the kernel's flag as KWin does, which covers every way to start a program. |
 | **Hyprland** (`src/debug/Overlay.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | Read and compared: average and spread of the time per frame, per render and per animation tick. Averages and the longest run are kept here too, for every piece; not followed is the overlay, which has to be drawn. |
 
 ## Taking the screen over (`trellis-comp`: `wayland_drm/leftovers`, 2027-01-01)

@@ -120,6 +120,7 @@ pub mod power_button;
 pub mod power_key_lock;
 pub mod power_losses;
 pub mod privacy;
+pub mod realtime;
 pub mod reload;
 pub mod reload_guard;
 pub mod rules;
