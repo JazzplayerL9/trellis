@@ -54,6 +54,7 @@ use trellis_proto::{ShowDesktop, StateSnapshot, is_twelve_hour_clock};
 use trellis_rhai_host::WidgetStore;
 use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::Place;
+use trellis_watch::Watchdog;
 
 use self::gallery::Asked;
 use super::WidgetsError;
@@ -980,9 +981,13 @@ pub fn run_widgets(
     spawn_ipc_thread(supervisor_socket, shared, move || {
         let _ = sender.send(Incoming::State);
     });
+    let mut watchdog = Watchdog::from_env();
     loop {
         app.step();
-        let wait = app.wait();
+        let now = Instant::now();
+        let sign = watchdog.alive(now);
+        let sign = sign.map(|at| at.saturating_duration_since(now));
+        let wait = app.wait().into_iter().chain(sign).min();
         event_loop
             .dispatch(wait, &mut app)
             .map_err(|e| WidgetsError::Loop(e.to_string()))?;

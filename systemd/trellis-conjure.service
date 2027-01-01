@@ -11,6 +11,8 @@ Type=simple
 ExecStart=/usr/bin/trellis-shell --widgets
 Restart=on-failure
 RestartSec=2
+# It hangs if its main loop is silent for this long (crates/trellis-watch).
+WatchdogSec=30
 # Widget scripts are untrusted; the sandbox limits each run, this limits the whole process.
 MemoryMax=256M
 TasksMax=32

@@ -1,6 +1,7 @@
 //! Binary entrypoint for `trellis-supervisor`.
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use clap::Parser;
 use tracing::{info, warn};
@@ -21,6 +22,7 @@ use trellis_supervisor::server::{bind_socket, serve};
 use trellis_supervisor::watcher::{
     default_config_path, default_socket_path, load_or_create_default_config, spawn_config_watcher,
 };
+use trellis_watch::Watchdog;
 
 /// Command-line flags for `trellis-supervisor`.
 #[derive(Debug, Parser)]
@@ -45,6 +47,16 @@ struct Cli {
     /// Disable live `PipeWire` (`pw-dump --monitor`) audio graph bridge.
     #[arg(long, default_value_t = false)]
     no_pipewire: bool,
+}
+
+/// Tells the service manager that the broker still answers: a lock that never comes free is as bad
+/// as a loop that stands still.
+async fn vouch(mut watchdog: Watchdog, broker: SupervisorBroker) {
+    while let Some(every) = watchdog.every() {
+        let _ = broker.is_privacy_active().await;
+        let _ = watchdog.alive(Instant::now());
+        tokio::time::sleep(every).await;
+    }
 }
 
 #[tokio::main]
@@ -113,6 +125,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(spawn_pipewire_bridge(broker.clone()))
     };
     let listener = bind_socket(&socket_path)?;
+    let _watchdog_task = tokio::spawn(vouch(Watchdog::from_env(), broker.clone()));
 
     info!(
         config = %config_path.display(),

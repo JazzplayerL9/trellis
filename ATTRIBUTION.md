@@ -728,3 +728,10 @@ No code was copied.
 | **GNOME `gsd-power`** (`plugins/power/gsd-power-manager.c`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read and compared: three steps, 20 seconds before the last one, and a sound that repeats. Not followed, a minute and no sound are calmer. |
 | **UPower** (`etc/UPower.conf`) | GPL-2.0-or-later *(behaviour only)* | Acts at 2 % by itself and stays as the last resort. |
 | **Desktop Notifications Specification** (freedesktop.org) | specification | `Notify` with `replaces_id`, `CloseNotification`, `ActionInvoked`, `NotificationClosed`. |
+
+## Watchdogs (`trellis-watch`, 2027-01-01)
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **systemd** (`sd_notify(3)`, `sd_watchdog_enabled(3)`, `systemd.service(5)`) | documentation | The protocol: `WATCHDOG=1` to `$NOTIFY_SOCKET`, at half of `$WATCHDOG_USEC`, only if `$WATCHDOG_PID` is this process. |
+| **KWin** (`src/watchdog.cpp`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read and compared: a timer in the main loop sends the sign at half the time. Followed; for the supervisor its state has to be readable too. |

@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use trellis_proto::config::{BarModule, ThemeConfig};
+use trellis_watch::Watchdog;
 
 use crate::desktop_source::{DesktopSource, TrellisSource};
 use crate::ipc_client::LiveShellState;
@@ -341,11 +342,13 @@ pub fn run_bar_from(
         private: false,
         clock: String::new(),
     };
+    let mut watchdog = Watchdog::from_env();
     while !client.is_closed() {
         // Before looking at anything, so that a change made from here on wakes the next wait.
         waker.clear();
         let now = Instant::now();
         let mut until = files.sync(&mut client, shared, &waker, now);
+        until = earlier(until, watchdog.alive(now));
         until = earlier(until, services.sync(&mut client, shared, &waker, now));
         until = earlier(until, sync_colors(&mut colors, shared, &waker, now));
         sync_clock(&mut timer, &mut drawn.clock, shared, &waker);

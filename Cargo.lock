@@ -4283,6 +4283,7 @@ dependencies = [
  "trellis-test-support",
  "trellis-tray",
  "trellis-values",
+ "trellis-watch",
  "vello_cpu",
  "wayland-client",
  "wayland-protocols",
@@ -4338,6 +4339,7 @@ dependencies = [
  "trellis-proto",
  "trellis-sandbox",
  "trellis-test-support",
+ "trellis-watch",
  "trellis-web",
  "zbus",
 ]
@@ -4365,6 +4367,10 @@ dependencies = [
 
 [[package]]
 name = "trellis-values"
+version = "0.1.0"
+
+[[package]]
+name = "trellis-watch"
 version = "0.1.0"
 
 [[package]]
