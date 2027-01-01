@@ -227,11 +227,6 @@ impl SceneServer {
                 open_items: false,
                 any_folder: false,
             };
-            let now = Instant::now();
-            let lately = |at| now.saturating_duration_since(at) < AI_GAP;
-            if self.by_ai.is_some_and(lately) {
-                return Err("A scene was started just now. Wait half a minute.".to_owned());
-            }
             // What is wrong may quote the file.
             let scene = scene::load(&self.dir, id).map_err(|_| {
                 format!(
@@ -239,6 +234,12 @@ impl SceneServer {
                      see it."
                 )
             })?;
+            // Only what would start something has to wait.
+            let now = Instant::now();
+            let lately = |at| now.saturating_duration_since(at) < AI_GAP;
+            if self.by_ai.is_some_and(lately) {
+                return Err("A scene was started just now. Wait half a minute.".to_owned());
+            }
             self.by_ai = Some(now);
             return self.set_up(server, &scene, may);
         }
