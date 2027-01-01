@@ -155,6 +155,22 @@ pub struct ReloadCheckpoint {
     /// Per-workspace `(layout, mfact, nmaster)` settings keyed by tag bitmask.
     #[serde(default)]
     pub per_tag_layouts: BTreeMap<u16, TagLayoutState>,
+    /// What layouts such as `tree` remember, with the windows' slots in place of their ids.
+    #[serde(default)]
+    pub layout_memories: Vec<SavedLayoutMemory>,
+}
+
+/// What a layout remembers of one workspace; see [`crate::workspace::CompositorCore`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedLayoutMemory {
+    /// Name of the output.
+    pub output: String,
+    /// The tags in view.
+    pub tags: u16,
+    /// Whose memory it is.
+    pub layout: LayoutId,
+    /// What it remembers.
+    pub memory: trellis_layout::Memory,
 }
 
 impl ReloadCheckpoint {
@@ -186,6 +202,7 @@ impl ReloadCheckpoint {
             terminals,
             apps,
             per_tag_layouts,
+            layout_memories: Vec::new(),
         }
     }
 }

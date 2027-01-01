@@ -11,7 +11,9 @@ use crate::types::{Change, Edges, Info, Input, LayoutError, Placement};
 /// A tiling layout: a function from windows and an area to rectangles.
 ///
 /// The same input must give the same answer: no clock, no random numbers, no state of its own.
-/// What a layout has to remember goes out and comes back as [`crate::Memory`]. That makes
+/// What a layout has to remember goes out and comes back as [`crate::Memory`]. Nobody tells it
+/// that windows came or went, since that happens out of view too: it compares its memory with the
+/// tiles. That makes
 /// answers cacheable and testable, and lets one layout serve every workspace.
 ///
 /// Only [`Self::info`] and [`Self::arrange`] are needed. The other methods are for layouts that
@@ -36,22 +38,6 @@ pub trait Layout: Send + Sync {
         _edges: Edges,
         _by: (i32, i32),
     ) -> Option<Change> {
-        None
-    }
-
-    /// A window was added as tile `at`; `pointer` is where the pointer is. For layouts with
-    /// memory.
-    fn added(
-        &self,
-        _input: &Input<'_>,
-        _at: usize,
-        _pointer: Option<(i32, i32)>,
-    ) -> Option<Change> {
-        None
-    }
-
-    /// The window `id` is gone. For layouts with memory.
-    fn removed(&self, _input: &Input<'_>, _id: u64) -> Option<Change> {
         None
     }
 

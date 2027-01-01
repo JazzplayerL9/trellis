@@ -39,7 +39,7 @@ use trellis_proto::{LayoutId, Rect};
 use crate::geometry::{centered, clipped, union};
 use crate::layouts::MasterStack;
 use crate::registry::{Layout, Registry};
-use crate::types::{Info, Input, LayoutError, Memory, Params, Placement, Tile};
+use crate::types::{Change, Edges, Info, Input, LayoutError, Memory, Params, Placement, Tile};
 
 /// The room left free around tiled windows, in logical pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -270,7 +270,111 @@ fn checked(
     Ok(placement)
 }
 
+/// Whether a host may keep what the change remembers.
+fn usable(change: &Change) -> bool {
+    change.memory.as_ref().is_none_or(Memory::fits)
+}
+
+/// A request as a layout may see it: parameters inside their limits, sizes with the gaps.
+struct Prepared {
+    params: Params,
+    output: Rect,
+    /// The tiles as they are, for a layout without gaps.
+    bare: Vec<Tile>,
+    /// The tiles with the gap around each.
+    wider: Vec<Tile>,
+}
+
+impl Prepared {
+    fn new(request: &Request<'_>) -> Self {
+        let inner = u32::from(request.gaps.inner);
+        let with_gap = |side: u32| {
+            if side == 0 {
+                0
+            } else {
+                side.saturating_add(inner)
+            }
+        };
+        // A client may say that its greatest size is below its least; the least counts.
+        let most = |max: u32, min: u32| if max == 0 { 0 } else { max.max(min) };
+        let bare: Vec<Tile> = request
+            .tiles
+            .iter()
+            .map(|tile| Tile {
+                max: (most(tile.max.0, tile.min.0), most(tile.max.1, tile.min.1)),
+                ..*tile
+            })
+            .collect();
+        let wider = bare
+            .iter()
+            .map(|tile| Tile {
+                min: (with_gap(tile.min.0), with_gap(tile.min.1)),
+                max: (with_gap(tile.max.0), with_gap(tile.max.1)),
+                ..*tile
+            })
+            .collect();
+        Self {
+            params: request.params.sanitized(),
+            output: never_empty(request.output),
+            bare,
+            wider,
+        }
+    }
+
+    fn input<'a>(&'a self, info: &Info, request: &Request<'a>) -> Input<'a> {
+        Input {
+            area: if info.gaps {
+                request.gaps.area(request.work_area)
+            } else {
+                never_empty(request.work_area)
+            },
+            output: self.output,
+            tiles: if info.gaps { &self.wider } else { &self.bare },
+            focused: request.focused.filter(|at| *at < request.tiles.len()),
+            params: &self.params,
+            memory: request.memory,
+        }
+    }
+}
+
 impl Registry {
+    /// What layout `id` would change if an edge of tile `at` were dragged by `by` pixels
+    /// ([`Layout::resize`]), starting from the memory in `request`. `None` if it leaves that to
+    /// the host or nothing would move.
+    #[must_use]
+    pub fn resize(
+        &self,
+        id: LayoutId,
+        request: &Request<'_>,
+        at: usize,
+        edges: Edges,
+        by: (i32, i32),
+    ) -> Option<Change> {
+        let (layout, info) = self.get(id).zip(self.info(id))?;
+        let prepared = Prepared::new(request);
+        let change = layout.resize(&prepared.input(info, request), at, edges, by);
+        change.filter(usable)
+    }
+
+    /// What layout `id` would change on the command `text` ([`Layout::message`]).
+    ///
+    /// # Errors
+    /// [`LayoutError::Unknown`] without such a layout, or what the layout itself says.
+    pub fn message(
+        &self,
+        id: LayoutId,
+        request: &Request<'_>,
+        text: &str,
+    ) -> Result<Option<Change>, LayoutError> {
+        let (layout, info) = self
+            .get(id)
+            .zip(self.info(id))
+            .ok_or(LayoutError::Unknown(id))?;
+        let prepared = Prepared::new(request);
+        let change = layout.message(&prepared.input(info, request), text)?;
+        Ok(change.filter(usable))
+    }
+
     /// Arranges the tiles of `request` with layout `id`, by the rules in the
     /// [module docs](crate::host): gaps added, the answer checked, `tile` instead of an answer
     /// that cannot be used. Always gives every tile a rectangle that is not empty, unless the
@@ -342,49 +446,10 @@ impl Registry {
             };
         }
 
-        let params = request.params.sanitized();
-        let output = never_empty(request.output);
-        let area_for = |info: &Info| {
-            if info.gaps {
-                request.gaps.area(request.work_area)
-            } else {
-                never_empty(request.work_area)
-            }
-        };
-        let inner = u32::from(request.gaps.inner);
-        let with_gap = |side: u32| {
-            if side == 0 {
-                0
-            } else {
-                side.saturating_add(inner)
-            }
-        };
-        // A client may say that its greatest size is below its least; the least counts.
-        let most = |max: u32, min: u32| if max == 0 { 0 } else { max.max(min) };
-        let bare: Vec<Tile> = request
-            .tiles
-            .iter()
-            .map(|tile| Tile {
-                max: (most(tile.max.0, tile.min.0), most(tile.max.1, tile.min.1)),
-                ..*tile
-            })
-            .collect();
-        let wider: Vec<Tile> = bare
-            .iter()
-            .map(|tile| Tile {
-                min: (with_gap(tile.min.0), with_gap(tile.min.1)),
-                max: (with_gap(tile.max.0), with_gap(tile.max.1)),
-                ..*tile
-            })
-            .collect();
-        let input_for = |info: &Info| Input {
-            area: area_for(info),
-            output,
-            tiles: if info.gaps { &wider } else { &bare },
-            focused: request.focused.filter(|at| *at < request.tiles.len()),
-            params: &params,
-            memory: request.memory,
-        };
+        let prepared = Prepared::new(request);
+        let input_for = |info: &Info| prepared.input(info, request);
+        let bare = &prepared.bare;
+        let output = prepared.output;
         let finish = |info: &Info, placement: Placement, problem: Option<LayoutError>| {
             let places: Vec<Rect> = placement
                 .rects
@@ -407,7 +472,7 @@ impl Registry {
                 layout: info.id,
                 rects: places
                     .iter()
-                    .zip(&bare)
+                    .zip(bare)
                     .map(|(place, tile)| filled(*place, tile.max))
                     .collect(),
                 places,
@@ -527,6 +592,7 @@ mod tests {
             "fair_horizontal",
             "dwindle",
             "spiral",
+            "tree",
             "corner_nw",
             "corner_se",
             "magnifier",
@@ -564,11 +630,11 @@ mod tests {
                 }
             }
         }
-        assert_eq!(tested, 14 * 14);
+        assert_eq!(tested, 15 * 14);
         Ok(())
     }
 
-    const ALL: [&str; 16] = [
+    const ALL: [&str; 17] = [
         "tile",
         "tile_left",
         "tile_bottom",
@@ -580,6 +646,7 @@ mod tests {
         "fair_horizontal",
         "dwindle",
         "spiral",
+        "tree",
         "corner_nw",
         "corner_se",
         "magnifier",

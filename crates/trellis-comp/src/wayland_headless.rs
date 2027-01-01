@@ -3716,7 +3716,8 @@ impl HeadlessWaylandServer {
 
         self.append_unmapped_restores(&mut terminals, &mut apps);
         let per_tag_layouts = self.state.core.primary_output_per_tag_layouts();
-        ReloadCheckpoint::new(
+        let layout_memories = self.state.core.saved_layout_memories();
+        let checkpoint = ReloadCheckpoint::new(
             selected_tags,
             layout,
             mfact,
@@ -3726,7 +3727,11 @@ impl HeadlessWaylandServer {
             terminals,
             apps,
             per_tag_layouts,
-        )
+        );
+        ReloadCheckpoint {
+            layout_memories,
+            ..checkpoint
+        }
     }
 
     /// Adds work that has no window yet, so a quick second reload never loses it:
@@ -3851,6 +3856,9 @@ impl HeadlessWaylandServer {
             ckpt.nmaster,
             &ckpt.per_tag_layouts,
         );
+        self.state
+            .core
+            .expect_layout_memories(&ckpt.layout_memories);
         self.state.surface_dirty = true;
         self.state.pending_restores.clear();
         self.state.pending_titles.clear();

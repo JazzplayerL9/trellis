@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use trellis_proto::{LayoutId, Rect};
 
 use crate::geometry::Axis;
@@ -60,7 +61,7 @@ pub enum Fill {
 }
 
 /// A value of a layout's own option or memory.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Value {
     /// Yes or no.
     Bool(bool),
@@ -70,6 +71,9 @@ pub enum Value {
     Number(f64),
     /// Text.
     Text(String),
+    /// A window, by [`Tile::id`]. Of its own kind so that a host can find the windows in a
+    /// memory it does not understand: to forget what is about none that is left.
+    Window(u64),
     /// Values in order.
     List(Vec<Self>),
     /// Values by name.
@@ -83,7 +87,7 @@ impl Value {
     pub fn weight(&self) -> usize {
         match self {
             Self::Bool(_) => 1,
-            Self::Int(_) | Self::Number(_) => 8,
+            Self::Int(_) | Self::Number(_) | Self::Window(_) => 8,
             Self::Text(text) => text.len().saturating_add(2),
             Self::List(items) => items
                 .iter()
@@ -94,6 +98,28 @@ impl Value {
                     .saturating_add(value.weight())
             }),
         }
+    }
+
+    /// This with other ids for its windows; `None` if a number in it is infinite or none at all,
+    /// which a file could not hold.
+    fn renamed(&self, name: &dyn Fn(u64) -> u64) -> Option<Self> {
+        Some(match self {
+            Self::Window(id) => Self::Window(name(*id)),
+            Self::Number(number) if !number.is_finite() => return None,
+            Self::List(items) => Self::List(
+                items
+                    .iter()
+                    .map(|item| item.renamed(name))
+                    .collect::<Option<_>>()?,
+            ),
+            Self::Map(entries) => {
+                let entries = entries.iter();
+                let entry =
+                    |(key, value): (&String, &Self)| Some((key.clone(), value.renamed(name)?));
+                Self::Map(entries.map(entry).collect::<Option<_>>()?)
+            }
+            Self::Bool(_) | Self::Int(_) | Self::Number(_) | Self::Text(_) => self.clone(),
+        })
     }
 
     /// The text, if this is one.
@@ -116,8 +142,8 @@ impl Value {
 }
 
 /// What a layout remembers between two calls, for one output, set of tags and layout: a split
-/// tree, a scroll position. Reserved for layouts with memory; the built-in ones have none.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// tree, a scroll position.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Memory(pub BTreeMap<String, Value>);
 
 impl Memory {
@@ -133,6 +159,31 @@ impl Memory {
                 .saturating_add(2)
                 .saturating_add(value.weight())
         })
+    }
+
+    /// Whether a window that `is_there` is in it.
+    #[must_use]
+    pub fn is_about(&self, is_there: impl Fn(u64) -> bool) -> bool {
+        let mut left: Vec<&Value> = self.0.values().collect();
+        while let Some(value) = left.pop() {
+            match value {
+                Value::Window(id) if is_there(*id) => return true,
+                Value::List(items) => left.extend(items),
+                Value::Map(entries) => left.extend(entries.values()),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The same about windows with other ids: what `name` makes of each. So a host can keep it in
+    /// a file and find the windows again that come back with new ids. `None` if it holds a number
+    /// that is none, which a file cannot.
+    #[must_use]
+    pub fn renamed(&self, name: impl Fn(u64) -> u64) -> Option<Self> {
+        let entries = self.0.iter();
+        let entry = |(key, value): (&String, &Value)| Some((key.clone(), value.renamed(&name)?));
+        entries.map(entry).collect::<Option<_>>().map(Self)
     }
 
     /// Whether a host keeps it: at most [`Self::MAX_BYTES`].
@@ -371,6 +422,13 @@ impl Info {
         self
     }
 
+    /// The same with [`Self::has_memory`] set.
+    #[must_use]
+    pub const fn with_memory(mut self) -> Self {
+        self.has_memory = true;
+        self
+    }
+
     /// The same with [`Self::single`] set.
     #[must_use]
     pub const fn with_single(mut self) -> Self {
@@ -500,6 +558,22 @@ mod tests {
             .0
             .insert("big".to_owned(), Value::Text("x".repeat(Memory::MAX_BYTES)));
         assert!(!memory.fits());
+    }
+
+    #[test]
+    fn a_host_finds_the_windows_in_any_memory() {
+        let mut memory = Memory::default();
+        assert!(!memory.is_about(|_| true));
+        let inner = BTreeMap::from([("w".to_owned(), Value::Window(7))]);
+        let list = Value::List(vec![Value::Int(3), Value::Map(inner)]);
+        memory.0.insert("deep".to_owned(), list);
+        assert!(memory.is_about(|id| id == 7));
+        assert!(!memory.is_about(|id| id == 3), "a number is no window");
+        let other = memory.renamed(|id| id + 1).unwrap_or_default();
+        assert!(other.is_about(|id| id == 8) && !other.is_about(|id| id == 7));
+        assert_eq!(other.renamed(|id| id - 1), Some(memory.clone()));
+        memory.0.insert("bad".to_owned(), Value::Number(f64::NAN));
+        assert_eq!(memory.renamed(|id| id), None);
     }
 
     #[test]

@@ -280,6 +280,7 @@ fn the_registry_holds_the_whole_family_with_tile_first_and_floating_last() -> Te
         "fair_horizontal",
         "dwindle",
         "spiral",
+        "tree",
         "corner_nw",
         "corner_ne",
         "corner_sw",

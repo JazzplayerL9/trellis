@@ -69,7 +69,7 @@ For the AI, in this order:
 ### 1.3 `dwl`-Style Tiling Core, Compositor & Headless Self-Test Harness (`trellis-comp`)
 - [x] Pure-Rust `dwl` Window Manager core (`tags.rs`, `rules.rs`, `privacy.rs`, `workspace.rs`):
   - [x] Master-stack (`nmaster`, `mfact`), monocle, and floating layout geometry solver with safe integer math & gaps
-  - [x] Layouts as a crate of their own (`trellis-layout`): open layout names, a registry, the gap rule in the host, and 19 layouts (tile on four sides, centre, fair, dwindle, spiral, corners, magnifier, monocle, fullscreen, columns, rows, floating); a default layout per tag in the settings
+  - [x] Layouts as a crate of their own (`trellis-layout`): open layout names, a registry, the gap rule in the host, and 20 layouts (tile on four sides, centre, fair, dwindle, spiral, tree, corners, magnifier, monocle, fullscreen, columns, rows, floating); a default layout per tag in the settings
   - [x] 9-bitmask per-monitor tags (`1..=9`), multi-tag view (`1+3`), occupied & urgent indicators
   - [x] Smart dock/undock output migration remembering origin output IDs
   - [x] Hot-reloadable regex TOML window rules + auto-float/center for dialogs/modals/PiP

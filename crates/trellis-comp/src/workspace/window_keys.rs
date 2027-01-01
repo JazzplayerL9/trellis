@@ -257,6 +257,12 @@ impl CompositorCore {
         let Some(rising) = rising else {
             return false;
         };
+        if self.layout_remembers(rising) {
+            // Put in front, it would move every window on by a place; so the two trade.
+            let traded = self.swap_tiles(rising, first);
+            self.focus_by_key(rising);
+            return traded;
+        }
         self.window_order.retain(|&id| id != rising);
         let slot = self
             .window_order
@@ -537,7 +543,14 @@ impl CompositorCore {
         if win.floating || win.scratchpad.is_some() || win.swallows_terminal.is_some() {
             return None;
         }
-        match self.config.tiling.new_window {
+        let wanted = match self.config.tiling.new_window {
+            // There the order says which tile is halved.
+            NewWindowPlacement::End if self.layout_remembers(id) => {
+                NewWindowPlacement::AfterFocused
+            }
+            wanted => wanted,
+        };
+        match wanted {
             NewWindowPlacement::End => None,
             NewWindowPlacement::Master => Some(0),
             NewWindowPlacement::AfterFocused => {

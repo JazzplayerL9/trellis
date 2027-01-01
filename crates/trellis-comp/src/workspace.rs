@@ -866,6 +866,12 @@ impl CompositorCore {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        let tile = self.a_tile_on(out_name);
+        if let Some(tile) = tile
+            && self.tell_layout(tile, &format!("main {delta}")).is_some()
+        {
+            return;
+        }
         if let Some(out) = self.outputs.get_mut(out_name) {
             out.mfact = (out.mfact + delta).clamp(0.1, 0.9);
             out.save_current_tag_layout();

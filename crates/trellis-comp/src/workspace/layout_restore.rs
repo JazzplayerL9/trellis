@@ -1,0 +1,258 @@
+//! What layouts remember, over a reload.
+//!
+//! Windows come back one by one, in any order, with new ids, and some never. What stays is the
+//! slot each had in the tiling order. So the checkpoint has the layouts' memory with slots in
+//! place of ids. Until all windows are back, a layout is asked each time with that memory and the
+//! ids there are by now: it takes those that are missing for closed windows, so the others share
+//! their room, and each one that comes finds its old place free. No layout has to know of this.
+
+use std::time::{Duration, Instant};
+
+use trellis_layout::Memory;
+
+use super::{CompositorCore, MemoryPlace};
+use crate::reload::SavedLayoutMemory;
+
+/// A window that is not back by then is not waited for.
+const WAIT: Duration = Duration::from_secs(60);
+/// More workspaces than anybody has.
+const MOST: usize = 64;
+/// All memories in a checkpoint together ([`Memory::weight`]), a few hundred windows: too large a
+/// checkpoint would be refused, and the windows are more important.
+const MOST_BYTES: usize = 6 * 1024;
+/// Ids from here on are no window's: slots that are still empty.
+const MISSING: u64 = u64::MAX / 2;
+/// Ids from here on are of windows that had no slot when the checkpoint was written.
+const LOST: u64 = MISSING + MISSING / 2;
+
+/// What a layout remembered, with slots for ids.
+#[derive(Debug, Clone)]
+pub(super) struct Expected {
+    memory: Memory,
+    until: Instant,
+}
+
+impl CompositorCore {
+    /// What the layouts remember, for a [`crate::reload::ReloadCheckpoint`].
+    #[must_use]
+    pub fn saved_layout_memories(&self) -> Vec<SavedLayoutMemory> {
+        // The slots the checkpoint gives the windows.
+        let order: Vec<u64> = self
+            .windows_with_tabs()
+            .into_iter()
+            .filter(|id| self.window_summary(*id).is_some())
+            .collect();
+        let slot = |id: u64| {
+            let at = order.iter().position(|own| *own == id);
+            at.and_then(|at| u64::try_from(at).ok())
+                .unwrap_or_else(|| LOST.saturating_add(id % MISSING / 2))
+        };
+        let mut left = MOST_BYTES;
+        let host = &self.layouts;
+        let places = host.memory.keys().chain(host.expected.keys());
+        let places: std::collections::BTreeSet<&MemoryPlace> = places.collect();
+        places
+            .into_iter()
+            .take(MOST)
+            .filter_map(|place| {
+                let memory = self.as_it_is_now(place)?.renamed(slot)?;
+                left = left.checked_sub(memory.weight())?;
+                let (output, tags, layout) = place.clone();
+                Some(SavedLayoutMemory {
+                    output,
+                    tags,
+                    layout,
+                    memory,
+                })
+            })
+            .collect()
+    }
+
+    /// Gives the layouts back what they remembered, as soon as their windows are there.
+    pub fn expect_layout_memories(&mut self, saved: &[SavedLayoutMemory]) {
+        let until = Instant::now() + WAIT;
+        self.layouts.expected = saved
+            .iter()
+            .take(MOST)
+            .filter(|one| one.memory.fits())
+            .map(|one| {
+                let place = (one.output.clone(), one.tags, one.layout);
+                let memory = one.memory.clone();
+                (place, Expected { memory, until })
+            })
+            .collect();
+    }
+
+    /// What is remembered at `place`, and whether that is from before a reload.
+    pub(super) fn remembered_at(&mut self, place: &MemoryPlace) -> (Memory, bool) {
+        let memory = self.as_it_is_now(place).unwrap_or_default();
+        let Some(expected) = self.layouts.expected.get(place) else {
+            return (memory, false);
+        };
+        let missing = memory.is_about(|id| (MISSING..LOST).contains(&id));
+        if !missing || Instant::now() >= expected.until {
+            self.layouts.expected.remove(place);
+        }
+        (memory, true)
+    }
+
+    /// The memory at `place` with the ids the windows have now.
+    fn as_it_is_now(&self, place: &MemoryPlace) -> Option<Memory> {
+        let Some(expected) = self.layouts.expected.get(place) else {
+            return self.layouts.memory.get(place).cloned();
+        };
+        expected.memory.renamed(|slot| {
+            if slot >= MISSING {
+                return slot;
+            }
+            let back = self.windows.values().find(|win| {
+                win.restore_slot
+                    .is_some_and(|own| u64::try_from(own) == Ok(slot))
+            });
+            back.map_or_else(|| MISSING.saturating_add(slot), |win| win.id)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trellis_proto::{LayoutId, ProtoError, Rect, TrellisConfig};
+
+    use super::*;
+    use crate::rules::WindowKind;
+    use crate::tags::TagMask;
+    use crate::workspace::NewWindowSpec;
+
+    fn core() -> Result<CompositorCore, ProtoError> {
+        let mut config = TrellisConfig::default();
+        config.rules.clear();
+        config.bar.enabled = false;
+        let mut core = CompositorCore::new(config)?;
+        core.connect_output(
+            "eDP-1",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
+        core.set_layout(LayoutId::literal("tree"));
+        Ok(core)
+    }
+
+    fn open(core: &mut CompositorCore, app: &str) -> u64 {
+        core.map_window(NewWindowSpec {
+            app_id: app.to_owned(),
+            title: app.to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        })
+    }
+
+    fn places(core: &CompositorCore, ids: &[u64]) -> Vec<Option<Rect>> {
+        ids.iter().map(|id| core.place_of(*id)).collect()
+    }
+
+    fn come_back(core: &mut CompositorCore, slot: usize) -> u64 {
+        // Another id than before.
+        let passing = open(core, "passing");
+        let id = open(core, "back");
+        core.unmap_window(passing);
+        core.apply_restored_window_placement(id, TagMask::TAG_ONE, slot, false, false, false);
+        id
+    }
+
+    /// Where the windows were, and what the checkpoint has of it.
+    type Arranged = (Vec<Option<Rect>>, Vec<SavedLayoutMemory>);
+
+    /// Four windows, not one behind the other, and a border that was moved.
+    fn arranged() -> Result<Arranged, Box<dyn std::error::Error>> {
+        let mut core = core()?;
+        let first = open(&mut core, "a");
+        for (behind, app) in [(None, "b"), (Some(first), "c"), (Some(first), "d")] {
+            if behind.is_some() {
+                core.focus_window(behind);
+            }
+            let _ = open(&mut core, app);
+        }
+        core.adjust_mfact(0.15);
+        let order = core.windows_with_tabs();
+        let saved = core.saved_layout_memories();
+        // As the file does.
+        let saved = serde_json::from_str(&serde_json::to_string(&saved)?)?;
+        Ok((places(&core, &order), saved))
+    }
+
+    #[test]
+    fn every_window_finds_its_place_again_in_whatever_order_they_come()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (before, saved) = arranged()?;
+        for slots in [[0, 1, 2, 3], [3, 1, 0, 2], [2, 3, 1, 0]] {
+            let mut core = core()?;
+            core.expect_layout_memories(&saved);
+            let mut ids = [0; 4];
+            for slot in slots {
+                let id = come_back(&mut core, slot);
+                if let Some(own) = ids.get_mut(slot) {
+                    *own = id;
+                }
+                // Those that are there leave no hole.
+                let area = |rect: Rect| u64::from(rect.width) * u64::from(rect.height);
+                let there: Vec<u64> = ids.iter().copied().filter(|id| *id != 0).collect();
+                let covered: u64 = places(&core, &there).into_iter().flatten().map(area).sum();
+                assert!(covered > 1_800_000, "{slots:?}, {slot}: {covered}");
+            }
+            assert_eq!(places(&core, &ids), before, "{slots:?}");
+            assert!(core.layouts.expected.is_empty(), "nothing to wait for");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn another_reload_before_all_are_back_loses_nothing() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (before, saved) = arranged()?;
+        // On a workspace that was not looked at since.
+        let mut between = core()?;
+        between.view_tags(TagMask::from_tag(2).unwrap_or(TagMask::TAG_ONE));
+        between.expect_layout_memories(&saved);
+        for slot in 0..4 {
+            let _ = come_back(&mut between, slot);
+        }
+        let again = between.saved_layout_memories();
+        let mut core = core()?;
+        core.expect_layout_memories(&again);
+        let ids: Vec<u64> = (0..4).map(|slot| come_back(&mut core, slot)).collect();
+        assert_eq!(places(&core, &ids), before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_that_stays_away_is_not_waited_for() -> Result<(), Box<dyn std::error::Error>> {
+        let (_, saved) = arranged()?;
+        let mut core = core()?;
+        core.expect_layout_memories(&saved);
+        let one = come_back(&mut core, 0);
+        let other = come_back(&mut core, 3);
+        assert!(!core.layouts.expected.is_empty());
+        for expected in core.layouts.expected.values_mut() {
+            expected.until = Instant::now();
+        }
+        core.focus_window(Some(one));
+        let new = open(&mut core, "new");
+        assert!(core.layouts.expected.is_empty());
+        let shape = places(&core, &[one, other, new]);
+        core.view_tags(TagMask::from_tag(2).unwrap_or(TagMask::TAG_ONE));
+        core.view_tags(TagMask::TAG_ONE);
+        assert_eq!(places(&core, &[one, other, new]), shape);
+        // Moving a border ends the wait too.
+        let mut core = self::core()?;
+        core.expect_layout_memories(&saved);
+        let (_, _) = (come_back(&mut core, 0), come_back(&mut core, 1));
+        core.adjust_mfact(-0.1);
+        assert!(core.layouts.expected.is_empty());
+        Ok(())
+    }
+}

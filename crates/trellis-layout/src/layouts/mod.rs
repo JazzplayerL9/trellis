@@ -17,6 +17,7 @@ pub mod magnifier;
 pub mod master_stack;
 pub mod monocle;
 pub mod spiral;
+pub mod tree;
 
 pub use center::{CENTER, Center};
 pub use corner::{CORNER_NE, CORNER_NW, CORNER_SE, CORNER_SW, Corner, CornerLayout};
@@ -28,6 +29,7 @@ pub use magnifier::{MAGNIFIER, Magnifier};
 pub use master_stack::{MasterStack, Side, TILE_BOTTOM, TILE_LEFT, TILE_TOP};
 pub use monocle::Monocle;
 pub use spiral::{DWINDLE, SPIRAL, Spiral};
+pub use tree::{TREE, TreeLayout};
 
 /// An id of this crate from its literal.
 const fn id(text: &str) -> LayoutId {
@@ -66,6 +68,7 @@ pub fn builtin() -> Vec<Arc<dyn Layout>> {
         Arc::new(Fair { horizontal: true }),
         Arc::new(Spiral { winding: false }),
         Arc::new(Spiral { winding: true }),
+        Arc::new(TreeLayout),
         Arc::new(CornerLayout(Corner::NorthWest)),
         Arc::new(CornerLayout(Corner::NorthEast)),
         Arc::new(CornerLayout(Corner::SouthWest)),

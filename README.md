@@ -217,7 +217,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Ctrl+←/→/↑/↓` | Move the border beside the window the way the arrow points; the window on its other side takes or gives the room |
 | `Super+Ctrl+E` | Make all tiles the same size again; once more for the size of the master area from the settings |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
-| `Super+]` / `Super+[` | The next / previous layout of this workspace (19 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
+| `Super+]` / `Super+[` | The next / previous layout of this workspace (20 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super+Shift+Space` | Float this window, or put it back into the tiling |
 | `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto |

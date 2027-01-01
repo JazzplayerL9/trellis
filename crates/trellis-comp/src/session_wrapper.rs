@@ -767,8 +767,12 @@ fn supervise_child(
 mod tests {
     use super::*;
 
+    /// A folder no other test has, also not one that calls its own the same.
     fn scratch(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("trellis-sw-{label}-{}", std::process::id()))
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("trellis-sw-{label}-{}-{number}", std::process::id());
+        std::env::temp_dir().join(name)
     }
 
     #[test]
