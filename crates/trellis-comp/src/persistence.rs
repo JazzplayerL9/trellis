@@ -217,6 +217,8 @@ fn detect_chromium_password_store_in(
 #[must_use]
 pub fn normalize_relaunch_argv(argv: Vec<String>) -> Vec<String> {
     let store = detect_chromium_password_store();
+    // A checkpoint from before this was done when saving.
+    let argv = crate::reload::taken_apart(argv, Path::is_file);
     normalize_relaunch_argv_with(argv, find_in_path, store)
 }
 

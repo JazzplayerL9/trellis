@@ -411,7 +411,7 @@ pub fn resolve_client_cmdline(pid: i32) -> Option<Vec<String>> {
 /// Takes a command line apart that its process has overwritten with a single string, as
 /// Chromium and the browsers made from it do. Where an argument had a space cannot be seen any
 /// more; they begin with `--` or are addresses, so only there a new one starts.
-fn taken_apart(argv: Vec<String>, is_file: impl Fn(&Path) -> bool) -> Vec<String> {
+pub(crate) fn taken_apart(argv: Vec<String>, is_file: impl Fn(&Path) -> bool) -> Vec<String> {
     let [line] = argv.as_slice() else {
         return argv;
     };
