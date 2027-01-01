@@ -21,6 +21,8 @@ pub enum Clip {
     Scenes,
     /// Tiles change places, by keyboard and by mouse.
     Tiles,
+    /// Windows share a tile as tabs, by keyboard and by mouse.
+    Tabs,
     /// From window to window, the last used first.
     Switch,
     /// Tiles get larger and smaller by keyboard, and equal again.
@@ -69,6 +71,7 @@ impl Clip {
             Self::Layouts => layouts(desk),
             Self::Scenes => scenes(desk),
             Self::Tiles => tiles(desk),
+            Self::Tabs => tabs(desk),
             Self::Switch => switch(desk),
             Self::Sizes => sizes(desk),
             Self::Desktop => desktop(desk),
@@ -167,6 +170,34 @@ fn tiles(desk: &mut Desk) -> Result<(), AnyError> {
     desk.rest(1200);
     desk.reel.caption("")?;
     desk.rest(900);
+    Ok(())
+}
+
+fn tabs(desk: &mut Desk) -> Result<(), AnyError> {
+    begin_with(desk, &["cad", "browser"])?;
+    desk.rest(900);
+    let words = "Super + G   this window gets tabs";
+    desk.shortcut(words, KeyModifiers::SUPER, KeySymbol::Letter('g'))?;
+    desk.rest(1100);
+    desk.reel.caption("new windows open as tabs")?;
+    desk.open_app("slicer")?;
+    desk.rest(1300);
+    desk.reel
+        .caption("Super + drag   another window onto the tabs")?;
+    desk.glide_to(800, 200, 300)?;
+    desk.drag_window_to(800, 350, 800)?;
+    desk.rest(1200);
+    let words = "Super + Page Down   the next tab";
+    for _ in 0..2 {
+        desk.shortcut(words, KeyModifiers::SUPER, KeySymbol::PageDown)?;
+        desk.rest(900);
+    }
+    desk.reel.caption("drag a tab off   to take it out")?;
+    desk.glide_to(630, 44, 500)?;
+    desk.drag_to(300, 420, 900)?;
+    desk.rest(1300);
+    desk.reel.caption("")?;
+    desk.rest(700);
     Ok(())
 }
 

@@ -172,10 +172,16 @@ impl Desk {
             .map_err(|_| "the compositor panicked".into())
     }
 
+    /// All windows, also those behind another tab.
+    fn count_windows(&self) -> Result<usize, AnyError> {
+        let wm = self.lock()?.wm_state();
+        Ok(wm.windows.len() + wm.hidden_tabs.len())
+    }
+
     /// Waits until there are `count` windows, and until they have drawn themselves.
     pub fn see_windows(&self, count: usize) -> Result<(), AnyError> {
         self.until("the windows", START_LIMIT, |desk| {
-            Ok(desk.lock()?.wm_state().windows.len() >= count)
+            Ok(desk.count_windows()? >= count)
         })?;
         self.rest(900);
         Ok(())
@@ -183,7 +189,7 @@ impl Desk {
 
     /// Opens a terminal, tiled like any window.
     pub fn open_shell(&self) -> Result<(), AnyError> {
-        let before = self.lock()?.wm_state().windows.len();
+        let before = self.count_windows()?;
         let home = self.dir.join("home");
         self.lock()?.spawn_terminal_in_dir(Some(&home));
         self.see_windows(before + 1)
@@ -191,7 +197,7 @@ impl Desk {
 
     /// Opens the made-up program `id`.
     pub fn open_app(&mut self, id: &str) -> Result<(), AnyError> {
-        let before = self.lock()?.wm_state().windows.len();
+        let before = self.count_windows()?;
         let me = std::env::current_exe()?.display().to_string();
         let command = window::app(id)?.command(&me);
         let (program, args) = command.split_first().ok_or("no command")?;

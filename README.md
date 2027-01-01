@@ -57,7 +57,7 @@ runs until you say yes. Proposing commands is off until you [allow it](./docs/CO
 ![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
 
 <details>
-<summary><b>More clips:</b> moving and resizing tiles, switching windows, showing the desktop, shortcuts, clipboard, widgets, night light, lock screen, Privacy Blackout</summary>
+<summary><b>More clips:</b> moving and resizing tiles, tabs, switching windows, showing the desktop, shortcuts, clipboard, widgets, night light, lock screen, Privacy Blackout</summary>
 
 Tiles change places by keyboard and by mouse:
 
@@ -66,6 +66,10 @@ Tiles change places by keyboard and by mouse:
 Tiles get larger and smaller by keyboard, and equal again:
 
 ![Super+Ctrl and an arrow key moves the border beside the window to the left, which makes it wider, and then the one above it down, which gives the window above more room. Super+Ctrl+E gives all windows of its column the same height, and pressed again puts the master area back to its usual width.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/sizes.webp)
+
+Windows share a tile as tabs:
+
+![Super+G gives the browser a tab, and the slicer opened next becomes a second one. The CAD window is dragged onto the tabs with Super held, Super+Page Down goes from tab to tab, and the browser's tab is dragged off, which makes it a window of its own again.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/tabs.webp)
 
 From window to window:
 
