@@ -75,8 +75,9 @@ Layout scripts stay in the tick with their limit of 5 ms. The settings program, 
 **Measured 2027-01-01** (`trellis-pieces`, 51 min, builds running most of the time): 166 of 123,093 rounds of the compositor took longer than
 16.7 ms, the longest 204 ms. An average round takes 0.9 ms. In the kernel's count (`/proc/PID/schedstat`) the compositor had waited 10.3 s for a
 free core for 145 s of work. The wallpaper is decoded and scaled on its own thread; a screenshot takes the loop 0.06 ms at most and
-`trellis-shot` 0.57 s, most of it for the PNG. So step 4 begins with priority (`trellis-comp/src/realtime.rs`), not with more cores. To compare
-after the next start: the same two counts while a build runs.
+`trellis-shot` 0.57 s, most of it for the PNG. So step 4 begins with priority (`trellis-comp/src/realtime.rs`), not with more cores. 
+**With priority** (9f84973, 58 s, still screen, a build running, load 8.5): 0 of 553 rounds late, 0.53 s of work, no waiting for a core.
+A short sample next to the long one above; the count over a working day is still to come.
 
 ## Using all cores: Rayon
 Today (c8d5fb1): no Rayon; own threads for waiting work; windows are drawn by the GPU; all of Trellis used about 14 % of one core while hardly anything happened (2026-12-29, 40 s: widgets 9 %, compositor 4.6 %), which is too much.
