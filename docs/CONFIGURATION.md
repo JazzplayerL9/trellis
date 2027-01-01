@@ -548,6 +548,24 @@ login stay-awake starts from `stay_awake_default`. Clicking the cup or picking a
 menu keeps a time that is running; the keys and `trellis-awake on`, `sleep` or `screen` without `--for` end
 it. If the system refuses to block sleep, the cup shows an exclamation mark and says so.
 
+## Low battery
+
+```toml
+[power]
+battery_low_pct = 15                    # a warning at or below this; 0: none
+battery_critical_pct = 5                # at or below this, a minute to plug in; 0: never
+battery_critical_action = "hibernate"   # "sleep", "shut_down" or "nothing" (only a warning)
+```
+
+The warning comes once, stays until you close it, and goes by itself when you plug in. It comes
+back only after the charge has been more than 3 % above `battery_low_pct`.
+
+At `battery_critical_pct` a message counts down one minute, with "Hibernate now" and "Cancel" on
+it. Plugging in ends it too. Then the screen locks and the computer hibernates, so that everything
+open is still there when you turn it on again. Where hibernating is not set up it sleeps instead.
+Stay-awake does not prevent this; it is turned off. Another program that blocks sleep does, and
+you are told which. "shut_down" loses what is not saved.
+
 ## Clipboard
 
 ```toml

@@ -285,6 +285,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | After a crash of the compositor another one starts, locked if the screen was locked; default settings after the second crash | Tested, not yet used on hardware; new |
 | `trellis-reload`, terminals that survive it | Used daily |
 | Lock screen with password and fingerprint, idle lock | Used daily |
+| Low battery warning, and hibernating before it is empty | Only tested, with a made-up battery |
 | Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit, times and the cup's clicks are only tested |
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |

@@ -93,7 +93,8 @@ use trellis_proto::stay_awake::{
     parse_span, status_path, trigger_path,
 };
 
-use crate::awake_battery::{BatteryEvent, BatteryGuard, BatteryRead, BatteryRule};
+use crate::awake_battery::{BatteryEvent, BatteryGuard, BatteryRule};
+use crate::battery::BatteryRead;
 
 /// What the `sleep` level's logind inhibitor covers.
 pub const LOGIND_INHIBIT_WHAT: &str = "sleep:idle:handle-lid-switch";
@@ -1083,7 +1084,8 @@ mod tests {
 
     #[test]
     fn a_low_battery_releases_the_sleep_level_only_and_the_status_says_so() {
-        use crate::awake_battery::{BatteryReading, CONFIRM_INTERVAL};
+        use crate::awake_battery::CONFIRM_INTERVAL;
+        use crate::battery::BatteryReading;
         let (live, calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let blocker =
             ThreadedSleepBlocker::with_call(fake_logind(&live, &calls, false, Duration::ZERO));

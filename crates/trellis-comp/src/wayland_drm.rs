@@ -1452,7 +1452,11 @@ fn initialize_wayland_for_drm(
         Box::new(crate::stay_awake::ThreadedSleepBlocker::logind()),
     );
     server.serve_screensaver(None);
-    server.set_battery_reader(crate::awake_battery::sysfs_battery());
+    server.set_battery_reader(crate::battery::sysfs_battery());
+    let board = crate::notice_board::NoticeBoard::start(None)
+        .inspect_err(|err| warn!(error = %err, "battery warnings cannot be shown"))
+        .ok();
+    server.enable_low_battery(crate::battery::sysfs_battery(), board);
     // `trellis-night` and `Super+Shift+N`; the screens are set in the `night_light` submodule.
     server.enable_night_light(runtime_dir, trellis_proto::night_light::NightMeans::Gamma);
     server.enable_power_actions(

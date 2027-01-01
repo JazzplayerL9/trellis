@@ -24,7 +24,8 @@ use trellis_proto::stay_awake::{
 };
 
 use super::{HeadlessWaylandServer, HeadlessWaylandState};
-use crate::awake_battery::{BatteryEvent, BatteryRead};
+use crate::awake_battery::BatteryEvent;
+use crate::battery::BatteryRead;
 use crate::screen_power::wakes_locked;
 use crate::screensaver_bus::ScreenSaverBus;
 use crate::stay_awake::SleepBlocker;

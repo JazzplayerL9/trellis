@@ -150,6 +150,7 @@ mod keyboard_focus;
 mod layer_shell;
 mod layout_folder;
 mod layout_txn;
+mod low_battery;
 mod motion_state;
 mod newcomer;
 mod night_light_state;
@@ -3053,6 +3054,7 @@ pub struct HeadlessWaylandServer {
     crash_guard: crash_guard::CrashGuard,
     layout_folder: layout_folder::LayoutFolder,
     power_menu: power_menu::PowerMenuLink,
+    low_battery: low_battery::LowBatteryLink,
     /// The list of shortcuts, while it is open.
     key_sheet: key_sheet::KeySheetLink,
     /// The clipboard list ([`clipboard_list`]).
@@ -3195,6 +3197,7 @@ impl HeadlessWaylandServer {
             crash_guard: crash_guard::CrashGuard::default(),
             layout_folder: layout_folder::LayoutFolder::default(),
             power_menu: power_menu::PowerMenuLink::default(),
+            low_battery: low_battery::LowBatteryLink::default(),
             key_sheet: key_sheet::KeySheetLink::default(),
             clipboard_list: clipboard_list::ClipboardListLink::default(),
             power_press: power_press::ButtonLink::default(),
@@ -4657,6 +4660,7 @@ impl HeadlessWaylandServer {
         self.state.tick_look();
         self.sync_chat_panel();
         self.sync_power_menu();
+        self.tend_low_battery(Instant::now());
         self.sync_key_sheet();
         self.sync_clipboard_list();
         self.take_layout_request();

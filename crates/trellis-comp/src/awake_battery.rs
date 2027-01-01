@@ -18,19 +18,15 @@
 //!   is discharging the valve warns and releases it again a few seconds later. On a charger it
 //!   stays on. (`trellis-awake on`, which does not block sleep, is never touched.)
 //!
+//! The warning every laptop user gets, stay-awake or not, is [`crate::low_battery`].
+//!
 //! # Where the numbers come from
 //! `trellis-supervisor` publishes `UPower` data as `trellis_proto::PowerState`, but its link to
 //! the compositor is publish-only (replies are drained unread) and it restarts with
 //! `trellis-reload --shell`. A safety valve should not depend on another process or on D-Bus, so
-//! this reads `/sys/class/power_supply` directly. Reading a battery can block on the embedded
-//! controller, so each read runs on a short-lived thread and never on the frame loop. A read
-//! without an answer after [`READ_TIMEOUT`] counts as unreadable and is tried again, with at
-//! most [`MAX_READ_THREADS`] threads stuck at once.
+//! this reads the kernel's files itself ([`crate::battery`]).
 //!
 //! # Research (Rule #5)
-//! - **Linux** `Documentation/ABI/testing/sysfs-class-power` (GPL-2.0, public ABI): `type`,
-//!   `scope` (`Device` marks a stylus or mouse battery, which must not count), `present`,
-//!   `status`, `capacity`, and `energy_full`/`charge_full`.
 //! - **`UPower`** (`UPower.conf`, GPL-2.0-or-later, behaviour only): `PercentageLow` /
 //!   `PercentageCritical` / `PercentageAction` as separate falling thresholds, judged only while
 //!   discharging, and several batteries combined into one display device by energy.
@@ -42,42 +38,21 @@
 //!
 //! No code was copied from any of these projects.
 
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use tracing::warn;
 use trellis_proto::config::PrivacyConfig;
 use trellis_proto::stay_awake::AwakeBattery;
 
-/// The kernel's power-supply class directory.
-pub const POWER_SUPPLY_DIR: &str = "/sys/class/power_supply";
+use crate::battery::{BatteryPoll, BatteryRead, BatteryReading};
+
 /// How often the battery is read while the `sleep` level is on.
 pub const READ_INTERVAL: Duration = Duration::from_secs(20);
 /// How soon a reading at or below the release threshold is checked again.
 pub const CONFIRM_INTERVAL: Duration = Duration::from_secs(3);
-/// How long a read may take before it counts as unreadable.
-pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Read threads alive at once, counting abandoned ones the kernel has not let go of.
-pub const MAX_READ_THREADS: usize = 3;
 /// Consecutive low readings needed before the inhibitor is released.
 pub const RELEASE_CONFIRMATIONS: u8 = 2;
 /// How far above the warning threshold the charge must climb before it can warn again.
 pub const WARN_REARM_MARGIN_PCT: u8 = 3;
-
-/// The machine's battery at one moment (several batteries count as one).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BatteryReading {
-    /// Charge, `0..=100`.
-    pub pct: u8,
-    /// Whether the machine is running it down.
-    pub discharging: bool,
-}
-
-/// Reads the battery once; `None` when there is none or it cannot be read. May block, so it
-/// always runs on a worker thread. Tests inject a fake.
-pub type BatteryRead = Arc<dyn Fn() -> Option<BatteryReading> + Send + Sync>;
 
 /// The configured thresholds; `0` disables one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -168,35 +143,19 @@ impl BatteryValve {
 }
 
 /// Reads the battery while it matters and runs [`BatteryValve`] on each reading.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct BatteryGuard {
-    read: Option<BatteryRead>,
-    /// The read being waited for, and when it started.
-    in_flight: Option<(Receiver<Option<BatteryReading>>, Instant)>,
-    /// Every read thread holds a clone, so the count says how many are alive.
-    threads: Arc<()>,
-    next_read: Option<Instant>,
+    poll: BatteryPoll,
     latest: Option<BatteryReading>,
     valve: BatteryValve,
     rule: BatteryRule,
     released_at: Option<u8>,
 }
 
-impl std::fmt::Debug for BatteryGuard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BatteryGuard")
-            .field("rule", &self.rule)
-            .field("latest", &self.latest)
-            .field("valve", &self.valve)
-            .field("released_at", &self.released_at)
-            .finish_non_exhaustive()
-    }
-}
-
 impl BatteryGuard {
     /// Uses `read` from now on. Without a reader the valve never acts.
     pub fn set_reader(&mut self, read: BatteryRead) {
-        self.read = Some(read);
+        self.poll.set_reader(read);
         self.reset();
     }
 
@@ -207,8 +166,7 @@ impl BatteryGuard {
 
     /// Forgets readings, warnings and the last release: stay-awake was just set by hand.
     pub fn reset(&mut self) {
-        self.in_flight = None;
-        self.next_read = None;
+        self.poll.stop();
         self.latest = None;
         self.valve = BatteryValve::default();
         self.released_at = None;
@@ -218,63 +176,27 @@ impl BatteryGuard {
     /// level is on; while it is not, nothing is read.
     pub fn tick(&mut self, sleep_blocked: bool, now: Instant) -> Option<BatteryEvent> {
         if !sleep_blocked || self.rule.is_disabled() {
-            self.in_flight = None;
-            self.next_read = None;
+            self.poll.stop();
             self.latest = None;
             return None;
         }
-        let answer = self.in_flight.as_ref().map(|(rx, started)| {
-            let late = now.saturating_duration_since(*started) >= READ_TIMEOUT;
-            (rx.try_recv(), late)
-        });
         let mut event = None;
-        match answer {
-            Some((Err(TryRecvError::Empty), false)) => return None,
-            Some((result, late)) => {
-                if late && result.is_err() {
-                    warn!("reading the battery takes too long; trying again");
-                }
-                self.in_flight = None;
-                self.latest = result.unwrap_or(None);
-                event = self.valve.observe(self.rule, self.latest);
-                let wait = if self.valve.is_confirming() {
-                    CONFIRM_INTERVAL
-                } else {
-                    READ_INTERVAL
-                };
-                self.next_read = Some(now + wait);
-            }
-            None => {}
+        if let Some(answer) = self.poll.take_answer(now) {
+            self.latest = answer;
+            event = self.valve.observe(self.rule, answer);
+            self.poll.read_again(if self.valve.is_confirming() {
+                now + CONFIRM_INTERVAL
+            } else {
+                now + READ_INTERVAL
+            });
         }
         if let Some(BatteryEvent::Released { pct }) = event {
             self.reset();
             self.released_at = Some(pct);
-        } else if self.in_flight.is_none() && self.next_read.is_none_or(|at| now >= at) {
-            self.start_read(now);
+        } else {
+            self.poll.start_if_due(now);
         }
         event
-    }
-
-    fn start_read(&mut self, now: Instant) {
-        self.next_read = Some(now + READ_INTERVAL);
-        let Some(read) = self.read.clone() else {
-            return;
-        };
-        if Arc::strong_count(&self.threads) > MAX_READ_THREADS {
-            return;
-        }
-        let alive = Arc::clone(&self.threads);
-        let (tx, rx) = mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("trellis-battery".to_owned())
-            .spawn(move || {
-                let _ = tx.send(read());
-                drop(alive);
-            });
-        match spawned {
-            Ok(_) => self.in_flight = Some((rx, now)),
-            Err(err) => warn!(error = %err, "could not start the battery read thread"),
-        }
     }
 
     /// The battery part of the status file.
@@ -292,78 +214,9 @@ impl BatteryGuard {
     }
 }
 
-/// The production reader, over [`POWER_SUPPLY_DIR`].
-#[must_use]
-pub fn sysfs_battery() -> BatteryRead {
-    Arc::new(|| read_power_supplies(Path::new(POWER_SUPPLY_DIR)))
-}
-
-/// One attribute file, trimmed; `None` if it is missing or empty.
-fn attribute(supply: &Path, name: &str) -> Option<String> {
-    let text = std::fs::read_to_string(supply.join(name)).ok()?;
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_owned())
-}
-
-/// Reads every system battery under `root` and combines them.
-///
-/// Peripheral batteries (`scope` = `Device`) and empty bays (`present` = `0`) are skipped.
-/// Several batteries are weighted by `energy_full` (else `charge_full`) when all report it,
-/// otherwise equally. The result is discharging when one battery is and none is charging.
-///
-/// Returns `None` without a battery, or if any system battery cannot be read: a guess must
-/// never release the inhibitor.
-#[must_use]
-pub fn read_power_supplies(root: &Path) -> Option<BatteryReading> {
-    struct Cell {
-        pct: u64,
-        energy: Option<u64>,
-        charge: Option<u64>,
-        status: String,
-    }
-    let mut cells = Vec::new();
-    for entry in std::fs::read_dir(root).ok()? {
-        let dir = entry.ok()?.path();
-        if attribute(&dir, "type").as_deref() != Some("Battery")
-            || attribute(&dir, "scope").as_deref() == Some("Device")
-            || attribute(&dir, "present").as_deref() == Some("0")
-        {
-            continue;
-        }
-        let number = |name: &str| attribute(&dir, name)?.parse::<u64>().ok();
-        cells.push(Cell {
-            pct: number("capacity").filter(|pct| *pct <= 100)?,
-            energy: number("energy_full").filter(|full| *full > 0),
-            charge: number("charge_full").filter(|full| *full > 0),
-            status: attribute(&dir, "status")?,
-        });
-    }
-    let by_energy = cells.iter().all(|c| c.energy.is_some());
-    let by_charge = cells.iter().all(|c| c.charge.is_some());
-    let (mut weighted, mut total) = (0_u128, 0_u128);
-    for cell in &cells {
-        let weight = if by_energy {
-            cell.energy
-        } else if by_charge {
-            cell.charge
-        } else {
-            None
-        };
-        let weight = u128::from(weight.unwrap_or(1));
-        weighted += weight * u128::from(cell.pct);
-        total += weight;
-    }
-    let pct = u8::try_from(weighted.checked_div(total)?).ok()?;
-    let any = |status: &str| cells.iter().any(|c| c.status == status);
-    Some(BatteryReading {
-        pct,
-        discharging: any("Discharging") && !any("Charging"),
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
 
@@ -478,7 +331,7 @@ mod tests {
     fn settle(guard: &mut BatteryGuard, now: Instant) -> Option<BatteryEvent> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut event = guard.tick(true, now);
-        while guard.in_flight.is_some() && Instant::now() < deadline {
+        while guard.poll.is_reading() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
             let next = guard.tick(true, now);
             event = event.or(next);
@@ -536,40 +389,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stuck_read_is_given_up_and_retried_with_few_threads() -> TestResult {
-        let (release, gate) = mpsc::channel::<()>();
-        let gate = Mutex::new(gate);
-        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = Arc::clone(&started);
-        let mut guard = BatteryGuard::default();
-        guard.set_rule(RULE);
-        guard.set_reader(Arc::new(move || {
-            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            // Blocks until the test drops `release`.
-            let _ = gate.lock().map(|gate| gate.recv());
-            None
-        }));
-        let t = Instant::now();
-        guard.tick(true, t);
-        let first = guard.in_flight.as_ref().ok_or("no read started")?.1;
-        guard.tick(
-            true,
-            t + READ_TIMEOUT.saturating_sub(Duration::from_secs(1)),
-        );
-        assert_eq!(guard.in_flight.as_ref().map(|(_, at)| *at), Some(first));
-        guard.tick(true, t + READ_TIMEOUT);
-        assert!(guard.in_flight.is_none(), "given up");
-        guard.tick(true, t + READ_TIMEOUT + READ_INTERVAL);
-        assert!(guard.in_flight.is_some(), "and tried again");
-        for minute in 2..20 {
-            guard.tick(true, t + Duration::from_secs(60 * minute));
-        }
-        assert_eq!(Arc::strong_count(&guard.threads), MAX_READ_THREADS + 1);
-        drop(release);
-        Ok(())
-    }
-
-    #[test]
     fn a_guard_without_a_reader_or_with_a_dead_one_never_acts() {
         let mut guard = BatteryGuard::default();
         guard.set_rule(RULE);
@@ -580,87 +399,5 @@ mod tests {
             assert_eq!(settle(&mut guard, t0 + READ_INTERVAL * i), None);
         }
         assert_eq!(guard.status().pct, None);
-    }
-
-    struct Sysfs(std::path::PathBuf);
-
-    impl Sysfs {
-        fn new(tag: &str) -> Self {
-            Self(std::env::temp_dir().join(format!("trellis-psy-{tag}-{}", std::process::id())))
-        }
-
-        fn supply(&self, name: &str, attributes: &[(&str, &str)]) -> std::io::Result<()> {
-            let dir = self.0.join(name);
-            std::fs::create_dir_all(&dir)?;
-            for (key, value) in attributes {
-                std::fs::write(dir.join(key), format!("{value}\n"))?;
-            }
-            Ok(())
-        }
-    }
-
-    impl Drop for Sysfs {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn sysfs_skips_peripherals_and_empty_bays_and_reads_the_laptop_battery() -> TestResult {
-        let sys = Sysfs::new("one");
-        assert_eq!(read_power_supplies(&sys.0), None, "no such directory");
-        sys.supply("ADP1", &[("type", "Mains"), ("online", "0")])?;
-        sys.supply(
-            "hid-stylus",
-            &[
-                ("type", "Battery"),
-                ("scope", "Device"),
-                ("capacity", "0"),
-                ("status", "Discharging"),
-            ],
-        )?;
-        sys.supply("BAT1", &[("type", "Battery"), ("present", "0")])?;
-        assert_eq!(read_power_supplies(&sys.0), None, "no system battery");
-        sys.supply(
-            "BAT0",
-            &[
-                ("type", "Battery"),
-                ("present", "1"),
-                ("capacity", "42"),
-                ("status", "Discharging"),
-            ],
-        )?;
-        assert_eq!(read_power_supplies(&sys.0), on_battery(42));
-        for status in ["Charging", "Full", "Not charging", "Unknown"] {
-            sys.supply("BAT0", &[("status", status)])?;
-            assert_eq!(read_power_supplies(&sys.0), plugged_in(42), "{status}");
-        }
-        for (key, bad) in [("capacity", "101"), ("capacity", "low"), ("capacity", "")] {
-            sys.supply("BAT0", &[(key, bad)])?;
-            assert_eq!(read_power_supplies(&sys.0), None, "{key}={bad:?}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn several_batteries_are_weighted_by_size() -> TestResult {
-        let sys = Sysfs::new("two");
-        let battery = |capacity, full, status| {
-            [
-                ("type", "Battery"),
-                ("capacity", capacity),
-                ("energy_full", full),
-                ("status", status),
-            ]
-        };
-        // An empty small battery next to a nearly full big one is not "empty".
-        sys.supply("BAT0", &battery("0", "10", "Not charging"))?;
-        sys.supply("BAT1", &battery("80", "30", "Discharging"))?;
-        assert_eq!(read_power_supplies(&sys.0), on_battery(60));
-        std::fs::remove_file(sys.0.join("BAT0/energy_full"))?;
-        assert_eq!(read_power_supplies(&sys.0), on_battery(40), "equal weights");
-        sys.supply("BAT0", &[("status", "Charging")])?;
-        assert_eq!(read_power_supplies(&sys.0), plugged_in(40));
-        Ok(())
     }
 }

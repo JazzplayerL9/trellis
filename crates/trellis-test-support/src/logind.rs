@@ -42,6 +42,7 @@ struct Book {
     locks: Vec<Arc<HeldLock>>,
     others: Vec<LockEntry>,
     refuse: bool,
+    cannot_hibernate: bool,
     locked_hints: Vec<bool>,
 }
 
@@ -98,6 +99,15 @@ impl Manager {
 
     fn power_off_with_flags(&self, flags: u64) -> zbus::fdo::Result<()> {
         self.request("PowerOff", flags)
+    }
+
+    fn can_hibernate(&self) -> String {
+        let cannot = self.with(|book| book.cannot_hibernate);
+        if cannot { "na" } else { "yes" }.to_owned()
+    }
+
+    fn hibernate_with_flags(&self, flags: u64) -> zbus::fdo::Result<()> {
+        self.request("Hibernate", flags)
     }
 
     fn sleep(&self, flags: u64) -> zbus::fdo::Result<()> {
@@ -214,6 +224,11 @@ impl FakeLogind {
                 1,
             ));
         });
+    }
+
+    /// Makes this a machine where hibernating is not set up.
+    pub fn forbid_hibernating(&self) {
+        self.manager.with(|book| book.cannot_hibernate = true);
     }
 
     /// From now on every request to sleep, restart or power off, and every locked hint, is refused.

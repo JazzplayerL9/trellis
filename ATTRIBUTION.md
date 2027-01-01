@@ -715,3 +715,12 @@ No code was copied.
 | **sway** (`sway/tree/arrange.c`) | MIT *(behaviour only; zero code copied)* | Tabbed containers: all children have the same rectangle. |
 | **Hyprland** (`render/decorations/CHyprGroupBarDecoration.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | The strip above the window: equal tabs, titles cut to fit, a click shows one, the middle button closes it when let go there, the wheel goes through them; a tab dragged off it leaves the group and goes on under the pointer, and a window dropped on it goes between the two nearest tabs, a floating one and a whole group too. Not followed: there tabs are dragged with a key held, here without; there the wheel goes round, here it stops at the ends. |
 | Web browsers | – | Page Up and Page Down go through the tabs, as with Ctrl there; a tab is dragged without a key, along the strip or off it. |
+
+## Low battery (`trellis-comp`: `low_battery`, `notice_board`, 2026-12-31)
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **KDE `PowerDevil`** (`daemon/powerdevilcore.cpp`, `PowerDevilGlobalSettings.kcfg`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | The model followed: a warning that stays and keeps its percentage up to date, closed by the plug; at 5 % a message with "Hibernate Now" and "Cancel" and 60 seconds; a word that the computer stays on if the plug came in time; both charges and the action are settings. |
+| **GNOME `gsd-power`** (`plugins/power/gsd-power-manager.c`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read and compared: three steps, 20 seconds before the last one, and a sound that repeats. Not followed, a minute and no sound are calmer. |
+| **UPower** (`etc/UPower.conf`) | GPL-2.0-or-later *(behaviour only)* | Acts at 2 % by itself and stays as the last resort. |
+| **Desktop Notifications Specification** (freedesktop.org) | specification | `Notify` with `replaces_id`, `CloseNotification`, `ActionInvoked`, `NotificationClosed`. |
