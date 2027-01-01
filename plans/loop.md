@@ -41,6 +41,14 @@ Written 2026-12-29. Model: the real-time loop and model flow of NI VeriStand (be
   for a window that is open for a minute, as long as it draws only on input.
 - An idle desktop stays idle: no tick without a reason, or the battery pays for it.
 
+## Order of building (decided 2026-12-31: after the low battery warning, before more layouts, scenes and the settings program)
+1. Measure where the time at rest goes; then run and draw only what changed. Goal: under 2 % of one core.
+2. Named values with their times; the system status widget and the clock use them first.
+3. Watchdogs, and a view that shows which pieces are late.
+4. The other pieces move over; more cores for heavy work (wallpaper, screenshots).
+
+Layout scripts stay in the tick with their limit of 5 ms. The settings program, livelier widgets and the AI that changes Trellis are built on top of this.
+
 ## Using all cores: Rayon
 Today (c8d5fb1): no Rayon; own threads for waiting work; windows are drawn by the GPU; all of Trellis used about 14 % of one core while hardly anything happened (2026-12-29, 40 s: widgets 9 %, compositor 4.6 %), which is too much.
 Rayon (MIT or Apache-2.0) splits **computing** over the cores. It is not for **waiting** (network, printers, D-Bus, the AI): a waiting job
