@@ -106,7 +106,7 @@ fn the_key_and_a_saved_setting_are_faded_and_then_all_is_still() -> TestResult {
         outcome,
         Some(ActionOutcome::NightLightRequested(NightCommand::Toggle))
     );
-    assert_eq!(night.server.state().night_light_mode(), NightMode::Off);
+    assert_eq!(night.server.state().night_light_mode(), NightMode::Paused);
     assert_eq!(night.kelvin(), 4500, "not switched");
     let largest = night.run(Duration::from_millis(1000))?;
     assert!(night.server.state().night_light_fading());

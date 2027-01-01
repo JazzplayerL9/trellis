@@ -192,7 +192,7 @@ ui_row([ui_button("5 min", "start"), ui_button("Stop", "stop")])"#,
     doc(
         "refresh_every",
         "refresh_every(seconds)",
-        "How often to run again. Rarely needed: a script that reads the clock already runs every second, one that reads state.system every 2 seconds, any other when state changes.",
+        "How often to run again. Rarely needed: a script that reads the clock already runs whenever what it shows of it changes (every second, or every minute if it shows no seconds), one that reads state.system every 2 seconds, any other when a part of state that it names changes.",
         "refresh_every(60); ui_label(clock_time())",
     ),
     doc(

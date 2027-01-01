@@ -35,6 +35,8 @@ struct Desk {
     dir: PathBuf,
     comp: Arc<Mutex<HeadlessWaylandServer>>,
     stop: Arc<AtomicBool>,
+    /// The compositor shows nothing, and so answers no frame callbacks.
+    dark: Arc<AtomicBool>,
     pump: Option<JoinHandle<()>>,
     bar: Option<JoinHandle<()>>,
     /// Name of the bar's thread, to find it in `/proc`.
@@ -96,11 +98,16 @@ impl Desk {
         comp.pump_once()?;
         let comp = Arc::new(Mutex::new(comp));
         let stop = Arc::new(AtomicBool::new(false));
+        let dark = Arc::new(AtomicBool::new(false));
+        let pump_dark = Arc::clone(&dark);
         let (pump_comp, pump_stop) = (Arc::clone(&comp), Arc::clone(&stop));
         let pump = std::thread::spawn(move || {
             while !pump_stop.load(Ordering::Acquire) {
                 if let Ok(mut guard) = pump_comp.lock() {
                     let _ = guard.pump_once();
+                    if !pump_dark.load(Ordering::Acquire) {
+                        let _ = guard.send_frame_callbacks();
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -146,6 +153,7 @@ impl Desk {
             dir,
             comp,
             stop,
+            dark,
             pump: Some(pump),
             bar: Some(bar),
             thread,
@@ -358,5 +366,25 @@ fn a_clock_with_seconds_ticks_every_second() -> TestResult {
     assert!((4..=5).contains(&ticks.len()), "changed at ms {ticks:?}");
     // Right after the second began, not at some time during it.
     assert!(ticks.iter().all(|ms| *ms < 500), "changed at ms {ticks:?}");
+    Ok(())
+}
+
+/// On a dark screen or behind a fullscreen window the bar rests, and it shows the right time
+/// the moment it can be seen again.
+#[test]
+fn a_bar_nobody_sees_rests_and_is_right_at_once_when_it_is_seen() -> TestResult {
+    let desk = Desk::start("dark", |cfg| cfg.bar.clock_format = "%H:%M:%S".to_owned())?;
+    desk.dark.store(true, Ordering::Release);
+    // The one picture that gets no answer.
+    std::thread::sleep(Duration::from_millis(1700));
+    let (before, slept) = (desk.pixels()?, desk.sleeps()?);
+    std::thread::sleep(Duration::from_millis(3100));
+    assert!(desk.pixels()? == before, "drawn for nobody");
+    let woken = desk.sleeps()? - slept;
+    assert!(woken <= 12, "{woken} wake-ups in 3 s");
+
+    desk.dark.store(false, Ordering::Release);
+    let back = desk.within(PROMPT, "the bar", |d| Ok(d.pixels()? != before))?;
+    assert!(back < Duration::from_millis(300), "{back:?}");
     Ok(())
 }

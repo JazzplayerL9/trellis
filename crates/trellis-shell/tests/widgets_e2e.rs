@@ -53,6 +53,12 @@ const EMPTY: RgbaColor = RgbaColor {
 /// Where the first widget of the default width goes on the 1280 pixel wide test screen.
 const FIRST: (i32, i32) = (996, 24);
 
+/// The program under test: the one just built, or another to compare it with.
+fn shell_program() -> PathBuf {
+    std::env::var_os("TRELLIS_MEASURE_SHELL")
+        .map_or_else(|| env!("CARGO_BIN_EXE_trellis-shell").into(), PathBuf::from)
+}
+
 struct Harness {
     dir: PathBuf,
     srv: Shared,
@@ -94,10 +100,7 @@ impl Harness {
         let broker = SupervisorBroker::new(config);
         let socket = dir.join("supervisor.sock");
         // The widget process, and this one: the AI's side runs inside the test.
-        let known = [
-            PathBuf::from(env!("CARGO_BIN_EXE_trellis-shell")),
-            std::env::current_exe()?,
-        ];
+        let known = [shell_program(), std::env::current_exe()?];
         let listener = runtime.block_on(async { bind_socket(&socket) })?;
         runtime.spawn(serve_with_verifier(
             listener,
@@ -134,7 +137,7 @@ impl Harness {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_trellis-shell"));
+        let mut command = Command::new(shell_program());
         command
             .arg("--widgets")
             .arg("--socket")
@@ -579,14 +582,15 @@ fn a_still_widget_costs_nothing_and_a_broken_one_harms_no_other() -> TestResult 
     Ok(())
 }
 
-/// On a desktop where nothing else happens, a clock ticks every second, even if the compositor
-/// has no frame callbacks to give, and a widget that shows the same as before draws nothing.
+/// On a desktop where nothing else happens, a clock ticks every second, and a widget that shows
+/// the same as before draws nothing. A compositor that sends no frame callbacks says that nobody
+/// can see it: then it rests, and it is right again at once when they come.
 #[test]
 fn a_clock_keeps_time_on_an_idle_desktop_and_a_still_widget_draws_nothing() -> TestResult {
     let mut h = Harness::start("clock")?;
     h.add("Still", "ui_label(\"hello\")")?;
     // Runs every second, but always looks the same.
-    h.add("Same", "ui_label(format_time(\"%Y\"))")?;
+    h.add("Same", "refresh_every(1); ui_label(format_time(\"%Y\"))")?;
     h.run()?;
     assert!(wait_until(|| h.commits().is_some_and(|n| n >= 2)));
     thread::sleep(Duration::from_millis(1200));
@@ -595,7 +599,6 @@ fn a_clock_keeps_time_on_an_idle_desktop_and_a_still_widget_draws_nothing() -> T
     let still = h.commits().ok_or("no compositor")? - before;
     assert_eq!(still, 0, "frames for contents that did not change");
 
-    h.no_callbacks.store(true, Ordering::Release);
     h.add("Clock", "ui_label(format_time(\"%S\"))")?;
     assert!(wait_until(|| h.commits().is_some_and(|n| n > before)));
     // Just after a tick, so that the seconds to come are counted whole.
@@ -605,6 +608,69 @@ fn a_clock_keeps_time_on_an_idle_desktop_and_a_still_widget_draws_nothing() -> T
     thread::sleep(Duration::from_millis(4500));
     let ticks = h.commits().ok_or("no compositor")? - start;
     assert!((4..=5).contains(&ticks), "{ticks} frames in 4.5 s");
+
+    h.no_callbacks.store(true, Ordering::Release);
+    // The picture that gets no answer.
+    thread::sleep(Duration::from_millis(1600));
+    let dark = h.commits().ok_or("no compositor")?;
+    thread::sleep(Duration::from_millis(3100));
+    assert_eq!(h.commits(), Some(dark), "frames that nobody can see");
+    h.no_callbacks.store(false, Ordering::Release);
+    let seen = Instant::now();
+    assert!(wait_until(|| h.commits().is_some_and(|n| n > dark)));
+    assert!(
+        seen.elapsed() < Duration::from_millis(300),
+        "slow to return"
+    );
+    Ok(())
+}
+
+/// What widgets cost while nothing else happens: the bundled ones, or those in the folder
+/// `TRELLIS_MEASURE_WIDGETS`. `TRELLIS_MEASURE_SHELL` names another `trellis-shell` to compare
+/// with, such as the installed one.
+#[test]
+#[ignore = "a measurement, not a check"]
+#[allow(clippy::print_stdout)]
+fn what_widgets_cost() -> TestResult {
+    let mut h = Harness::start("cost")?;
+    let bundled =
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../trellis-rhai-host/examples/widgets");
+    let from = std::env::var_os("TRELLIS_MEASURE_WIDGETS").map_or_else(bundled, PathBuf::from);
+    for (n, entry) in std::fs::read_dir(from)?.enumerate() {
+        h.add(&format!("W{n}"), &std::fs::read_to_string(entry?.path())?)?;
+    }
+    h.run()?;
+    let pid = h.host.as_ref().ok_or("no process")?.id();
+    // Time on a processor in nanoseconds, of all threads.
+    let busy = || -> Result<u64, Box<dyn std::error::Error>> {
+        let mut sum = 0;
+        for thread in std::fs::read_dir(format!("/proc/{pid}/task"))? {
+            let text = std::fs::read_to_string(thread?.path().join("schedstat"))?;
+            sum += text.split(' ').next().unwrap_or_default().parse::<u64>()?;
+        }
+        Ok(sum)
+    };
+    let work = |h: &Harness| -> Result<(u64, u64), &str> {
+        let guard = h.srv.lock().map_err(|_| "compositor mutex poisoned")?;
+        let stats = guard.state().perf_stats();
+        let work = (stats.shm_commits, stats.shm_bytes_copied);
+        drop(guard);
+        Ok(work)
+    };
+    assert!(wait_until(|| h.commits().is_some_and(|n| n >= 3)));
+    thread::sleep(Duration::from_secs(3));
+    let (cpu, (commits, bytes), woken) = (busy()?, work(&h)?, h.wakeups());
+    let seconds = 20;
+    thread::sleep(Duration::from_secs(seconds));
+    let (cpu, now, later) = (busy()? - cpu, work(&h)?, h.wakeups());
+    let woken = later.zip(woken).map_or(0, |(b, a)| b - a);
+    println!(
+        "{}: per second {} us of CPU, {woken} wake-ups, {} commits and {} bytes copied in {seconds} s",
+        shell_program().display(),
+        cpu / 1000 / seconds,
+        now.0 - commits,
+        now.1 - bytes,
+    );
     Ok(())
 }
 

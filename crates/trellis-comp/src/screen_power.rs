@@ -411,7 +411,8 @@ mod tests {
     use trellis_proto::stay_awake::StayAwakeLevel::{Idle, Off, Screen, Sleep};
 
     use super::*;
-    use crate::awake_battery::{BatteryEvent, BatteryReading, BatteryRule, BatteryValve};
+    use crate::awake_battery::{BatteryEvent, BatteryRule, BatteryValve};
+    use crate::battery::BatteryReading;
 
     const fn s(secs: u64) -> Duration {
         Duration::from_secs(secs)

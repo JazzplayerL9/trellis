@@ -56,6 +56,7 @@ impl CompositorHandler for App {
         for shown in &mut self.surfaces {
             if shown.layer.wl_surface() == surface {
                 shown.waiting_since = None;
+                shown.seen.answered();
             }
         }
     }

@@ -57,7 +57,7 @@ runs until you say yes. Proposing commands is off until you [allow it](./docs/CO
 ![Four windows change from one layout to the next with Super+]. Then a click on the picture of the layout in the bar opens a list of all layouts, and Tile is chosen.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/layouts.webp)
 
 <details>
-<summary><b>More clips:</b> moving and resizing tiles, switching windows, showing the desktop, shortcuts, clipboard, widgets, night light, lock screen, Privacy Blackout</summary>
+<summary><b>More clips:</b> moving and resizing tiles, tabs, switching windows, showing the desktop, shortcuts, clipboard, widgets, night light, lock screen, Privacy Blackout</summary>
 
 Tiles change places by keyboard and by mouse:
 
@@ -66,6 +66,10 @@ Tiles change places by keyboard and by mouse:
 Tiles get larger and smaller by keyboard, and equal again:
 
 ![Super+Ctrl and an arrow key moves the border beside the window to the left, which makes it wider, and then the one above it down, which gives the window above more room. Super+Ctrl+E gives all windows of its column the same height, and pressed again puts the master area back to its usual width.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/sizes.webp)
+
+Windows share a tile as tabs:
+
+![Super+G gives the browser a tab, and the slicer opened next becomes a second one. The CAD window is dragged onto the tabs with Super held, Super+Page Down goes from tab to tab, and the browser's tab is dragged off, which makes it a window of its own again.](https://raw.githubusercontent.com/JazzplayerL9/trellis/media/clips/tabs.webp)
 
 From window to window:
 
@@ -243,7 +247,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Shift+A` | Stay awake: no idle lock |
 | `Super+Ctrl+A` | Stay awake: also no suspend, even with the lid closed |
 | `Super+Shift+B` | Screen off now |
-| `Super+Shift+N` | Night light on or off |
+| `Super+Shift+N` | Night light off until the morning, or on again |
 | `Super+Ctrl+R` | Reload Trellis (press twice if it warns that a program would end) |
 | `Super+Ctrl+Shift+R` | Safe mode |
 | Power button / `Super+Escape` | Power menu: lock, sleep, restart, shut down, log out |
@@ -285,6 +289,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | After a crash of the compositor another one starts, locked if the screen was locked; default settings after the second crash | Tested, not yet used on hardware; new |
 | `trellis-reload`, terminals that survive it | Used daily |
 | Lock screen with password and fingerprint, idle lock | Used daily |
+| Low battery warning, and hibernating before it is empty | Only tested, with a made-up battery |
 | Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit, times and the cup's clicks are only tested |
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
@@ -480,6 +485,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
 | `trellis-clip` | The clipboard keeper: what was copied stays when its program closes. The session starts it; it also works on any compositor with `ext-data-control-v1`. |
+| `trellis-values` | Named values with their age: whoever measures something sets it, whoever wants it reads the last one and can tell whether it is still good. Knows nothing of Trellis. |
 | `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |
 | `trellis-layout-script` | Layouts written as small scripts, from a folder: for `trellis-layout`, without widgets or a compositor. |
 | `trellis-layout` | The tiling layouts: windows and an area go in, rectangles come out. With the list of layouts, the rule for gaps and an example that draws a layout as text. Works without the rest of Trellis. |

@@ -101,10 +101,12 @@ commands below, a laptop opened after sunset.
 | Command | Key | Effect |
 | :-- | :-- | :-- |
 | `trellis-night on` | `Super+Shift+N` | Follow the clock from now on, also if `enabled` is `false`. |
-| `trellis-night off` | the same key again | Neutral colours until `on`. |
-| `trellis-night pause` | | Neutral colours until the next morning. |
+| `trellis-night off` | the same key again | Neutral colours until the morning; the next night is warm again. By day it only ends `warm`. |
+| `trellis-night pause` | | Neutral colours until the next morning, also if it is day now: skips the coming night. |
 | `trellis-night warm` | | The night's temperature now, until the next sunrise: for choosing one by day. |
 | `trellis-night status` | | What it is doing and what the screen is set to. |
+
+To have it off for good, set `enabled = false`.
 
 A command lasts for the session, also across `trellis-reload`; a new login starts from
 `enabled`, and so does a change of `enabled` in the file.
@@ -381,7 +383,8 @@ With `power_button_menu = false`, and on another virtual terminal, `systemd-logi
 If the compositor crashes, `trellis-session` starts another one. Terminals come back with what runs in
 them. Programs that can connect again (many Qt 6 programs) stay; others end, as with every Wayland
 desktop. A screen that was locked is locked again, and so is one that was about to lock; Privacy Blackout
-stays on. A notification says what happened, and `journalctl --user -b` has the details.
+stays on. A notification says what happened, and the session log has the
+details (see Diagnostics).
 
 The second crash within ten minutes brings the default settings, in case yours are the cause. Only
 `[privacy]`, `[clipboard]` and `[ai]` stay as you set them. Your file
@@ -548,6 +551,24 @@ login stay-awake starts from `stay_awake_default`. Clicking the cup or picking a
 menu keeps a time that is running; the keys and `trellis-awake on`, `sleep` or `screen` without `--for` end
 it. If the system refuses to block sleep, the cup shows an exclamation mark and says so.
 
+## Low battery
+
+```toml
+[power]
+battery_low_pct = 15                    # a warning at or below this; 0: none
+battery_critical_pct = 5                # at or below this, a minute to plug in; 0: never
+battery_critical_action = "hibernate"   # "sleep", "shut_down" or "nothing" (only a warning)
+```
+
+The warning comes once, stays until you close it, and goes by itself when you plug in. It comes
+back only after the charge has been more than 3 % above `battery_low_pct`.
+
+At `battery_critical_pct` a message counts down one minute, with "Hibernate now" and "Cancel" on
+it. Plugging in ends it too. Then the screen locks and the computer hibernates, so that everything
+open is still there when you turn it on again. Where hibernating is not set up it sleeps instead.
+Stay-awake does not prevent this; it is turned off. Another program that blocks sleep does, and
+you are told which. "shut_down" loses what is not saved.
+
 ## Clipboard
 
 ```toml
@@ -639,7 +660,8 @@ given up on.
 `keep_terminals_on_logout = true` keeps terminals running after you log out and opens them again
 at the next login. It needs `shpool` and `loginctl enable-linger`.
 
-With `shpool` installed, terminals survive a `trellis-reload`. Trellis tells each new one about the
+With `shpool` installed, terminals survive a `trellis-reload`. They keep their titles until the
+program inside sets another. Trellis tells each new one about the
 session (its message bus, Wayland, the desktop's name), so programs started there behave as if
 started from the launcher, and passes on the terminal's `COLORTERM`, without which `ls` prints no
 color in foot. Your `~/.config/shpool/config.toml` still counts and is not changed: a
@@ -1316,7 +1338,17 @@ These keys are accepted, but nothing uses them yet:
 ## Diagnostics
 
 Set `TRELLIS_PERF_LOG=1` in the environment of `trellis-comp --drm` to log every ten seconds how often it
-woke, how many frames it drew and how much it copied and uploaded.
+woke, how many frames it drew, how many pixels it painted and how much it copied and uploaded. In a
+running session, `touch $XDG_RUNTIME_DIR/trellis-perf-log` turns the same lines on, and deleting that file
+turns them off.
+
+These lines, and everything else the compositor has to say, are in the log that the login manager keeps of
+the session: `~/.local/share/plasmalogin/wayland-session.log` with Plasma Login Manager,
+`~/.local/share/sddm/wayland-session.log` with SDDM, the journal with GDM. A new login starts a new file.
+
+Only the places of the screen that changed are painted. Should the picture ever be wrong, for example
+leftovers of a window that is gone, set `TRELLIS_WHOLE_FRAMES=1` there to paint the whole screen in every
+frame, and tell us whether that helped.
 
 Set `TRELLIS_NIGHT_LIGHT_SHADER=1` there to have the [night light](#night-light) drawn instead of
 set in the display's gamma table, to try that way on a display that has one.

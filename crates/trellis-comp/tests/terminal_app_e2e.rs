@@ -238,6 +238,13 @@ fn a_launched_terminal_program_gets_a_session_that_ends_with_it() -> TestResult 
             .collect::<Vec<_>>(),
         [Some(session.as_str())]
     );
+    // With its title, which the program inside will not set again.
+    let title = server.wm_state().windows.first().map(|w| w.title.clone());
+    assert!(title.is_some());
+    assert_eq!(
+        saved.terminals.first().map(|t| t.title.clone()),
+        title.map(Some)
+    );
     assert_eq!(saved.apps, []);
 
     // The program exits: its window and session end.

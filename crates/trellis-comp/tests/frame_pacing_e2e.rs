@@ -210,6 +210,32 @@ fn a_window_behind_a_shown_desktop_is_throttled_and_asks_for_no_redraw() -> Test
     check(redraw_wanted(&rig)?, "a shown commit asked for no redraw")
 }
 
+/// A commit asked for a redraw and the picture turned out to be the same: no frame is made, and
+/// the client still goes on, at the usual pace.
+#[test]
+fn a_redraw_that_changes_nothing_still_answers_the_client() -> TestResult {
+    let mut rig = Rig::start("pace-same", still(), OUT, 1)?;
+    let (win, pool) = shown(&mut rig, "same")?;
+    rig.server()?.send_frame_callbacks()?;
+    let started = Instant::now();
+    for asked in 1..=5_u32 {
+        rig.request_frame(&win);
+        rig.commit(&win, Some((&pool, 0)), &[])?;
+        rig.server()?.state_mut().frame_not_needed();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.frames_done(&win) < asked {
+            check(Instant::now() < deadline, "the client was left waiting")?;
+            std::thread::sleep(Duration::from_millis(1));
+            rig.server()?.send_overdue_frame_callbacks()?;
+            rig.roundtrip()?;
+        }
+    }
+    check(
+        started.elapsed() >= Duration::from_millis(16 * 4),
+        "answered faster than once per interval",
+    )
+}
+
 #[test]
 fn a_frame_request_without_a_buffer_is_answered_without_a_redraw() -> TestResult {
     let mut rig = Rig::start("pace-bufferless", still(), OUT, 1)?;

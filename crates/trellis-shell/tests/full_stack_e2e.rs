@@ -109,6 +109,7 @@ async fn supervisor_hot_reload_repaints_live_layer_shell_shm_buffer_in_headless_
         while !stop_bg.load(Ordering::Relaxed) {
             if let Ok(mut guard) = comp_bg.lock() {
                 let _ = guard.pump_once();
+                let _ = guard.send_frame_callbacks();
             }
             std::thread::sleep(Duration::from_millis(2));
         }

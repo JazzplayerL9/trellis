@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use chrono::{Local, TimeZone as _};
 use serde_json::json;
 use trellis_proto::{StateSnapshot, TrellisConfig};
-use trellis_rhai_host::api::state::state_map;
 use trellis_rhai_host::{RhaiHost, SystemReadings, WidgetInput, WidgetStorage};
 use trellis_shell::ResolvedTheme;
 use trellis_shell::text::TextRenderer;
@@ -38,13 +37,13 @@ fn input() -> Result<WidgetInput, Box<dyn std::error::Error>> {
     };
     Ok(WidgetInput {
         blackout: false,
-        state: state_map(&snapshot, &readings),
         now: Local
             .with_ymd_and_hms(2026, 12, 23, 14, 5, 0)
             .earliest()
             .ok_or("no such time")?,
         twelve_hour: true,
         storage: WidgetStorage::default(),
+        ..WidgetInput::new(&snapshot, &readings)
     })
 }
 

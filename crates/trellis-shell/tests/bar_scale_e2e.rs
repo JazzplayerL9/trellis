@@ -49,6 +49,7 @@ fn layer_bar_renders_at_buffer_scale_two_with_anti_aliased_text() -> TestResult 
         while !pump_stop.load(Ordering::Acquire) {
             if let Ok(mut guard) = pump_comp.lock() {
                 let _ = guard.pump_once();
+                let _ = guard.send_frame_callbacks();
             }
             std::thread::sleep(Duration::from_millis(2));
         }

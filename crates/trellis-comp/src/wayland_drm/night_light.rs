@@ -150,6 +150,11 @@ impl OutputNight {
         true
     }
 
+    /// Whether frames go through the tint pass now: that always draws the whole screen.
+    pub(super) const fn tints(&self) -> bool {
+        self.factors.is_some()
+    }
+
     /// Draws a frame for this output into `screen`: straight there, or through the tint pass
     /// if the output is drawn warm right now. `draw` composites the frame.
     ///
@@ -183,8 +188,12 @@ impl DrmRuntime {
         let mut redraw = false;
         let mut means = NightMeans::None;
         for (crtc, out) in &mut self.outputs {
-            if out.night.applied != Some(kelvin) {
-                redraw |= out.night.set(&self.drm, *crtc, kelvin, &out.name);
+            if out.night.applied != Some(kelvin)
+                && out.night.set(&self.drm, *crtc, kelvin, &out.name)
+            {
+                // The same picture in other colours.
+                out.repaint.forget();
+                redraw = true;
             }
             // If any output has to be drawn, say so: that is the one worth knowing about.
             if means != NightMeans::Shader {

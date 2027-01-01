@@ -31,9 +31,10 @@ ALLOW = {
     "trellis-layout": {"trellis-proto"},
     "trellis-layout-script": {"trellis-layout", "trellis-proto"},
     "trellis-mcp": {"trellis-client", "trellis-proto", "trellis-sandbox"},
-    "trellis-rhai-host": {"trellis-proto"},
+    "trellis-rhai-host": {"trellis-proto", "trellis-values"},
     "trellis-shot": {"trellis-client", "trellis-proto"},
     "trellis-speak": {"trellis-proto"},
+    "trellis-values": set(),
     "trellis-web": set(),
     "trellis-workbench": {"trellis-client", "trellis-mcp", "trellis-proto", "trellis-sandbox"},
     "trellis-lock": {"trellis-draw", "trellis-proto"},  # a program as well
@@ -51,7 +52,7 @@ ALLOW = {
     "trellis-settings": {"trellis-proto", "trellis-speak"},
     "trellis-shell": {
         "trellis-draw", "trellis-layout", "trellis-layout-script", "trellis-lock", "trellis-notify", "trellis-proto",
-        "trellis-rhai-host", "trellis-tray",
+        "trellis-rhai-host", "trellis-tray", "trellis-values",
         "trellis-sandbox",  # the clipboard window protects itself like the keeper
     },
     "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},

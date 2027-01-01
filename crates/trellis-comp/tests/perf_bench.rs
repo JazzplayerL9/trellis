@@ -67,3 +67,44 @@ fn one_cell_commits_on_a_half_screen_terminal() -> TestResult {
     }
     Ok(())
 }
+
+/// What the parts of one pass of the loop cost with six windows open, in nanoseconds.
+#[test]
+#[ignore = "benchmark: run by hand, see the file's documentation"]
+#[allow(clippy::print_stderr, reason = "the result of a run by hand")]
+fn what_one_pass_of_the_loop_costs() -> TestResult {
+    const ROUNDS: u32 = 2000;
+    let mut rig = Rig::start("pass", TrellisConfig::default(), (3000, 2000), 2)?;
+    for n in 0..6 {
+        let win = rig.open(&format!("window-{n}"))?;
+        let (w, h) = rig.configured_size(&win)?;
+        let mut pool = rig.pool((w, h), 1, 0, wl_shm::Format::Argb8888)?;
+        pool.fill(0, (0, 0, w, h), 0xff20_2020)?;
+        rig.ack(&win);
+        rig.commit(&win, Some((&pool, 0)), &[Damage::Buffer(0, 0, w, h)])?;
+    }
+    let mut server = rig.server()?;
+    let mut time = |what: &str, run: &mut dyn FnMut(&mut trellis_comp::HeadlessWaylandServer)| {
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            run(&mut server);
+        }
+        eprintln!(
+            "{what:28} {:8} ns",
+            started.elapsed().as_nanos() / u128::from(ROUNDS)
+        );
+    };
+    time("state for the bar", &mut |s| {
+        std::hint::black_box(s.wm_state_for_bar());
+    });
+    time("frame callbacks, overdue", &mut |s| {
+        let _ = s.send_overdue_frame_callbacks();
+    });
+    time("frame callbacks, all", &mut |s| {
+        let _ = s.send_frame_callbacks();
+    });
+    time("reading the clients", &mut |s| {
+        let _ = s.pump_once();
+    });
+    Ok(())
+}

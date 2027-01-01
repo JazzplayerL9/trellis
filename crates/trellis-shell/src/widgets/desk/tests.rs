@@ -139,6 +139,37 @@ fn times_follow_the_clock_in_the_bar() -> TestResult {
     Ok(())
 }
 
+/// A terminal that animates its title changes the state many times a second, and a widget of
+/// the machine's load used to draw its charts anew each time.
+#[test]
+fn a_widget_does_not_run_for_what_its_script_does_not_read() -> TestResult {
+    let mut f = Fixture::new("parts")?;
+    f.add(
+        "Load",
+        "refresh_every(60); ui_label(`${state.system.load}`)",
+    )?;
+    f.add("Places", "ui_label(state.wm.workspace)")?;
+    f.run(0);
+    let by_itself = f.next();
+    assert!(by_itself.is_some_and(|at| at > 3100), "{by_itself:?}");
+    let mut snapshot = volume(0);
+    snapshot.wm.outputs = vec![trellis_proto::OutputState::default()];
+    f.desk.set_snapshot(snapshot.clone(), f.at(900));
+    f.run(1000);
+    for output in &mut snapshot.wm.outputs {
+        output.focused_title = Some("* busy".to_owned());
+    }
+    snapshot.audio.sink_volume_pct = 30;
+    f.desk.set_snapshot(snapshot.clone(), f.at(2000));
+    assert_eq!(f.next(), by_itself, "a title and the volume");
+    for output in &mut snapshot.wm.outputs {
+        output.selected_tags = 2;
+    }
+    f.desk.set_snapshot(snapshot, f.at(3000));
+    assert_eq!(f.next(), Some(3100), "another workspace");
+    Ok(())
+}
+
 #[test]
 fn a_widget_without_a_clock_runs_only_when_the_state_changes() -> TestResult {
     let mut f = Fixture::new("state")?;
@@ -745,5 +776,59 @@ fn only_floating_widgets_make_way() -> TestResult {
     assert_eq!(f.next(), None, "it runs nothing");
     f.desk.set_aside(false);
     assert!(shown(&f, float));
+    Ok(())
+}
+
+/// Behind a window or in the dark no script runs. The machine is still watched for the curves,
+/// and everything is up to date as soon as it is seen again.
+#[test]
+fn what_nobody_sees_does_not_run_and_catches_up_when_seen() -> TestResult {
+    let mut f = Fixture::new("unseen")?;
+    let clock = f.add(
+        "Clock",
+        "refresh_every(1); ui_label(`${format_time(\"%S\")}`)",
+    )?;
+    let load = f.add("Load", "refresh_every(2); ui_label(`${state.system.load}`)")?;
+    let volume_id = f.add("Volume", "ui_label(state.audio.sink_volume_pct)")?;
+    f.run(0);
+    let before = f.text(clock);
+    f.desk
+        .set_unseen([clock, load, volume_id].into(), f.at(100));
+    for ms in [1000, 2000, 3000, 4000, 9000] {
+        f.run(ms);
+        assert_eq!(f.text(clock), before, "{ms}");
+    }
+    assert!(f.desk.sampled.is_some_and(|at| at >= f.at(9000)), "a gap");
+    f.desk.set_snapshot(volume(40), f.at(9100));
+    f.run(9300);
+    assert_eq!(f.text(volume_id), "0");
+    // Only the readings wake the process.
+    assert!(f.next().is_some_and(|at| at > 9300), "{:?}", f.next());
+
+    f.desk.set_unseen(BTreeSet::new(), f.at(9400));
+    assert!(f.next().is_some_and(|at| at <= 9400), "{:?}", f.next());
+    f.run(9400);
+    assert_ne!(f.text(clock), before);
+    assert_eq!(f.text(volume_id), "40");
+    Ok(())
+}
+
+/// The timers here stand still while the machine sleeps, so a clock without seconds would be
+/// wrong for up to a minute afterwards.
+#[test]
+fn a_clock_without_seconds_runs_every_minute_and_when_the_clock_jumps() -> TestResult {
+    let mut f = Fixture::new("minute")?;
+    let id = f.add("Clock", "ui_label(format_time(\"%H:%M\"))")?;
+    let fixed = f.add("Fixed", "ui_label(\"same\")")?;
+    f.run(0);
+    assert_eq!(f.text(id), "14:30");
+    // It is 14:30:05.250.
+    assert!(f.next().is_some_and(|at| (54_750..54_900).contains(&at)));
+    f.desk.clock_jumped(f.at(1000));
+    assert_eq!(f.next(), Some(1000));
+    assert_eq!(f.desk.due_of(fixed), None, "it does not go by the clock");
+    f.wall += chrono::TimeDelta::hours(2);
+    f.run(1000);
+    assert_eq!(f.text(id), "16:30");
     Ok(())
 }

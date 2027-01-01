@@ -114,6 +114,60 @@ impl Area {
     }
 }
 
+impl Area {
+    /// From `(x0, y0)` to `(x1, y1)`, widened to whole pixels.
+    fn spanning((x0, y0): Point, (x1, y1): Point) -> Self {
+        // Saturates; NaN casts to 0.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let whole = |v: f64| v as u32;
+        let (x, y) = (whole(x0.floor()), whole(y0.floor()));
+        Self {
+            x,
+            y,
+            w: whole(x1.ceil()).saturating_sub(x),
+            h: whole(y1.ceil()).saturating_sub(y),
+        }
+    }
+
+    const fn right(&self) -> u32 {
+        self.x.saturating_add(self.w)
+    }
+
+    const fn bottom(&self) -> u32 {
+        self.y.saturating_add(self.h)
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.w == 0 || self.h == 0
+    }
+
+    /// Whether they have a pixel in common.
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        !self.common(other).is_empty()
+    }
+
+    fn common(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        Self {
+            x,
+            y,
+            w: self.right().min(other.right()).saturating_sub(x),
+            h: self.bottom().min(other.bottom()).saturating_sub(y),
+        }
+    }
+
+    /// The smallest one that holds both.
+    pub(super) fn around(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Self {
+            x,
+            y,
+            w: self.right().max(other.right()).saturating_sub(x),
+            h: self.bottom().max(other.bottom()).saturating_sub(y),
+        }
+    }
+}
+
 /// Something on a widget that reacts to a click.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
@@ -151,6 +205,8 @@ pub(crate) enum Mark {
     Text {
         x: u32,
         baseline: u32,
+        /// How wide it is at most. It is cut off a letter's width past that.
+        width: u32,
         text: String,
         size: f32,
         color: Color32,
@@ -192,6 +248,47 @@ impl Mark {
             Self::Ring { ring, .. } => whole(ring.center.1 + ring.radius),
             Self::Line { points, .. } => whole(points.iter().map(|p| p.1).fold(0.0, f64::max)),
             Self::Chart { floor, .. } => whole(*floor),
+        }
+    }
+
+    /// The pixels it may touch. Drawing is cut off there, so that this is always true.
+    fn bounds(&self) -> Area {
+        let around = |points: &[Point], by: f64| {
+            let (mut from, mut to) = ((f64::MAX, f64::MAX), (0.0_f64, 0.0_f64));
+            for p in points {
+                from = (from.0.min(p.0 - by), from.1.min(p.1 - by));
+                to = (to.0.max(p.0 + by), to.1.max(p.1 + by));
+            }
+            Area::spanning(from, to)
+        };
+        match self {
+            Self::Text {
+                x,
+                baseline,
+                width,
+                size,
+                ..
+            } => {
+                let letter = crate::text::ceil_px(*size);
+                let (left, top) = (
+                    x.saturating_sub(letter),
+                    baseline.saturating_sub(letter.saturating_mul(2)),
+                );
+                let right = x.saturating_add(*width).saturating_add(letter);
+                Area {
+                    x: left,
+                    y: top,
+                    w: right - left,
+                    h: baseline.saturating_add(letter) - top,
+                }
+            }
+            Self::Rounded { area, .. } => *area,
+            Self::Ring { ring, .. } => around(&[ring.center], ring.radius + 1.0),
+            Self::Line { points, width, .. } => around(points, width / 2.0 + 1.0),
+            Self::Chart { points, floor, .. } => {
+                let line = around(points, 1.0);
+                line.around(&Area::spanning((f64::from(line.x), *floor), (0.0, *floor)))
+            }
         }
     }
 
@@ -250,9 +347,55 @@ impl Scene {
             }));
     }
 
-    /// Draws every mark.
+    /// All of it.
+    pub(super) const fn whole(&self) -> Area {
+        Area {
+            x: 0,
+            y: 0,
+            w: self.size.0,
+            h: self.size.1,
+        }
+    }
+
+    /// Where it looks different from `before`, a scene of the same size.
+    pub(super) fn changes(&self, before: &Self) -> Vec<Area> {
+        let (new, old) = (&self.marks, &before.marks);
+        let same = new.iter().zip(old).take_while(|(a, b)| a == b).count();
+        let (new, old) = (new.get(same..), old.get(same..));
+        let (new, old) = (new.unwrap_or_default(), old.unwrap_or_default());
+        let (ends_new, ends_old) = (new.iter().rev(), old.iter().rev());
+        let same = ends_new.zip(ends_old).take_while(|(a, b)| a == b).count();
+        let new = new.get(..new.len() - same).unwrap_or_default();
+        let old = old.get(..old.len() - same).unwrap_or_default();
+        // Marks that only changed in place keep their order, so equal ones among them count
+        // for nothing. Otherwise everything between the equal ends does.
+        let in_place = new.len() == old.len();
+        let differs = |at: usize| !in_place || new.get(at) != old.get(at);
+        [new, old]
+            .into_iter()
+            .flat_map(|marks| marks.iter().enumerate())
+            .filter(|(at, _)| differs(*at))
+            .map(|(_, mark)| mark.bounds().common(&self.whole()))
+            .filter(|area| !area.is_empty())
+            .collect()
+    }
+
+    /// Paints what is inside `place` anew, over whatever `pixels` held there.
+    pub(super) fn paint_in(&self, place: Area, look: &Look, pixels: &mut [u8]) {
+        let mut canvas = Canvas::new(pixels, self.size.0, self.size.1);
+        let mut canvas = canvas.clipped(place.x, place.y, place.w, place.h);
+        canvas.fill_rect(0, 0, self.size.0, self.size.1, Color32::TRANSPARENT);
+        self.draw(&mut canvas, look);
+    }
+
+    /// Draws every mark that reaches into the canvas's clip.
     pub fn draw(&self, canvas: &mut Canvas<'_>, look: &Look) {
         for mark in &self.marks {
+            let Area { x, y, w, h } = mark.bounds();
+            let canvas = &mut canvas.clipped(x, y, w, h);
+            if canvas.clip().is_empty() {
+                continue;
+            }
             match mark {
                 Mark::Text {
                     x,
@@ -260,6 +403,7 @@ impl Scene {
                     text,
                     size,
                     color,
+                    ..
                 } => {
                     look.text.draw(canvas, *x, *baseline, text, *size, *color);
                 }
@@ -533,6 +677,7 @@ impl<'l> Layout<'l> {
             scene.marks.push(Mark::Text {
                 x: 0,
                 baseline: y + metrics.ascent,
+                width,
                 text: line,
                 size,
                 color,
@@ -617,7 +762,8 @@ impl<'l> Layout<'l> {
     ) -> Mark {
         let one_line = clean_text(text).replace('\n', " ");
         let text = self.look.text.ellipsize(&one_line, size, area.w);
-        let spare = area.w.saturating_sub(self.look.text.measure(&text, size));
+        let width = self.look.text.measure(&text, size);
+        let spare = area.w.saturating_sub(width);
         Mark::Text {
             x: area.x + spare * align / 2,
             baseline: self
@@ -625,6 +771,7 @@ impl<'l> Layout<'l> {
                 .text
                 .metrics(size)
                 .centered_baseline(area.y, area.h),
+            width,
             text,
             size,
             color,

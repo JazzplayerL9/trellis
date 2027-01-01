@@ -64,10 +64,19 @@ pub struct Frame {
     pub refresh_secs: Option<u32>,
     /// `widget_width` in logical pixels, if the script called it.
     pub width: Option<u32>,
-    /// Whether the script read the clock, so it needs a timer.
-    pub used_time: bool,
+    /// What the script read of the clock, the shortest part of it, so it needs a timer.
+    pub used_time: Option<ClockPart>,
     /// When this evaluation has to be over.
     pub deadline: Option<Instant>,
+}
+
+/// How often what a script read of the clock turns over, the shortest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClockPart {
+    /// With every second.
+    Second,
+    /// With every minute, or more rarely.
+    Minute,
 }
 
 impl Default for Frame {
@@ -80,7 +89,7 @@ impl Default for Frame {
             phase: Phase::Drawing,
             refresh_secs: None,
             width: None,
-            used_time: false,
+            used_time: None,
             deadline: None,
         }
     }

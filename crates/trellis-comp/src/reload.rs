@@ -88,6 +88,9 @@ pub struct SavedTerminal {
     /// Which tab of a group it was.
     #[serde(default)]
     pub tab: Option<SavedTab>,
+    /// What it was called, if its session goes on.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// Saved GUI application window restored automatically after an in-session reload.
@@ -402,7 +405,47 @@ pub fn resolve_client_cmdline(pid: i32) -> Option<Vec<String>> {
         .saturating_add(1);
     let mut raw = Vec::new();
     file.take(limit).read_to_end(&mut raw).ok()?;
-    parse_proc_cmdline(&raw)
+    parse_proc_cmdline(&raw).map(|argv| taken_apart(argv, Path::is_file))
+}
+
+/// Takes a command line apart that its process has overwritten with a single string, as
+/// Chromium and the browsers made from it do. Where an argument had a space cannot be seen any
+/// more; they begin with `--` or are addresses, so only there a new one starts.
+pub(crate) fn taken_apart(argv: Vec<String>, is_file: impl Fn(&Path) -> bool) -> Vec<String> {
+    let [line] = argv.as_slice() else {
+        return argv;
+    };
+    if !line.contains(' ') || is_file(Path::new(line)) {
+        return argv;
+    }
+    let starts = |rest: &str| {
+        ["--", "http://", "https://", "file://"]
+            .iter()
+            .any(|start| rest.starts_with(start))
+    };
+    // The program's own path may have spaces.
+    let end = line
+        .match_indices(' ')
+        .map(|(at, _)| at)
+        .find(|at| line.get(..*at).is_some_and(|path| is_file(Path::new(path))))
+        .or_else(|| line.find(" --"))
+        .or_else(|| line.find(' '));
+    let Some((program, mut rest)) = end.and_then(|at| line.split_at_checked(at)) else {
+        return argv;
+    };
+    let mut out = vec![program.to_owned()];
+    while !rest.trim().is_empty() {
+        rest = rest.trim_start();
+        let next = rest
+            .match_indices(' ')
+            .map(|(at, _)| at)
+            .find(|at| rest.get(at + 1..).is_some_and(starts))
+            .unwrap_or(rest.len());
+        let (argument, after) = rest.split_at_checked(next).unwrap_or((rest, ""));
+        out.push(argument.trim_end().to_owned());
+        rest = after;
+    }
+    out
 }
 
 /// `true` if process `pid` sees the same filesystem as we do.
@@ -572,6 +615,7 @@ mod tests {
             true,
             true,
             vec![SavedTerminal {
+                title: None,
                 cwd: PathBuf::from("/tmp"),
                 tag_mask: 0b0000_0010,
                 focused: true,
@@ -706,6 +750,7 @@ mod tests {
             true,
             true,
             vec![SavedTerminal {
+                title: None,
                 cwd: PathBuf::from("/tmp"),
                 tag_mask: 0b1,
                 focused: true,
@@ -873,5 +918,46 @@ mod tests {
             ])
         );
         assert_eq!(parse_proc_cmdline(b""), None);
+    }
+
+    #[test]
+    fn a_command_line_in_one_piece_is_taken_apart() {
+        let there =
+            |paths: &'static [&str]| move |p: &Path| paths.iter().any(|x| p == Path::new(x));
+        let apart = |line: &str, paths| taken_apart(vec![line.to_owned()], there(paths));
+        // As Brave leaves it behind.
+        assert_eq!(
+            apart(
+                "/opt/brave-bin/brave --password-store=kwallet6 --ozone-platform=wayland",
+                &["/opt/brave-bin/brave"]
+            ),
+            [
+                "/opt/brave-bin/brave",
+                "--password-store=kwallet6",
+                "--ozone-platform=wayland"
+            ]
+        );
+        assert_eq!(
+            apart(
+                "/opt/My App/app --dir=/home/a b/c https://example.org/x --new",
+                &["/opt/My App/app"]
+            ),
+            [
+                "/opt/My App/app",
+                "--dir=/home/a b/c",
+                "https://example.org/x",
+                "--new"
+            ]
+        );
+        // Only a name, found on PATH later.
+        assert_eq!(apart("brave --x", &[]), ["brave", "--x"]);
+        // A program whose path has a space, started without arguments.
+        assert_eq!(
+            apart("/opt/My App/app", &["/opt/My App/app"]),
+            ["/opt/My App/app"]
+        );
+        // One that left its arguments alone.
+        let usual = vec!["sh".to_owned(), "-c".to_owned(), "echo --x y".to_owned()];
+        assert_eq!(taken_apart(usual.clone(), |_| false), usual);
     }
 }

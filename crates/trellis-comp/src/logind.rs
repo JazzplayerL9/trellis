@@ -26,6 +26,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::time::Duration;
 
+use trellis_proto::config::CriticalAction;
 use trellis_proto::power_menu::PowerAction;
 
 use crate::stay_awake::{InhibitGuard, LOGIND_INHIBIT_WHO, LOGIND_INHIBIT_WHY};
@@ -39,6 +40,10 @@ const MANAGER: &str = "org.freedesktop.login1.Manager";
 /// The session the caller belongs to.
 const OWN_SESSION: &str = "/org/freedesktop/login1/session/auto";
 const SESSION: &str = "org.freedesktop.login1.Session";
+
+/// How often, and how long apart, [`LogindBus::wait_for_own_block`] looks.
+const OWN_BLOCK_CHECKS: u32 = 20;
+const OWN_BLOCK_WAIT: Duration = Duration::from_millis(100);
 
 /// Longest text of another program shown in a message.
 const MAX_REASON_CHARS: usize = 120;
@@ -251,6 +256,52 @@ impl LogindBus {
             }
         };
         done.map_err(|err| err.readable())
+    }
+
+    /// Whether this machine can hibernate, and the user may ask for it without a password. A
+    /// block held right now ("inhibited") does not change what the machine can do.
+    #[must_use]
+    pub fn can_hibernate(&self) -> bool {
+        self.call::<_, String>("CanHibernate", &())
+            .is_ok_and(|answer| matches!(answer.as_str(), "yes" | "inhibited"))
+    }
+
+    /// Asks for what a nearly empty battery calls for ([`crate::low_battery`]).
+    ///
+    /// # Errors
+    /// Returns why it was refused, in words for the user.
+    pub fn rest(&self, action: CriticalAction) -> Result<(), String> {
+        match action {
+            CriticalAction::Hibernate => {
+                let held = self.refusal(PowerAction::Sleep);
+                held.map_or_else(
+                    || {
+                        self.call("HibernateWithFlags", &0_u64)
+                            .map_err(|err| err.readable())
+                    },
+                    Err,
+                )
+            }
+            CriticalAction::Sleep => self
+                .refusal(PowerAction::Sleep)
+                .map_or_else(|| self.power(PowerAction::Sleep), Err),
+            CriticalAction::ShutDown => self.power(PowerAction::ShutDown),
+            CriticalAction::Nothing => Ok(()),
+        }
+    }
+
+    /// Waits a moment until logind has noticed that stay-awake let go of its lock.
+    pub fn wait_for_own_block(&self) {
+        for _ in 0..OWN_BLOCK_CHECKS {
+            let held = self.inhibitors().is_ok_and(|held| {
+                held.iter()
+                    .any(|lock| lock.who == LOGIND_INHIBIT_WHO && lock.why == LOGIND_INHIBIT_WHY)
+            });
+            if !held {
+                return;
+            }
+            std::thread::sleep(OWN_BLOCK_WAIT);
+        }
     }
 
     /// `Sleep` as logind is configured; on an older logind what it would normally pick.

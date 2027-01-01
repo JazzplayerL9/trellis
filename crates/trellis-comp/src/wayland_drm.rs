@@ -46,14 +46,16 @@ use smithay::utils::{DeviceFd, Physical, Size, Transform};
 use thiserror::Error;
 use tracing::{info, warn};
 use trellis_proto::config::RgbaColor;
-use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
+use trellis_proto::{AiProviderMode, AiStatusState, Rect, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
 use crate::crash_recovery::TakeOver;
+use crate::gles_composite::repaint::{Repaint, Shown, ShownCursor, Surroundings, area};
 use crate::gles_composite::{
-    ShmTextureCache, composite_frame_gles, render_output_capture_gles, render_window_capture_gles,
+    ShmTextureCache, composite_scene_gles, render_output_capture_gles, render_window_capture_gles,
     upload_base_texture,
 };
+use crate::look::shaders::physical;
 use crate::reload::{
     consume_reload_trigger, save_reload_checkpoint_degrading, take_reload_checkpoint,
     take_reload_request,
@@ -67,7 +69,7 @@ use crate::wayland_headless::PointerMotion;
 use crate::wayland_headless::user_layout_folder;
 use crate::wayland_headless::{
     BaseFrame, CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError,
-    HeadlessWaylandServer, HeadlessWaylandState,
+    HeadlessWaylandServer, HeadlessWaylandState, SceneNode,
 };
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
@@ -88,6 +90,27 @@ pub enum SessionExit {
     /// In-session live reload (`Super+Ctrl+R` or `trellis-reload`) — exit `42` so
     /// `trellis-session` immediately relaunches upgraded Trellis binaries.
     Reload,
+}
+
+/// Set to `1` to paint the whole screen in every frame instead of only what changed: to find
+/// out whether a wrong picture comes from that, or for a driver that cannot do it.
+const WHOLE_FRAMES_ENV: &str = "TRELLIS_WHOLE_FRAMES";
+
+/// How frames are painted.
+struct Painting {
+    /// Counts the base pictures made, so that outputs notice another one.
+    base_version: u64,
+    /// Paint the whole screen in every frame (see [`WHOLE_FRAMES_ENV`]).
+    whole_frames: bool,
+}
+
+impl Painting {
+    fn from_env() -> Self {
+        Self {
+            base_version: 0,
+            whole_frames: std::env::var_os(WHOLE_FRAMES_ENV).is_some_and(|value| value == "1"),
+        }
+    }
 }
 
 /// Color formats tried in priority order when creating a DRM/GBM scanout surface.
@@ -214,6 +237,8 @@ struct ActiveDrmOutput {
     flip_waits: u8,
     /// The night light on this output (see the `night_light` submodule).
     night: night_light::OutputNight,
+    /// What it shows, so that only what differs is painted.
+    repaint: Repaint,
 }
 
 impl ActiveDrmOutput {
@@ -236,6 +261,7 @@ impl ActiveDrmOutput {
             flip_pending: false,
             flip_waits: 0,
             night: night_light::OutputNight::default(),
+            repaint: Repaint::default(),
         }
     }
 }
@@ -312,6 +338,7 @@ struct DrmRuntime {
     /// GPU upload of the base frame (the backdrop, usually nothing else) and what it shows. It
     /// is uploaded again only when that changes, not on every layout or focus change.
     base_tex: Option<(BaseFrame, GlesTexture)>,
+    painting: Painting,
     /// Per-surface cached GPU textures for `wl_shm` windows and the software cursor.
     shm_cache: ShmTextureCache,
     outputs: HashMap<crtc::Handle, ActiveDrmOutput>,
@@ -362,9 +389,12 @@ impl DrmRuntime {
     }
 
     fn run_frame_tick(&mut self) {
+        let started = std::time::Instant::now();
         if let Err(err) = self.server.pump_once() {
             warn!(error = %err, "Wayland client pump error");
         }
+        let perf = self.server.state_mut().perf_stats_mut();
+        perf.note_pump(started.elapsed());
         if let Some(ref mut xwl) = self.xwayland
             && let Err(err) = self.server.pump_xwayland(xwl)
         {
@@ -441,6 +471,7 @@ impl DrmRuntime {
             }
             for out in self.outputs.values_mut() {
                 out.flip_pending = false;
+                out.repaint.forget();
             }
         }
 
@@ -593,6 +624,7 @@ impl DrmRuntime {
             Ok(tex) => {
                 self.server.state_mut().perf_stats_mut().note_base_upload();
                 self.base_tex = Some((wanted, tex.clone()));
+                self.painting.base_version = self.painting.base_version.wrapping_add(1);
                 Some(tex)
             }
             Err(err) => {
@@ -686,70 +718,131 @@ impl DrmRuntime {
 
         let mut any_still_waiting = false;
         let mut frame_times = Vec::new();
+        let mut unchanged = false;
         let wayland_state = self.server.state();
+        let picture = Picture {
+            base: base_tex.as_ref(),
+            base_version: self.painting.base_version,
+            state: wayland_state,
+            scene: wayland_state.scene(),
+            privacy_active: privacy.active,
+            privacy_border,
+        };
 
         for out in self.outputs.values_mut() {
             if out.flip_pending {
                 any_still_waiting = true;
                 continue;
             }
+            if self.painting.whole_frames {
+                out.repaint.forget();
+            }
             let started = std::time::Instant::now();
-            if let Err(err) = render_one_output(
-                &mut self.renderer,
-                out,
-                base_tex.as_ref(),
-                &mut self.shm_cache,
-                wayland_state,
-                privacy.active,
-                privacy_border,
-            ) {
-                warn!(output = %out.name, error = %err, "DRM output frame render failed");
-                self.power.render_failed = true;
-            } else {
-                frame_times.push(started.elapsed());
+            match render_one_output(&mut self.renderer, out, &mut self.shm_cache, &picture) {
+                Ok(None) => unchanged = true,
+                Ok(Some(painted)) => frame_times.push((started.elapsed(), painted)),
+                Err(err) => {
+                    warn!(output = %out.name, error = %err, "DRM output frame render failed");
+                    out.repaint.forget();
+                    self.power.render_failed = true;
+                }
             }
         }
 
         let uploaded = self.shm_cache.take_uploaded_bytes();
+        let drawn = !frame_times.is_empty();
         let perf = self.server.state_mut().perf_stats_mut();
         perf.note_shm_upload(uploaded);
-        for took in frame_times {
-            perf.note_frame(took);
+        for (took, painted) in frame_times {
+            perf.note_frame(took, painted.submit, painted.pixels);
         }
-        let _ = self.server.send_frame_callbacks();
+        if unchanged && !drawn {
+            perf.note_frame_skipped();
+            self.server.state_mut().frame_not_needed();
+        } else {
+            let _ = self.server.send_frame_callbacks();
+        }
         self.dirty = any_still_waiting;
     }
 }
 
+/// What the outputs are to show.
+struct Picture<'a> {
+    base: Option<&'a GlesTexture>,
+    base_version: u64,
+    state: &'a HeadlessWaylandState,
+    scene: Vec<SceneNode<'a>>,
+    privacy_active: bool,
+    privacy_border: (u32, RgbaColor),
+}
+
+/// A frame that is on its way to the screen.
+#[derive(Debug, Clone, Copy)]
+struct Painted {
+    pixels: u64,
+    /// How long it took to get a buffer and to hand it over.
+    submit: std::time::Duration,
+}
+
+/// Paints what differs from the last frame and queues the page flip. `None`: nothing differs,
+/// so there is no new frame.
 fn render_one_output(
     renderer: &mut GlesRenderer,
     out: &mut ActiveDrmOutput,
-    base_tex: Option<&GlesTexture>,
     shm_cache: &mut ShmTextureCache,
-    state: &HeadlessWaylandState,
-    privacy_active: bool,
-    privacy_border: (u32, RgbaColor),
-) -> Result<(), String> {
-    let (mut dmabuf, _age) = out
+    picture: &Picture<'_>,
+) -> Result<Option<Painted>, String> {
+    let output = Rect {
+        x: 0,
+        y: 0,
+        width: out.width,
+        height: out.height,
+    };
+    let state = picture.state;
+    let next = Shown::new(
+        &picture.scene,
+        Surroundings {
+            output,
+            locked: state.is_session_locked(),
+            base: picture.base_version,
+            ring: picture.privacy_active.then_some(picture.privacy_border),
+            cursor: Some(ShownCursor {
+                shape: state.cursor_shape(),
+                rect: state.cursor_rect(),
+            }),
+        },
+    );
+    let changes = out.repaint.changes(&next, &picture.scene);
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    let started = std::time::Instant::now();
+    let (mut dmabuf, age) = out
         .surface
         .next_buffer()
         .map_err(|err| format!("next_buffer failed: {err}"))?;
+    let mut submit = started.elapsed();
+    let age = if out.night.tints() { 0 } else { age };
+    let places = out.repaint.places(&changes, age, output);
 
     let out_w = i32::try_from(out.width).unwrap_or(1920);
     let out_h = i32::try_from(out.height).unwrap_or(1080);
     let phys_size: Size<i32, Physical> = Size::from((out_w, out_h));
+    let _ = shm_cache.take_import_failed();
 
     let draw = |renderer: &mut GlesRenderer, target: &mut GlesTarget<'_>| {
-        composite_frame_gles(
+        composite_scene_gles(
             renderer,
             target,
             phys_size,
             Transform::Normal,
-            base_tex,
+            picture.base,
             shm_cache,
             state,
-            privacy_active,
-            privacy_border,
+            &picture.scene,
+            &places,
+            picture.privacy_active,
+            picture.privacy_border,
             true,
         )
     };
@@ -757,11 +850,24 @@ fn render_one_output(
     // gamma table (the `night_light` submodule).
     let sync = out.night.render(renderer, &mut dmabuf, phys_size, draw)?;
 
+    // The panel may fetch only what changed (`FB_DAMAGE_CLIPS`).
+    let started = std::time::Instant::now();
+    let fetched = changes.iter().copied().map(physical).collect();
     out.surface
-        .queue_buffer(Some(sync), None, ())
+        .queue_buffer(Some(sync), Some(fetched), ())
         .map_err(|err| format!("queue_buffer failed: {err}"))?;
+    submit += started.elapsed();
     out.flip_pending = true;
-    Ok(())
+    if shm_cache.take_import_failed() {
+        // Something is missing in the picture: do not take it for shown.
+        out.repaint.forget();
+    } else {
+        out.repaint.shown(next, changes);
+    }
+    Ok(Some(Painted {
+        pixels: places.iter().copied().map(area).sum(),
+        submit,
+    }))
 }
 
 fn scan_connected_drm_connectors(
@@ -1035,6 +1141,7 @@ fn register_event_sources(
     handle
         .insert_source(session_notifier, |event, (), state| match event {
             SessionEvent::PauseSession => {
+                state.wake.note_event();
                 info!("libseat paused session; suspending input and DRM");
                 state.active = false;
                 state.keys.reset();
@@ -1045,6 +1152,7 @@ fn register_event_sources(
                 state.drm.pause();
             }
             SessionEvent::ActivateSession => {
+                state.wake.note_event();
                 info!("libseat activated session; resuming input and DRM");
                 let _ = state.libinput.resume();
                 if let Err(err) = state.drm.activate(true) {
@@ -1061,6 +1169,7 @@ fn register_event_sources(
     if let Some(udev_src) = udev_backend {
         handle
             .insert_source(udev_src, |event, (), state| {
+                state.wake.note_event();
                 if let UdevEvent::Changed { device_id } = event
                     && state.drm_dev_id.is_none_or(|id| id == device_id)
                 {
@@ -1090,6 +1199,7 @@ fn register_event_sources(
 
     handle
         .insert_source(libinput_backend, |event, (), state| {
+            state.wake.note_event();
             handle_libinput_event(event, state);
         })
         .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
@@ -1100,6 +1210,7 @@ fn register_event_sources(
         .insert_source(
             Timer::from_duration(Duration::from_secs(1)),
             |_, (), state| {
+                state.wake.note_event();
                 state.handle_one_second_tick();
                 TimeoutAction::ToDuration(Duration::from_secs(1))
             },
@@ -1452,7 +1563,11 @@ fn initialize_wayland_for_drm(
         Box::new(crate::stay_awake::ThreadedSleepBlocker::logind()),
     );
     server.serve_screensaver(None);
-    server.set_battery_reader(crate::awake_battery::sysfs_battery());
+    server.set_battery_reader(crate::battery::sysfs_battery());
+    let board = crate::notice_board::NoticeBoard::start(None)
+        .inspect_err(|err| warn!(error = %err, "battery warnings cannot be shown"))
+        .ok();
+    server.enable_low_battery(crate::battery::sysfs_battery(), board);
     // `trellis-night` and `Super+Shift+N`; the screens are set in the `night_light` submodule.
     server.enable_night_light(runtime_dir, trellis_proto::night_light::NightMeans::Gamma);
     server.enable_power_actions(
@@ -1588,6 +1703,7 @@ pub fn run_drm_session(
         config_poller: ConfigFilePoller::for_user_config(),
         last_clock_text: format_local_clock_with(&config.bar.clock_format),
         base_tex: None,
+        painting: Painting::from_env(),
         shm_cache: ShmTextureCache::new(),
         outputs,
         input_devices: Vec::new(),

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use smithay::backend::input::ButtonState;
-use trellis_comp::awake_battery::BatteryReading;
+use trellis_comp::battery::BatteryReading;
 use trellis_comp::screen_power::WAKE_CLICK_GRACE;
 use trellis_comp::stay_awake::{InhibitGuard, ThreadedSleepBlocker, write_trigger};
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};

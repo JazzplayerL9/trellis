@@ -258,19 +258,84 @@ fn commands_take_effect_at_once_and_a_pause_ends_at_sunrise() -> TestResult {
     let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
     assert_eq!(light.kelvin(), 4500);
 
-    // Off stays off through any number of mornings; toggle brings it back.
-    assert_eq!(light.apply(NightCommand::Off, clock.wall), NightMode::Off);
+    // Off is a pause too; toggle ends it.
+    let off = light.apply(NightCommand::Off, clock.wall);
+    assert_eq!(off, NightMode::Paused);
     let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
     assert_eq!(light.kelvin(), 6500);
-    clock.wall += TimeDelta::days(3);
-    let _ = clock.run(&mut light, &config, SECOND)?;
-    assert_eq!((light.mode(), light.kelvin()), (NightMode::Off, 6500));
     assert_eq!(
         light.apply(NightCommand::Toggle, clock.wall),
         NightMode::Schedule
     );
     let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
     assert_eq!(light.kelvin(), 4500);
+    Ok(())
+}
+
+/// The first user typed `warm`, `off` and `warm` to try it out, and from the next morning on the
+/// night light was off for good.
+#[test]
+fn off_never_lasts_longer_than_the_night() -> TestResult {
+    let config = config();
+    let mut light = NightLight::default();
+    let evening = |light: &mut NightLight, clock: &mut Clock, day| -> Result<u16, _> {
+        for (hour, minute) in [(7, 1), (12, 0), (22, 0)] {
+            let wall = Clock::at(hour, minute)?.wall;
+            clock.wall = wall + TimeDelta::days(day);
+            let _ = clock.run(light, &config, Duration::from_secs(3))?;
+        }
+        Ok::<_, Box<dyn std::error::Error>>(light.kelvin())
+    };
+    let mut clock = Clock::at(23, 0)?;
+    let _ = clock.tick(&mut light, &config);
+    for cmd in [NightCommand::Warm, NightCommand::Off, NightCommand::Warm] {
+        let _ = light.apply(cmd, clock.wall);
+        let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
+    }
+    assert_eq!(evening(&mut light, &mut clock, 1)?, 4500);
+    let _ = light.apply(NightCommand::Toggle, clock.wall);
+    let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
+    assert_eq!(light.kelvin(), 6500);
+    assert_eq!(evening(&mut light, &mut clock, 2)?, 4500);
+
+    // By day it ends the preview, and the coming night is warm.
+    for cmd in [NightCommand::Warm, NightCommand::Off] {
+        clock.wall = Clock::at(15, 0)?.wall + TimeDelta::days(3);
+        let _ = light.apply(cmd, clock.wall);
+        let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
+    }
+    assert_eq!((light.mode(), light.kelvin()), (NightMode::Schedule, 6500));
+    clock.wall = Clock::at(22, 0)?.wall + TimeDelta::days(3);
+    let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
+    assert_eq!(light.kelvin(), 4500);
+
+    // In the morning, while it still cools, it is neutral at once and stays so.
+    clock.wall = Clock::at(7, 5)?.wall + TimeDelta::days(4);
+    let _ = clock.run(&mut light, &config, SECOND)?;
+    let _ = light.apply(NightCommand::Off, clock.wall);
+    let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
+    assert_eq!((light.mode(), light.kelvin()), (NightMode::Paused, 6500));
+    clock.wall = Clock::at(22, 0)?.wall + TimeDelta::days(4);
+    let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
+    assert_eq!(light.kelvin(), 4500);
+    Ok(())
+}
+
+#[test]
+fn an_off_left_by_an_older_version_does_not_beat_the_setting() -> TestResult {
+    let dir = dir("old-off")?;
+    let config = config();
+    let clock = Clock::at(23, 0)?;
+    let mut old = NightLight::default();
+    old.enable_files(&dir, &config);
+    (old.mode, old.resumes) = (NightMode::Off, NightMode::Off);
+    let _ = clock.tick(&mut old, &config);
+    old.hand_over(&config);
+    let mut next = NightLight::default();
+    next.enable_files(&dir, &config);
+    let _ = clock.tick(&mut next, &config);
+    assert_eq!((next.mode(), next.kelvin()), (NightMode::Schedule, 4500));
+    std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
 
@@ -334,7 +399,7 @@ fn the_setting_decides_when_it_is_changed() -> TestResult {
     // Another setting changing leaves the command alone.
     config.night_light.transition_minutes = 10;
     let _ = clock.run(&mut light, &config, SECOND)?;
-    assert_eq!(light.mode(), NightMode::Off);
+    assert_eq!(light.mode(), NightMode::Paused);
     // Switching it off and on in the file does not.
     config.night_light.enabled = false;
     let _ = clock.run(&mut light, &config, SECOND)?;
@@ -388,7 +453,10 @@ fn the_trigger_file_is_served_and_the_status_written() -> TestResult {
     let _ = clock.run(&mut light, &config, Duration::from_millis(300))?;
     assert!(!trigger_path(&dir).exists());
     let status = read_status(&dir)?.ok_or("no status")?;
-    assert_eq!((status.mode, status.target_kelvin), (NightMode::Off, 6500));
+    assert_eq!(
+        (status.mode, status.target_kelvin),
+        (NightMode::Paused, 6500)
+    );
     let _ = clock.run(&mut light, &config, Duration::from_secs(3))?;
     assert_eq!(read_status(&dir)?.ok_or("no status")?.kelvin, 6500);
 
@@ -397,7 +465,7 @@ fn the_trigger_file_is_served_and_the_status_written() -> TestResult {
         std::fs::write(trigger_path(&dir), rubbish)?;
         let _ = clock.run(&mut light, &config, Duration::from_millis(300))?;
         assert!(!trigger_path(&dir).exists());
-        assert_eq!(light.mode(), NightMode::Off);
+        assert_eq!(light.mode(), NightMode::Paused);
     }
     std::fs::remove_dir_all(&dir)?;
     Ok(())

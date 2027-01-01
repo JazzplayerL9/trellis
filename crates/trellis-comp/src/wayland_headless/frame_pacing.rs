@@ -22,7 +22,10 @@
 //!   transaction is pending and no animation runs (either may still draw them), and
 //!   everything but the lock surface while the session is locked. Layer surfaces, popups and
 //!   X11 menus count as presented when unlocked, except what "show desktop" takes out of view
-//!   with the windows: X11 menus, and at its last step the widgets (see `show_desktop`).
+//!   with the windows: X11 menus, and at its last step the widgets (see `show_desktop`), and
+//!   except what lies wholly behind windows nothing shines through (see `behind`).
+//! - Trellis's own bar and widgets, which redraw only once their last picture was shown, get
+//!   their callbacks at most once per [`OWN_HIDDEN_INTERVAL`] while they are not presented.
 //! - Superseded GPU buffers are released after every drawn frame as before; that never
 //!   depends on who is presented.
 //!
@@ -49,10 +52,16 @@ use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::get_parent;
 
+use super::layer_shell::is_own_surface;
 use super::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 
 /// How often a surface that is not presented gets its frame callbacks.
 pub const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The same for the bar and the widgets of Trellis. They wait for the callback with everything
+/// they do, and nothing is lost by it: when they come into view, the frame that shows them
+/// brings it. This is only in case one is lost.
+pub const OWN_HIDDEN_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Shortest time between two rounds of frame callbacks that no drawn frame carries: one
 /// refresh at 60 Hz, so a client that only asks for callbacks cannot run faster than that.
@@ -113,7 +122,7 @@ impl HeadlessWaylandState {
                 .iter()
                 .any(|lock| lock.wl_surface().id() == id);
         }
-        if self.tree_is_out_of_view(&root) {
+        if self.tree_is_out_of_view(&root) || self.tree_is_behind(&root) {
             return false;
         }
         self.window_id_for_surface_tree(&root)
@@ -126,17 +135,16 @@ impl HeadlessWaylandState {
         let time = self.start_time.elapsed();
         let output = &self.output;
         let unlocked = !self.session_locked;
-        let send = |surface: &WlSurface, presented: bool| {
+        let send_within = |surface: &WlSurface, presented: bool, interval: Duration| {
             if presented && overdue_only {
                 return;
             }
-            send_frames_surface_tree(
-                surface,
-                output,
-                time,
-                Some(HIDDEN_FRAME_INTERVAL),
-                |_, _| presented.then(|| output.clone()),
-            );
+            send_frames_surface_tree(surface, output, time, Some(interval), |_, _| {
+                presented.then(|| output.clone())
+            });
+        };
+        let send = |surface: &WlSurface, presented: bool| {
+            send_within(surface, presented, HIDDEN_FRAME_INTERVAL);
         };
         for tracked in self.toplevels.values() {
             send(
@@ -153,8 +161,15 @@ impl HeadlessWaylandState {
                 send(&wl, presented);
             }
         }
+        let solid = self.solid_places();
         for ls in &self.layer_surfaces {
-            send(ls.wl_surface(), unlocked && !self.is_hidden_widget(ls));
+            let presented = unlocked && !self.is_hidden_widget(ls) && !self.is_behind(ls, &solid);
+            let interval = if is_own_surface(ls) {
+                OWN_HIDDEN_INTERVAL
+            } else {
+                HIDDEN_FRAME_INTERVAL
+            };
+            send_within(ls.wl_surface(), presented, interval);
         }
         for (popup, _) in self.visible_popups() {
             send(&popup, unlocked);
@@ -171,6 +186,17 @@ impl HeadlessWaylandState {
     pub fn send_frame_callbacks(&mut self) {
         self.send_frames(false);
         self.frame_callbacks.sent(Instant::now());
+        for buf in self.retired_dmabuf_buffers.drain(..) {
+            buf.release();
+        }
+    }
+
+    /// Call instead of [`Self::send_frame_callbacks`] when a redraw was asked for and nothing
+    /// on screen turned out to differ, so that no frame was made. The callbacks are owed: no
+    /// page flip paces the clients now, so they go out with the usual 16 ms between them.
+    /// Superseded GPU buffers are released, for no later frame may come to do it.
+    pub fn frame_not_needed(&mut self) {
+        self.frame_callbacks.owed = true;
         for buf in self.retired_dmabuf_buffers.drain(..) {
             buf.release();
         }

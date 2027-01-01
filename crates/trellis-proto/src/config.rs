@@ -22,6 +22,7 @@ pub use crate::launcher_config::{
 };
 use crate::layout_id::LayoutId;
 pub use crate::notifications_config::{NotificationPosition, NotificationsConfig};
+pub use crate::power_config::{CriticalAction, PowerConfig};
 pub use crate::session_config::SessionConfig;
 use crate::window_place::{FloatPlace, Length, TileSlot};
 
@@ -156,6 +157,8 @@ pub struct TrellisConfig {
     pub input: InputConfig,
     /// Privacy Blackout presentation and hygiene preferences.
     pub privacy: PrivacyConfig,
+    /// What happens when the battery runs low (`[power]`).
+    pub power: PowerConfig,
     /// Ordered list of regex window matching rules evaluated on window creation and reload.
     pub rules: Vec<WindowRuleConfig>,
     /// Applications launched automatically inside `systemd --user` scopes on login, in
@@ -232,6 +235,7 @@ impl Default for TrellisConfig {
             ai: AiConfig::default(),
             conjure: crate::conjure::ConjureConfig::default(),
             launcher: LauncherConfig::default(),
+            power: PowerConfig::default(),
             notifications: NotificationsConfig::default(),
             night_light: crate::night_light::NightLightConfig::default(),
             keys: crate::keys::KeysConfig::default(),
@@ -263,6 +267,7 @@ impl TrellisConfig {
         self.tiling.validate()?;
         self.input.validate()?;
         self.privacy.validate()?;
+        self.power.validate()?;
 
         for (idx, rule) in self.rules.iter().enumerate() {
             rule.validate(idx)?;

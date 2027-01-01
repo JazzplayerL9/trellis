@@ -465,6 +465,10 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | **Anvil** (Smithay's example compositor, `anvil/src/udev.rs`, `src/state.rs`) and **calloop 0.14** (`generic`, `ping`, `LoopHandle::{disable, enable}`) | MIT *(behavior reference and API use; zero code copied)* | No repaint timer: the Wayland display's poll descriptor is an event source, and the loop sleeps until a client, input, a page flip or a deadline needs it. |
 | **niri** (`src/niri.rs`) and **sway / wlroots** (`wl_event_loop`) | GPL-3.0; MIT *(behavior reference only; zero code copied)* | Redraws and client dispatch are driven by events; timers exist only for deadlines. |
 | **Smithay 0.7** (`desktop::utils::send_frames_surface_tree`), **Anvil** (`post_repaint`) and **niri** (`send_frame_callbacks`) | MIT; MIT; GPL-3.0 *(API used; behavior reference only; zero code copied)* | Frame callbacks go to what is on screen after every frame, and to everything else about once a second, so hidden clients neither drive rendering nor stall. |
+| **wlroots** (`types/scene/wlr_scene.c`: `scene_node_update`, `scene_damage_outputs`) | MIT *(behavior reference only; zero code copied)* | What changes damages the place it had and the place it has, and nothing else is painted. Trellis does this inside a widget, mark by mark (`trellis-shell::widgets::picture`, 2026-12-31). |
+| **Smithay 0.7** (`backend::renderer::damage::OutputDamageTracker`) | MIT *(behavior reference only; zero code copied)* | A frame is compared with the last one, element by element; only what differs is painted, older buffers also get what they missed, and no difference means no frame (`gles_composite::repaint`, 2027-01-01). |
+| **wlroots** (`types/scene/wlr_scene.c`: `scene_node_opaque_region`, `wlr_scene_buffer_send_frame_done`) | MIT *(behavior reference only; zero code copied)* | A surface behind an opaque one has no visible region and is not told to draw its next frame. The bar and the widgets rest until they are (`wayland_headless::behind`, `trellis-shell::seen`, 2027-01-01). |
+| **wlroots** (`types/wlr_damage_ring.c`) | MIT *(behavior reference only; zero code copied)* | Each buffer that takes its turn is given the damage it missed, an unknown one everything, and a long list of places is joined into fewer. |
 
 ## Power button and power menu (`trellis-comp`: `power_button`, `power_key_lock`, `logind`, `power_losses`; `trellis-shell::power_menu`, 2026-12-24)
 
@@ -715,3 +719,12 @@ No code was copied.
 | **sway** (`sway/tree/arrange.c`) | MIT *(behaviour only; zero code copied)* | Tabbed containers: all children have the same rectangle. |
 | **Hyprland** (`render/decorations/CHyprGroupBarDecoration.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | The strip above the window: equal tabs, titles cut to fit, a click shows one, the middle button closes it when let go there, the wheel goes through them; a tab dragged off it leaves the group and goes on under the pointer, and a window dropped on it goes between the two nearest tabs, a floating one and a whole group too. Not followed: there tabs are dragged with a key held, here without; there the wheel goes round, here it stops at the ends. |
 | Web browsers | – | Page Up and Page Down go through the tabs, as with Ctrl there; a tab is dragged without a key, along the strip or off it. |
+
+## Low battery (`trellis-comp`: `low_battery`, `notice_board`, 2026-12-31)
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **KDE `PowerDevil`** (`daemon/powerdevilcore.cpp`, `PowerDevilGlobalSettings.kcfg`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | The model followed: a warning that stays and keeps its percentage up to date, closed by the plug; at 5 % a message with "Hibernate Now" and "Cancel" and 60 seconds; a word that the computer stays on if the plug came in time; both charges and the action are settings. |
+| **GNOME `gsd-power`** (`plugins/power/gsd-power-manager.c`) | GPL-2.0-or-later *(behaviour only; zero code copied)* | Read and compared: three steps, 20 seconds before the last one, and a sound that repeats. Not followed, a minute and no sound are calmer. |
+| **UPower** (`etc/UPower.conf`) | GPL-2.0-or-later *(behaviour only)* | Acts at 2 % by itself and stays as the last resort. |
+| **Desktop Notifications Specification** (freedesktop.org) | specification | `Notify` with `replaces_id`, `CloseNotification`, `ActionInvoked`, `NotificationClosed`. |

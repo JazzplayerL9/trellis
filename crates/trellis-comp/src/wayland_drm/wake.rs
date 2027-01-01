@@ -18,6 +18,9 @@
 //!   client is waiting and it ended at least [`CLIENT_GAP`] ago. Otherwise the tick is owed
 //!   and runs when that time has passed. Drawing happens only in ticks, as before, so two
 //!   frames are never closer than they were under the 16 ms timer.
+//! - **A page flip by itself owes no tick.** It says only that the last frame is on screen;
+//!   its handler draws the next one if one is wanted. A tick for it would find nothing to do,
+//!   after every single frame.
 //! - **No busy loop, whatever a client does.** The wake sources are level-triggered, so
 //!   nothing is ever missed, but a tick that follows another too closely is put off and the
 //!   sources are switched off until it has run. A client that floods the socket therefore
@@ -122,9 +125,22 @@ impl TickActivity {
     }
 }
 
+/// Why the loop woke up, the most urgent reason if there were several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WakeReason {
+    /// A wake source fired in this iteration, or is switched off since an earlier one.
+    Client,
+    /// Input, a session or hotplug event or the one-second timer.
+    Event,
+    /// Only a page flip, or nothing but the time.
+    Nothing,
+}
+
 /// What to do after the loop woke up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AfterWake {
+    /// Nothing asks for a tick and none is due.
+    Sleep,
     /// Run a full tick now.
     Tick,
     /// Too soon after the last tick: it is owed. `mute_clients` says to switch the client
@@ -136,21 +152,19 @@ pub(super) enum AfterWake {
     },
 }
 
-/// Decides between a tick now and a tick later. `client_waiting` is whether a wake source
-/// fired in this iteration or is switched off since an earlier one; `since_tick` is the time
-/// since the last tick ended.
-pub(super) const fn after_wake(client_waiting: bool, since_tick: Duration) -> AfterWake {
-    let gap = if client_waiting {
-        CLIENT_GAP
-    } else {
-        FAST_TICK
+/// Decides between a tick now, a tick later and none. `since_tick` is the time since the last
+/// tick ended, `due` whether the time for a tick has come anyway ([`next_wait`] is zero).
+pub(super) const fn after_wake(reason: WakeReason, due: bool, since_tick: Duration) -> AfterWake {
+    let (gap, mute_clients) = match reason {
+        WakeReason::Client => (CLIENT_GAP, true),
+        WakeReason::Event => (FAST_TICK, false),
+        WakeReason::Nothing if due => return AfterWake::Tick,
+        WakeReason::Nothing => return AfterWake::Sleep,
     };
     if since_tick.as_nanos() >= gap.as_nanos() {
         AfterWake::Tick
     } else {
-        AfterWake::Later {
-            mute_clients: client_waiting,
-        }
+        AfterWake::Later { mute_clients }
     }
 }
 
@@ -187,6 +201,8 @@ enum TickDebt {
 pub(super) struct WakeState {
     /// A wake source fired since the last tick.
     client_activity: bool,
+    /// Input, a session or hotplug event or the one-second timer came since the last look.
+    event: bool,
     /// Whether a tick is owed, and whether the wake sources are switched off until it ran.
     debt: TickDebt,
     /// When the last tick ended.
@@ -203,6 +219,12 @@ impl WakeState {
     /// A handle other threads can wake the loop with.
     pub(super) fn waker(&self) -> Ping {
         self.ping.clone()
+    }
+
+    /// Something happened that the next tick has to look at. Every source of the loop calls
+    /// this, except the clients' (they are served sooner) and the page flip (it needs none).
+    pub(super) const fn note_event(&mut self) {
+        self.event = true;
     }
 }
 
@@ -221,6 +243,7 @@ pub(super) fn new_wake_state(
         .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
     Ok(WakeState {
         client_activity: false,
+        event: false,
         debt: TickDebt::None,
         last_tick: Instant::now(),
         sources: Vec::new(),
@@ -319,8 +342,17 @@ impl DrmRuntime {
     pub(super) fn after_dispatch(&mut self, handle: &LoopHandle<'_, Self>) {
         self.server.state_mut().perf_stats_mut().note_wake();
         let was_muted = self.wake.debt == TickDebt::OwedAndMuted;
-        let client_waiting = std::mem::take(&mut self.wake.client_activity) || was_muted;
-        match after_wake(client_waiting, self.wake.last_tick.elapsed()) {
+        let event = std::mem::take(&mut self.wake.event);
+        let reason = if std::mem::take(&mut self.wake.client_activity) || was_muted {
+            WakeReason::Client
+        } else if event {
+            WakeReason::Event
+        } else {
+            WakeReason::Nothing
+        };
+        let due = self.next_wait().is_zero();
+        match after_wake(reason, due, self.wake.last_tick.elapsed()) {
+            AfterWake::Sleep => {}
             AfterWake::Tick => {
                 self.on_frame_tick();
                 self.wake.last_tick = Instant::now();
@@ -353,32 +385,39 @@ mod tests {
 
     #[test]
     fn a_wake_ticks_at_once_only_when_the_last_tick_is_old_enough() {
-        // Input, a page flip or a timer: the old 16 ms floor.
-        assert_eq!(after_wake(false, ms(16)), AfterWake::Tick);
-        assert_eq!(after_wake(false, ms(250)), AfterWake::Tick);
-        assert_eq!(
-            after_wake(false, ms(15)),
-            AfterWake::Later {
-                mute_clients: false
-            }
-        );
-        assert_eq!(
-            after_wake(false, Duration::ZERO),
-            AfterWake::Later {
-                mute_clients: false
-            }
-        );
+        // Input or a timer: the old 16 ms floor.
+        let event = |since| after_wake(WakeReason::Event, false, since);
+        let later = |mute_clients| AfterWake::Later { mute_clients };
+        assert_eq!(event(ms(16)), AfterWake::Tick);
+        assert_eq!(event(ms(250)), AfterWake::Tick);
+        assert_eq!(event(ms(15)), later(false));
+        assert_eq!(event(Duration::ZERO), later(false));
         // A client is served sooner, but never back to back.
-        assert_eq!(after_wake(true, ms(4)), AfterWake::Tick);
-        assert_eq!(after_wake(true, ms(15)), AfterWake::Tick);
+        let client = |since| after_wake(WakeReason::Client, false, since);
+        assert_eq!(client(ms(4)), AfterWake::Tick);
+        assert_eq!(client(ms(15)), AfterWake::Tick);
+        assert_eq!(client(ms(3)), later(true));
+        assert_eq!(client(Duration::ZERO), later(true));
+    }
+
+    /// A frame that reached the screen is no reason to look at everything again, but a tick
+    /// that is due runs whatever woke the loop.
+    #[test]
+    fn a_page_flip_alone_owes_no_tick() {
+        for since in [0, 3, 15, 16, 200] {
+            assert_eq!(
+                after_wake(WakeReason::Nothing, false, ms(since)),
+                AfterWake::Sleep
+            );
+        }
         assert_eq!(
-            after_wake(true, ms(3)),
-            AfterWake::Later { mute_clients: true }
+            after_wake(WakeReason::Nothing, true, ms(16)),
+            AfterWake::Tick
         );
-        assert_eq!(
-            after_wake(true, Duration::ZERO),
-            AfterWake::Later { mute_clients: true }
-        );
+        // An owed tick is due at its time, so a flip in between does not lose it.
+        let idle = TickActivity::default();
+        assert!(next_wait(idle, true, false, FAST_TICK).is_zero());
+        assert!(next_wait(idle, false, false, IDLE_TICK).is_zero());
     }
 
     #[test]

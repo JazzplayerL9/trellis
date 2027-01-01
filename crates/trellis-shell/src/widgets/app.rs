@@ -4,7 +4,7 @@
 //! Every widget has its own layer surface, exactly as large as its card, so clicks beside a
 //! widget reach whatever is behind it. The surfaces ask for no keyboard. The process sleeps
 //! until something is due; a widget's surface is touched only when its [`Card`] differs from
-//! the one it shows.
+//! the one it shows. While nobody can see a widget, its script does not run ([`crate::seen`]).
 //!
 //! # Dragging
 //! While a button is held, pointer positions stay relative to where the surface was when it
@@ -21,6 +21,7 @@ mod gallery;
 
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions, TryLockError};
+use std::os::fd::AsFd as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -30,8 +31,11 @@ use chrono::{DateTime, Local, TimeDelta, Utc};
 use notify::Watcher as _;
 use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::output::{OutputInfo, OutputState};
-use smithay_client_toolkit::reexports::calloop::EventLoop;
 use smithay_client_toolkit::reexports::calloop::channel::{self, Sender};
+use smithay_client_toolkit::reexports::calloop::generic::Generic;
+use smithay_client_toolkit::reexports::calloop::{
+    EventLoop, Interest, LoopHandle, Mode, PostAction,
+};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::QueueHandle;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
@@ -58,13 +62,16 @@ use super::aside::{Aside, desktop_shown, is_covered};
 use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
 use super::opened::Opened;
+use super::picture::Picture;
 use super::place::{Size, find_room, keep_inside};
 use super::previews::Previews;
-use super::scene::{Control, Look, Scene};
+use super::scene::{Area, Control, Look};
 use super::system::Sampler;
+use crate::bar_loop::ClockTimer;
 use crate::gallery::wire::{Act, socket_path};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
+use crate::seen::Seen;
 use crate::text::TextRenderer;
 use crate::theme::LiveTheme;
 
@@ -119,7 +126,7 @@ pub(super) struct Surface {
     pool: Option<SlotPool>,
     /// The card it shows, and the look version it was drawn with.
     shown: Option<(Card, u64)>,
-    scene: Scene,
+    picture: Picture,
     /// Logical size.
     size: Size,
     /// Where it belongs. It sits higher while its menu would not fit below.
@@ -129,6 +136,8 @@ pub(super) struct Surface {
     on_top: bool,
     /// When the last commit was made, until the compositor asks for the next.
     pub(super) waiting_since: Option<Instant>,
+    /// Whether anybody can see it.
+    pub(super) seen: Seen,
 }
 
 /// A button press that has not been released.
@@ -370,6 +379,8 @@ impl App {
         }
         self.recolor(now);
         self.make_way(now);
+        let unseen = self.surfaces.iter().filter(|s| !s.seen.at(now));
+        self.desk.set_unseen(unseen.map(|s| s.id).collect(), now);
         self.desk.run_due(now, Local::now());
         self.tell_alerts();
         let desk = &self.desk;
@@ -406,6 +417,8 @@ impl App {
             .filter_map(|s| s.waiting_since)
             .map(|at| until(at + FRAME_TIMEOUT))
             .min();
+        let unseen = self.surfaces.iter().filter(|s| !s.seen.at(now));
+        let lost = unseen.filter_map(|s| s.seen.gives_up_at()).map(until).min();
         // Losing the supervisor has to be noticed without an event.
         let gone = (!self.shared.lock().is_ok_and(|s| s.connected))
             .then(|| self.supervisor_seen.map(|at| until(at + SUPERVISOR_GRACE)))
@@ -423,6 +436,7 @@ impl App {
             refusal,
             self.desk.next_due(now).map(until),
             frame,
+            lost,
             gone,
             colors,
         ]
@@ -505,7 +519,7 @@ impl App {
                 .surfaces
                 .iter()
                 .find(|s| s.id == id)
-                .and_then(|s| s.scene.control_at(self.to_buffer(at)))
+                .and_then(|s| s.picture.scene().control_at(self.to_buffer(at)))
                 .cloned();
         }
         Some(card)
@@ -551,11 +565,17 @@ impl App {
             .as_ref()
             .is_some_and(|(shown, v)| *v == version && *shown == card);
         if !looks_the_same {
-            surface.scene = card.compose(&self.look);
-            surface.size = logical(surface.scene.size, self.look.scale);
-            draw(surface, &self.look, &self.shm)?;
+            let scene = card.compose(&self.look);
+            surface.size = logical(scene.size, self.look.scale);
+            let places = surface.picture.update(scene, &self.look, version);
+            if !places.is_empty() {
+                if let Err(err) = attach(surface, &places, self.look.scale, &self.shm) {
+                    surface.picture.forget();
+                    return Err(err);
+                }
+                commit = true;
+            }
             surface.shown = Some((card, version));
-            commit = true;
         }
         let at = keep_inside(surface.place, surface.size, output.area);
         if at != surface.at {
@@ -573,6 +593,7 @@ impl App {
             wl.frame(&self.qh, wl.clone());
             surface.layer.commit();
             surface.waiting_since = Some(now);
+            surface.seen.asked(now);
         }
         Ok(())
     }
@@ -610,12 +631,13 @@ impl App {
             configured: false,
             pool: None,
             shown: None,
-            scene,
+            picture: Picture::unpainted(scene),
             size,
             place,
             at,
             on_top,
             waiting_since: None,
+            seen: Seen::default(),
         });
     }
 
@@ -678,7 +700,11 @@ impl App {
 
     fn control_under(&self, id: i64, at: (f64, f64)) -> Option<Control> {
         let surface = self.surfaces.iter().find(|s| s.id == id)?;
-        surface.scene.control_at(self.to_buffer(at)).cloned()
+        surface
+            .picture
+            .scene()
+            .control_at(self.to_buffer(at))
+            .cloned()
     }
 
     /// The left button went down at `at`.
@@ -788,10 +814,10 @@ fn due_time(alert: &Alert, twelve_hour: bool) -> String {
 }
 
 /// Attaches a freshly drawn buffer; the caller commits.
-fn draw(surface: &mut Surface, look: &Look, shm: &Shm) -> Result<(), String> {
-    let (w, h) = surface.scene.size;
+fn attach(surface: &mut Surface, places: &[Area], scale: u32, shm: &Shm) -> Result<(), String> {
+    let (w, h) = surface.picture.scene().size;
     let int = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
-    let (wi, hi, scale) = (int(w)?, int(h)?, int(look.scale)?);
+    let (wi, hi, scale) = (int(w)?, int(h)?, int(scale)?);
     if surface.pool.is_none() {
         let needed = usize::try_from(u64::from(w) * u64::from(h) * 4).map_err(|e| e.to_string())?;
         surface.pool = Some(SlotPool::new(needed, shm).map_err(|e| e.to_string())?);
@@ -802,10 +828,16 @@ fn draw(surface: &mut Surface, look: &Look, shm: &Shm) -> Result<(), String> {
     let (buffer, pixels) = pool
         .create_buffer(wi, hi, int(w * 4)?, wl_shm::Format::Argb8888)
         .map_err(|e| e.to_string())?;
-    Card::paint(&surface.scene, look, pixels);
+    // The buffer may be a new one or hold an older picture, so it gets all of it.
+    let painted = surface.picture.pixels();
+    if let Some(pixels) = pixels.get_mut(..painted.len()) {
+        pixels.copy_from_slice(painted);
+    }
     let wl = surface.layer.wl_surface();
     wl.set_buffer_scale(scale);
-    wl.damage_buffer(0, 0, wi, hi);
+    for place in places {
+        wl.damage_buffer(int(place.x)?, int(place.y)?, int(place.w)?, int(place.h)?);
+    }
     buffer.attach_to(wl).map_err(|e| e.to_string())?;
     surface.layer.set_size(surface.size.0, surface.size.1);
     Ok(())
@@ -944,6 +976,7 @@ pub fn run_widgets(
             }
         })
         .map_err(|e| WidgetsError::Loop(e.to_string()))?;
+    watch_clock(&event_loop.handle())?;
     spawn_ipc_thread(supervisor_socket, shared, move || {
         let _ = sender.send(Incoming::State);
     });
@@ -953,6 +986,37 @@ pub fn run_widgets(
         event_loop
             .dispatch(wait, &mut app)
             .map_err(|e| WidgetsError::Loop(e.to_string()))?;
+    }
+}
+
+/// Has the widgets that run by the clock run at once when it is set or the machine has slept:
+/// the loop's own timers stand still during sleep.
+fn watch_clock(handle: &LoopHandle<'static, App>) -> Result<(), WidgetsError> {
+    let failed = |why: String| WidgetsError::Loop(why);
+    let mut timer = ClockTimer::new().map_err(|e| failed(e.to_string()))?;
+    set_far(&mut timer);
+    let ready = timer.as_fd().try_clone_to_owned();
+    let ready = ready.map_err(|e| failed(e.to_string()))?;
+    handle
+        .insert_source(
+            Generic::new(ready, Interest::READ, Mode::Level),
+            move |_, _, app| {
+                set_far(&mut timer);
+                app.desk.clock_jumped(Instant::now());
+                Ok(PostAction::Continue)
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| failed(e.to_string()))
+}
+
+/// Sets `timer` for a time that hardly comes: only the clock's jumps matter.
+fn set_far(timer: &mut ClockTimer) {
+    const DAY: i64 = 86_400;
+    for _ in 0..3 {
+        if timer.set(Utc::now().timestamp().saturating_add(DAY)) {
+            return;
+        }
     }
 }
 

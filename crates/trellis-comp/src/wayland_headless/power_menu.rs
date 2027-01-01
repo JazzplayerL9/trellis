@@ -154,6 +154,11 @@ impl HeadlessWaylandServer {
         self.power_menu.user_lingers = user_lingers;
     }
 
+    /// The logind that actions go to, if this backend has one.
+    pub(super) fn power_menu_logind(&self) -> Option<LogindBus> {
+        self.power_menu.logind.clone()
+    }
+
     /// Whether the menu is open or opening.
     #[must_use]
     pub const fn power_menu_open(&self) -> bool {
