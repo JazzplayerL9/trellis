@@ -389,9 +389,12 @@ impl DrmRuntime {
     }
 
     fn run_frame_tick(&mut self) {
+        let started = std::time::Instant::now();
         if let Err(err) = self.server.pump_once() {
             warn!(error = %err, "Wayland client pump error");
         }
+        let perf = self.server.state_mut().perf_stats_mut();
+        perf.note_pump(started.elapsed());
         if let Some(ref mut xwl) = self.xwayland
             && let Err(err) = self.server.pump_xwayland(xwl)
         {
@@ -736,8 +739,8 @@ impl DrmRuntime {
             }
             let started = std::time::Instant::now();
             match render_one_output(&mut self.renderer, out, &mut self.shm_cache, &picture) {
-                Ok(0) => unchanged = true,
-                Ok(pixels) => frame_times.push((started.elapsed(), pixels)),
+                Ok(None) => unchanged = true,
+                Ok(Some(painted)) => frame_times.push((started.elapsed(), painted)),
                 Err(err) => {
                     warn!(output = %out.name, error = %err, "DRM output frame render failed");
                     out.repaint.forget();
@@ -750,8 +753,8 @@ impl DrmRuntime {
         let drawn = !frame_times.is_empty();
         let perf = self.server.state_mut().perf_stats_mut();
         perf.note_shm_upload(uploaded);
-        for (took, pixels) in frame_times {
-            perf.note_frame(took, pixels);
+        for (took, painted) in frame_times {
+            perf.note_frame(took, painted.submit, painted.pixels);
         }
         if unchanged && !drawn {
             perf.note_frame_skipped();
@@ -773,14 +776,22 @@ struct Picture<'a> {
     privacy_border: (u32, RgbaColor),
 }
 
-/// Paints what differs from the last frame and queues the page flip. Returns how many pixels
-/// it painted; `0`: nothing differs, so there is no new frame.
+/// A frame that is on its way to the screen.
+#[derive(Debug, Clone, Copy)]
+struct Painted {
+    pixels: u64,
+    /// How long it took to get a buffer and to hand it over.
+    submit: std::time::Duration,
+}
+
+/// Paints what differs from the last frame and queues the page flip. `None`: nothing differs,
+/// so there is no new frame.
 fn render_one_output(
     renderer: &mut GlesRenderer,
     out: &mut ActiveDrmOutput,
     shm_cache: &mut ShmTextureCache,
     picture: &Picture<'_>,
-) -> Result<u64, String> {
+) -> Result<Option<Painted>, String> {
     let output = Rect {
         x: 0,
         y: 0,
@@ -803,12 +814,14 @@ fn render_one_output(
     );
     let changes = out.repaint.changes(&next, &picture.scene);
     if changes.is_empty() {
-        return Ok(0);
+        return Ok(None);
     }
+    let started = std::time::Instant::now();
     let (mut dmabuf, age) = out
         .surface
         .next_buffer()
         .map_err(|err| format!("next_buffer failed: {err}"))?;
+    let mut submit = started.elapsed();
     let age = if out.night.tints() { 0 } else { age };
     let places = out.repaint.places(&changes, age, output);
 
@@ -838,10 +851,12 @@ fn render_one_output(
     let sync = out.night.render(renderer, &mut dmabuf, phys_size, draw)?;
 
     // The panel may fetch only what changed (`FB_DAMAGE_CLIPS`).
+    let started = std::time::Instant::now();
     let fetched = changes.iter().copied().map(physical).collect();
     out.surface
         .queue_buffer(Some(sync), Some(fetched), ())
         .map_err(|err| format!("queue_buffer failed: {err}"))?;
+    submit += started.elapsed();
     out.flip_pending = true;
     if shm_cache.take_import_failed() {
         // Something is missing in the picture: do not take it for shown.
@@ -849,8 +864,12 @@ fn render_one_output(
     } else {
         out.repaint.shown(next, changes);
     }
-    Ok(places.iter().copied().map(area).sum())
+    Ok(Some(Painted {
+        pixels: places.iter().copied().map(area).sum(),
+        submit,
+    }))
 }
+
 fn scan_connected_drm_connectors(
     drm: &DrmDevice,
     res: &smithay::reexports::drm::control::ResourceHandles,

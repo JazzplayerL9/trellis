@@ -383,7 +383,8 @@ With `power_button_menu = false`, and on another virtual terminal, `systemd-logi
 If the compositor crashes, `trellis-session` starts another one. Terminals come back with what runs in
 them. Programs that can connect again (many Qt 6 programs) stay; others end, as with every Wayland
 desktop. A screen that was locked is locked again, and so is one that was about to lock; Privacy Blackout
-stays on. A notification says what happened, and `journalctl --user -b` has the details.
+stays on. A notification says what happened, and the session log has the
+details (see Diagnostics).
 
 The second crash within ten minutes brings the default settings, in case yours are the cause. Only
 `[privacy]`, `[clipboard]` and `[ai]` stay as you set them. Your file
@@ -1338,7 +1339,11 @@ These keys are accepted, but nothing uses them yet:
 Set `TRELLIS_PERF_LOG=1` in the environment of `trellis-comp --drm` to log every ten seconds how often it
 woke, how many frames it drew, how many pixels it painted and how much it copied and uploaded. In a
 running session, `touch $XDG_RUNTIME_DIR/trellis-perf-log` turns the same lines on, and deleting that file
-turns them off. Read them with `journalctl --user -g trellis_perf`.
+turns them off.
+
+These lines, and everything else the compositor has to say, are in the log that the login manager keeps of
+the session: `~/.local/share/plasmalogin/wayland-session.log` with Plasma Login Manager,
+`~/.local/share/sddm/wayland-session.log` with SDDM, the journal with GDM. A new login starts a new file.
 
 Only the places of the screen that changed are painted. Should the picture ever be wrong, for example
 leftovers of a window that is gone, set `TRELLIS_WHOLE_FRAMES=1` there to paint the whole screen in every
