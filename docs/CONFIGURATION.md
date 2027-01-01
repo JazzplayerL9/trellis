@@ -165,6 +165,9 @@ new_window = "end"              # where a new tiled window goes: "end", "master"
 9 = "floating"
 ```
 
+In the `tree` layout a new window goes behind the focused one also with `"end"`, since that is the
+tile it halves. The tree of a workspace is kept while another layout is in use there.
+
 `new_window` is the place of a new window in the order of the tiles: `"end"` puts it last,
 `"master"` first (it becomes the master and the others move down), `"after_focused"` right after
 the window that has the focus, if that one is tiled, on the same screen and shares a tag with the
@@ -226,6 +229,7 @@ The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one
 | `center` | `\|M\|` | The master in the middle, the others alternating left and right. With fewer than two others it is `tile`. |
 | `fair`, `fair_horizontal` | `###` `===` | A grid in which every window has about the same room, filled column after column or row after row. |
 | `dwindle`, `spiral` | `[\]` `[@]` | Every window takes half of what the one before left, toward the bottom right corner or winding inward. |
+| `tree` | `[Y]` | A new window takes half of the one in use: the right half of a wide tile, the lower half of a tall one. Nothing else moves, and every border can be dragged on its own. |
 | `corner_nw`, `corner_ne`, `corner_sw`, `corner_se` | ``[`]`` `[']` `[,]` `[.]` | The master in that corner, the others in a column beside it and a row under or over it. |
 | `magnifier` | `[+]` | The focused window large in the middle, the others in strips behind it. |
 | `monocle` | `[M]` | One window at a time, as large as the work area. |

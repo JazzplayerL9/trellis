@@ -54,7 +54,11 @@ pub fn layouts() -> Arc<Registry> {
 }
 
 /// Sample windows in the picture: enough to tell the layouts apart at this size.
-const WINDOWS: u64 = 4;
+const WINDOWS: [u64; 4] = [1, 2, 3, 4];
+
+/// The same for a layout that remembers, one opening after the other and not always behind the
+/// last: that is where it differs from the others.
+const OPENING: [&[u64]; 3] = [&[1, 2], &[1, 3, 2], &[1, 3, 4, 2]];
 
 /// Where the sample windows of `layout` go inside `area`, with `gap` pixels between them, and
 /// which one is drawn in the stronger colour: the one the layout puts on top, else the first
@@ -62,25 +66,43 @@ const WINDOWS: u64 = 4;
 #[must_use]
 pub fn layout_picture(layout: LayoutId, area: Rect, gap: u16) -> Option<(Vec<Rect>, usize)> {
     let layouts = layouts();
-    if !layouts.contains(layout) || area.width == 0 || area.height == 0 {
+    let info = layouts.info(layout)?;
+    if area.width == 0 || area.height == 0 {
         return None;
     }
-    let tiles: Vec<Tile> = (1..=WINDOWS).map(Tile::new).collect();
-    let arranged = layouts.arrange(
-        layout,
-        &Request {
-            work_area: area,
-            output: area,
-            tiles: &tiles,
-            focused: Some(0),
-            params: &Params::default(),
-            memory: &Memory::default(),
-            gaps: Gaps {
-                inner: gap,
-                outer: 0,
+    let arrange = |windows: &[u64], memory: &Memory| {
+        let tiles: Vec<Tile> = windows.iter().copied().map(Tile::new).collect();
+        layouts.arrange(
+            layout,
+            &Request {
+                work_area: area,
+                output: area,
+                tiles: &tiles,
+                focused: Some(0),
+                params: &Params::default(),
+                memory,
+                gaps: Gaps {
+                    inner: gap,
+                    outer: 0,
+                },
             },
-        },
-    );
+        )
+    };
+    let steps: &[&[u64]] = if info.has_memory {
+        &OPENING
+    } else {
+        &[&WINDOWS]
+    };
+    let mut memory = Memory::default();
+    let mut last = None;
+    for windows in steps {
+        let mut arranged = arrange(windows, &memory);
+        if let Some(new) = arranged.memory.take() {
+            memory = new;
+        }
+        last = Some(arranged);
+    }
+    let arranged = last?;
     if arranged.rects.is_empty() || arranged.problem.is_some() {
         return None;
     }

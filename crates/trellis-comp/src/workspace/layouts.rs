@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tracing::warn;
-use trellis_layout::{Fill, Gaps, Info, Memory, Params, Registry, Request, Tile};
+use trellis_layout::{Edges, Fill, Gaps, Info, Memory, Params, Registry, Request, Tile};
 use trellis_proto::config::{MasterFill, TilingConfig};
 use trellis_proto::layout_request::{LayoutChange, LayoutRequest};
 use trellis_proto::{LayoutId, Rect};
@@ -23,6 +23,34 @@ use super::{CompositorCore, ManagedOutput};
 
 /// What is left of a tile beside a window that needs much room (sway's least sizes).
 const LEAST_TILE: (u32, u32) = (75, 50);
+
+/// An output, the tags in view there and the layout: each has a memory of its own, so a layout
+/// that was left for another one finds everything as it was.
+type MemoryPlace = (String, u16, LayoutId);
+
+/// What a layout is asked about, apart from its memory.
+struct Asked {
+    work_area: Rect,
+    output: Rect,
+    tiles: Vec<Tile>,
+    focused: Option<usize>,
+    params: Params,
+    gaps: Gaps,
+}
+
+impl Asked {
+    fn request<'a>(&'a self, memory: &'a Memory) -> Request<'a> {
+        Request {
+            work_area: self.work_area,
+            output: self.output,
+            tiles: &self.tiles,
+            focused: self.focused,
+            params: &self.params,
+            memory,
+            gaps: self.gaps,
+        }
+    }
+}
 
 /// What the core keeps about layouts.
 #[derive(Debug, Clone)]
@@ -33,6 +61,10 @@ pub(super) struct LayoutHost {
     tops: BTreeMap<String, u64>,
     /// The place of each tile; see [`CompositorCore::place_of`].
     places: BTreeMap<u64, Rect>,
+    /// What layouts remember.
+    memory: BTreeMap<MemoryPlace, Memory>,
+    /// What one remembered when the drag of a border began.
+    held: Memory,
     /// Layout names already complained about, so the log has each once.
     reported: BTreeSet<LayoutId>,
 }
@@ -43,6 +75,8 @@ impl Default for LayoutHost {
             registry: Registry::builtin(),
             tops: BTreeMap::new(),
             places: BTreeMap::new(),
+            memory: BTreeMap::new(),
+            held: Memory::default(),
             reported: BTreeSet::new(),
         }
     }
@@ -147,15 +181,9 @@ impl CompositorCore {
         }
     }
 
-    /// Asks the layout of `out` where its tiles `ids` (in tiling order) go inside `work_area`,
-    /// and remembers which of them is drawn on top. Empty for a layout that places nothing.
-    pub(super) fn arrange_tiles(
-        &mut self,
-        out: &ManagedOutput,
-        work_area: Rect,
-        ids: &[u64],
-    ) -> Vec<Rect> {
-        let tiles: Vec<Tile> = ids
+    /// What a layout has to know to place the tiles `ids` of `out`.
+    fn ask_about(&self, out: &ManagedOutput, work_area: Rect, ids: &[u64]) -> Asked {
+        let tiles = ids
             .iter()
             .map(|&id| (id, self.tile_limits(id)))
             .map(|(id, (least, most))| Tile {
@@ -183,22 +211,143 @@ impl CompositorCore {
         let covers = self
             .layout_info(out.layout)
             .is_some_and(|info| info.covers_output);
-        let output = if covers { work_area } else { out.geometry };
-        let arranged = self.layouts.registry.arrange(
-            out.layout,
-            &Request {
-                work_area,
-                output,
-                tiles: &tiles,
-                focused,
-                params: &params,
-                memory: &Memory::default(),
-                gaps: Gaps {
-                    inner: self.config.tiling.inner_gap_px,
-                    outer: self.config.tiling.outer_gap_px,
-                },
+        Asked {
+            work_area,
+            output: if covers { work_area } else { out.geometry },
+            tiles,
+            focused,
+            params,
+            gaps: Gaps {
+                inner: self.config.tiling.inner_gap_px,
+                outer: self.config.tiling.outer_gap_px,
             },
-        );
+        }
+    }
+
+    /// Keeps what a layout remembers of a workspace, and forgets what is about windows that are
+    /// all gone.
+    fn remember(&mut self, place: MemoryPlace, memory: Memory) {
+        let windows = &self.windows;
+        self.layouts.memory.insert(place, memory);
+        self.layouts
+            .memory
+            .retain(|_, memory| memory.is_about(|id| windows.contains_key(&id)));
+    }
+
+    /// Whether the layout that the workspace of window `id` has in view remembers where its
+    /// windows were ([`Info::has_memory`]).
+    pub(super) fn layout_remembers(&self, id: u64) -> bool {
+        self.windows
+            .get(&id)
+            .and_then(|win| self.outputs.get(&win.output))
+            .and_then(|out| self.layout_info(out.layout))
+            .is_some_and(|info| info.has_memory)
+    }
+
+    /// The workspace window `id` is a tile of, if its layout remembers: what to ask the layout,
+    /// what it remembers, and which tile the window is.
+    fn remembered_for(&self, id: u64) -> Option<(MemoryPlace, Asked, Memory, usize)> {
+        if !self.layout_remembers(id) {
+            return None;
+        }
+        let out = self.outputs.get(&self.windows.get(&id)?.output)?;
+        let ids: Vec<u64> = self
+            .tiles_in_view(&out.name)
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect();
+        let at = ids.iter().position(|own| *own == id)?;
+        let asked = self.ask_about(out, self.work_area_for(out.geometry, out.insets), &ids);
+        let place = (out.name.clone(), out.selected_tags.bits(), out.layout);
+        let memory = self.layouts.memory.get(&place).cloned().unwrap_or_default();
+        Some((place, asked, memory, at))
+    }
+
+    /// Which of `edges` of tile `id` its layout can move. Keeps what the layout remembers now: a
+    /// drag starts from there however often the pointer moves, so it ends where it began if the
+    /// pointer does.
+    pub(super) fn hold_borders(&mut self, id: u64, edges: Edges) -> Edges {
+        let Some((place, asked, memory, at)) = self.remembered_for(id) else {
+            return Edges::default();
+        };
+        let request = asked.request(&memory);
+        let moves = |edges: Edges| {
+            let registry = &self.layouts.registry;
+            let change = registry.resize(place.2, &request, at, edges, (0, 0));
+            edges != Edges::default() && change.is_some()
+        };
+        let sideways = moves(Edges {
+            top: false,
+            bottom: false,
+            ..edges
+        });
+        let upright = moves(Edges {
+            left: false,
+            right: false,
+            ..edges
+        });
+        let held = Edges {
+            left: edges.left && sideways,
+            right: edges.right && sideways,
+            top: edges.top && upright,
+            bottom: edges.bottom && upright,
+        };
+        self.layouts.held = memory;
+        held
+    }
+
+    /// Moves the borders at `edges` of tile `id` by `by` pixels from where they were at
+    /// [`Self::hold_borders`]. `true` if that changed anything.
+    pub(super) fn pull_borders(&mut self, id: u64, edges: Edges, by: (i32, i32)) -> bool {
+        let Some((place, asked, memory, at)) = self.remembered_for(id) else {
+            return false;
+        };
+        let request = asked.request(&self.layouts.held);
+        let change = self
+            .layouts
+            .registry
+            .resize(place.2, &request, at, edges, by);
+        self.apply_memory(place, &memory, change.and_then(|change| change.memory))
+    }
+
+    /// Gives the layout of window `id`'s workspace a command of its own. `None` if that layout
+    /// remembers nothing and so has none, else whether anything changed.
+    pub(super) fn tell_layout(&mut self, id: u64, text: &str) -> Option<bool> {
+        let (place, asked, memory, _) = self.remembered_for(id)?;
+        let request = asked.request(&memory);
+        let change = self.layouts.registry.message(place.2, &request, text);
+        let new = change.ok().flatten().and_then(|change| change.memory);
+        Some(self.apply_memory(place, &memory, new))
+    }
+
+    fn apply_memory(&mut self, place: MemoryPlace, old: &Memory, new: Option<Memory>) -> bool {
+        let Some(new) = new.filter(|new| new != old) else {
+            return false;
+        };
+        self.remember(place, new);
+        self.relayout_all();
+        true
+    }
+
+    /// Asks the layout of `out` where its tiles `ids` (in tiling order) go inside `work_area`,
+    /// and remembers which of them is drawn on top. Empty for a layout that places nothing.
+    pub(super) fn arrange_tiles(
+        &mut self,
+        out: &ManagedOutput,
+        work_area: Rect,
+        ids: &[u64],
+    ) -> Vec<Rect> {
+        let asked = self.ask_about(out, work_area, ids);
+        let place = (out.name.clone(), out.selected_tags.bits(), out.layout);
+        let empty = Memory::default();
+        let memory = self.layouts.memory.get(&place).unwrap_or(&empty);
+        let arranged = self
+            .layouts
+            .registry
+            .arrange(out.layout, &asked.request(memory));
+        if let Some(memory) = arranged.memory {
+            self.remember(place, memory);
+        }
         if let Some(problem) = &arranged.problem
             && self.layouts.reported.insert(out.layout)
         {
@@ -260,7 +409,8 @@ impl CompositorCore {
     /// `center`, `dwindle` and others look exactly like `tile`, and a key that seems to do
     /// nothing seems broken. (Awesome, Hyprland and dwm go to them all the same.) With fewer
     /// than two tiles all look alike, and none is passed over, so that a layout can be chosen
-    /// before the windows open; nor is `floating`, which means something else in the same place.
+    /// before the windows open; nor is `floating`, which means something else in the same place, or
+    /// a layout that remembers, which does from the next window on.
     pub fn step_layout(&mut self, forward: bool) -> bool {
         self.focused_output
             .clone()
@@ -287,9 +437,19 @@ impl CompositorCore {
         let choosy = before.len() > 1 && current != LayoutId::FLOATING;
         let mut tried = vec![current];
         let mut next = first;
+        let steady = |layout| {
+            let info = self.layouts.registry.info(layout);
+            layout == LayoutId::FLOATING || info.is_some_and(|info| info.has_memory)
+        };
+        let never_passed: BTreeSet<LayoutId> = self
+            .layouts
+            .registry
+            .ids()
+            .filter(|id| steady(*id))
+            .collect();
         while choosy && !tried.contains(&next) {
             self.set_layout_on(output, next);
-            if next == LayoutId::FLOATING || self.tiles_in_view(output) != before {
+            if never_passed.contains(&next) || self.tiles_in_view(output) != before {
                 return true;
             }
             tried.push(next);
@@ -315,6 +475,11 @@ impl CompositorCore {
             LayoutChange::Next => self.step_layout_on(output, true),
             LayoutChange::Previous => self.step_layout_on(output, false),
         }
+    }
+
+    /// Any tile in view on `output`.
+    pub(super) fn a_tile_on(&self, output: &str) -> Option<u64> {
+        self.tiles_in_view(output).first().map(|(id, ..)| *id)
     }
 
     /// The tiles in view on `output`: which, where, and whether drawn on top.
@@ -346,6 +511,7 @@ mod tests {
     use trellis_proto::{ProtoError, TrellisConfig};
 
     use super::*;
+    use crate::direction::Direction;
     use crate::rules::WindowKind;
     use crate::tags::TagMask;
     use crate::workspace::NewWindowSpec;
@@ -636,6 +802,90 @@ mod tests {
         let _ = open(&mut core, "four");
         assert!(core.step_layout(true));
         assert_eq!(layout_of(&core).as_str(), "dwindle");
+        Ok(())
+    }
+
+    #[test]
+    fn the_tree_keeps_its_shape_and_halves_the_window_in_use() -> Result<(), ProtoError> {
+        let mut core = core("[tiling]\ninner_gap_px = 0\nouter_gap_px = 0\nmfact = 0.5")?;
+        let layout = LayoutId::literal("tree");
+        core.set_layout(layout);
+        let one = open(&mut core, "one");
+        let two = open(&mut core, "two");
+        let right = geometry(&core, two);
+        core.focus_window(Some(one));
+        let three = open(&mut core, "three");
+        assert_eq!(geometry(&core, two), right, "only the one in use gave room");
+        let all = |core: &CompositorCore| [one, two, three].map(|id| geometry(core, id));
+        let shape = all(&core);
+        assert_eq!(
+            shape.map(|rect| rect.map(|rect| (rect.width, rect.height))),
+            [Some((960, 540)), Some((960, 1080)), Some((960, 540))]
+        );
+
+        // Another layout and another workspace in between, and a window that closes there.
+        core.set_layout(LayoutId::TILE);
+        assert_ne!(all(&core), shape);
+        core.view_tags(tag(2));
+        let _ = open(&mut core, "elsewhere");
+        core.view_tags(tag(1));
+        core.set_layout(layout);
+        assert_eq!(all(&core), shape);
+
+        // The first place is traded for, nobody else moves.
+        core.focus_window(Some(two));
+        assert!(core.promote_focused());
+        let [first, second, third] = all(&core);
+        assert_eq!([second, first, third], shape);
+        core.focus_window(Some(one));
+        assert!(core.promote_focused(), "and back");
+        assert_eq!(all(&core), shape);
+
+        // Keys: the border goes the way the arrow points, from either side of it.
+        core.focus_window(Some(one));
+        let width = |core: &CompositorCore, id| geometry(core, id).map(|rect| rect.width);
+        let key = |core: &mut CompositorCore, dir| core.resize_focused(dir);
+        let before = width(&core, one);
+        assert!(key(&mut core, Direction::Right));
+        assert!(width(&core, one) > before);
+        assert!(key(&mut core, Direction::Left));
+        assert_eq!(width(&core, one), before);
+        core.adjust_mfact(0.1);
+        assert!(width(&core, one) > before || width(&core, two) > before);
+        assert!(core.even_out());
+        assert!(!core.even_out());
+
+        // The mouse: there and back is as before.
+        let start = all(&core);
+        let grip = core.grip_tile(one, trellis_pointer::Edges::BOTTOM_RIGHT, (900.0, 500.0));
+        let Some(grip) = grip else {
+            return Err(ProtoError::Validation {
+                field: "test".to_owned(),
+                reason: "nothing to hold".to_owned(),
+            });
+        };
+        assert_eq!(grip.moves(), (true, true));
+        assert!(core.pull_grip(&grip, (700.0, 400.0)));
+        assert!(core.pull_grip(&grip, (-9000.0, 400.0)));
+        assert!(core.pull_grip(&grip, (900.0, 500.0)));
+        assert_eq!(all(&core), start);
+
+        // Nothing is kept about windows that are gone.
+        for id in [one, two, three] {
+            core.unmap_window(id);
+        }
+        core.view_tags(tag(2));
+        core.relayout_all();
+        assert!(core.layouts.memory.len() <= 1, "{:?}", core.layouts.memory);
+        Ok(())
+    }
+
+    #[test]
+    fn a_layout_that_remembers_is_offered_although_it_looks_alike() -> Result<(), ProtoError> {
+        let mut core = core("[tiling]\nlayout_cycle = [\"tile\", \"dwindle\", \"tree\"]")?;
+        let _ = (open(&mut core, "one"), open(&mut core, "two"));
+        assert!(core.step_layout(true));
+        assert_eq!(layout_of(&core).as_str(), "tree");
         Ok(())
     }
 

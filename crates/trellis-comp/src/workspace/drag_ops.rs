@@ -36,6 +36,8 @@ pub struct TileGrip {
     from: (f64, f64),
     master: Option<MasterGrip>,
     pair: Option<PairGrip>,
+    /// The borders of a layout that keeps its own ([`CompositorCore::hold_borders`]).
+    own: trellis_layout::Edges,
 }
 
 /// The border of the master area.
@@ -68,7 +70,10 @@ impl TileGrip {
             self.master.is_some_and(|grip| grip.axis == axis)
                 || self.pair.is_some_and(|grip| grip.axis == axis)
         };
-        (along(Axis::Horizontal), along(Axis::Vertical))
+        (
+            along(Axis::Horizontal) || self.own.left || self.own.right,
+            along(Axis::Vertical) || self.own.top || self.own.bottom,
+        )
     }
 }
 
@@ -128,9 +133,12 @@ impl CompositorCore {
     /// that has nothing beside it stands for the opposite one, and if only one border can move,
     /// that is the one, wherever the tile was taken. `None` if the tile has no such border.
     #[must_use]
-    pub fn grip_tile(&self, id: u64, edges: Edges, at: (f64, f64)) -> Option<TileGrip> {
+    pub fn grip_tile(&mut self, id: u64, edges: Edges, at: (f64, f64)) -> Option<TileGrip> {
         if !self.is_shown_tile(id) {
             return None;
+        }
+        if self.layout_remembers(id) {
+            return self.grip_own(id, edges, at);
         }
         let out = self.outputs.get(&self.windows.get(&id)?.output)?;
         let info = self.layout_info(out.layout)?;
@@ -149,6 +157,37 @@ impl CompositorCore {
             from: at,
             master,
             pair,
+            own: trellis_layout::Edges::default(),
+        })
+    }
+
+    /// [`Self::grip_tile`] for a layout that remembers where its borders are.
+    fn grip_own(&mut self, id: u64, edges: Edges, at: (f64, f64)) -> Option<TileGrip> {
+        let none = trellis_layout::Edges::default();
+        let wanted = trellis_layout::Edges {
+            left: edges.left(),
+            right: edges.right(),
+            top: edges.top(),
+            bottom: edges.bottom(),
+        };
+        let mut own = self.hold_borders(id, wanted);
+        if own == none {
+            // Only the other direction has a border: then that is the one.
+            let (right, bottom) = (!wanted.left, !wanted.top);
+            let all = trellis_layout::Edges {
+                left: !right,
+                right,
+                top: !bottom,
+                bottom,
+            };
+            own = self.hold_borders(id, all);
+        }
+        (own != none).then_some(TileGrip {
+            window: id,
+            from: at,
+            master: None,
+            pair: None,
+            own,
         })
     }
 
@@ -251,6 +290,17 @@ impl CompositorCore {
             Axis::Horizontal => (grip.from.0, to.0),
             Axis::Vertical => (grip.from.1, to.1),
         };
+        if grip.own != trellis_layout::Edges::default() {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "pixels on a screen; `as` saturates"
+            )]
+            let by = (
+                (to.0 - grip.from.0).round() as i32,
+                (to.1 - grip.from.1).round() as i32,
+            );
+            return self.pull_borders(grip.window, grip.own, by);
+        }
         let mut changed = false;
         if let Some(pair) = grip.pair {
             let (from, to) = along(pair.axis);
@@ -319,6 +369,10 @@ impl CompositorCore {
         if grip.pair.is_some() {
             grip.master = None;
         }
+        match axis {
+            Axis::Horizontal => (grip.own.top, grip.own.bottom) = (false, false),
+            Axis::Vertical => (grip.own.left, grip.own.right) = (false, false),
+        }
         let to = match axis {
             Axis::Horizontal => (grip.from.0 + step, grip.from.1),
             Axis::Vertical => (grip.from.0, grip.from.1 + step),
@@ -357,6 +411,9 @@ impl CompositorCore {
         let Some(output) = self.windows.get(&id).map(|win| win.output.clone()) else {
             return false;
         };
+        if let Some(changed) = self.tell_layout(id, "even") {
+            return changed;
+        }
         let tiles: Vec<u64> = self
             .windows
             .keys()

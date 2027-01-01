@@ -740,6 +740,15 @@ No code was copied.
 | **sway** (`sway/realtime.c`) | MIT *(behaviour only; zero code copied)* | Read and compared: the same priority, given back in a fork handler. Trellis uses the kernel's flag as KWin does, which covers every way to start a program. |
 | **Hyprland** (`src/debug/Overlay.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | Read and compared: average and spread of the time per frame, per render and per animation tick. Averages and the longest run are kept here too, for every piece; not followed is the overlay, which has to be drawn. |
 
+## Layouts that remember (`trellis-layout`, `tree`)
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **Hyprland** (`src/layout/algorithm/tiled/dwindle/DwindleAlgorithm.cpp`) | BSD-3-Clause *(behaviour only; zero code copied)* | Read: a binary tree; a new window halves a tile by its shape, the sibling of a closed one takes its room, a drag moves the nearest cut. Followed. Different here: the focused tile is halved, not the one under the pointer; least sizes move a cut; the tree survives a change of layout (`Algorithm.cpp` `updateTiledAlgo` builds a new one). |
+| **sway** (`sway/commands/resize.c`, `sway/tree/container.c`) | MIT *(behaviour only; zero code copied)* | Read in parts and compared: containers with any number of children, which need rules for flattening. Trellis keeps two per cut. |
+| **KWin** (`src/tiles/tile.cpp`), **COSMIC** (`src/shell/layout/tiling/mod.rs`, its types) | GPL *(behaviour only; zero code copied)* | Read in parts and compared: trees with shares, kept per desktop and screen. |
+| **niri** (`src/layout/scrolling.rs`, in parts; wiki, Design Principles) | GPL-3.0 *(behaviour only; zero code copied)* | Read: opening a window must not resize the others. Followed as far as a tree can: only the halved tile changes. |
+
 ## Taking the screen over (`trellis-comp`: `wayland_drm/leftovers`, 2027-01-01)
 
 | Project / Reference | License | Role / Influence in Trellis |

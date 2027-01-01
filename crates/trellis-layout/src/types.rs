@@ -70,6 +70,9 @@ pub enum Value {
     Number(f64),
     /// Text.
     Text(String),
+    /// A window, by [`Tile::id`]. Of its own kind so that a host can find the windows in a
+    /// memory it does not understand: to forget what is about none that is left.
+    Window(u64),
     /// Values in order.
     List(Vec<Self>),
     /// Values by name.
@@ -83,7 +86,7 @@ impl Value {
     pub fn weight(&self) -> usize {
         match self {
             Self::Bool(_) => 1,
-            Self::Int(_) | Self::Number(_) => 8,
+            Self::Int(_) | Self::Number(_) | Self::Window(_) => 8,
             Self::Text(text) => text.len().saturating_add(2),
             Self::List(items) => items
                 .iter()
@@ -116,7 +119,7 @@ impl Value {
 }
 
 /// What a layout remembers between two calls, for one output, set of tags and layout: a split
-/// tree, a scroll position. Reserved for layouts with memory; the built-in ones have none.
+/// tree, a scroll position.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Memory(pub BTreeMap<String, Value>);
 
@@ -133,6 +136,21 @@ impl Memory {
                 .saturating_add(2)
                 .saturating_add(value.weight())
         })
+    }
+
+    /// Whether a window that `is_there` is in it.
+    #[must_use]
+    pub fn is_about(&self, is_there: impl Fn(u64) -> bool) -> bool {
+        let mut left: Vec<&Value> = self.0.values().collect();
+        while let Some(value) = left.pop() {
+            match value {
+                Value::Window(id) if is_there(*id) => return true,
+                Value::List(items) => left.extend(items),
+                Value::Map(entries) => left.extend(entries.values()),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Whether a host keeps it: at most [`Self::MAX_BYTES`].
@@ -371,6 +389,13 @@ impl Info {
         self
     }
 
+    /// The same with [`Self::has_memory`] set.
+    #[must_use]
+    pub const fn with_memory(mut self) -> Self {
+        self.has_memory = true;
+        self
+    }
+
     /// The same with [`Self::single`] set.
     #[must_use]
     pub const fn with_single(mut self) -> Self {
@@ -500,6 +525,17 @@ mod tests {
             .0
             .insert("big".to_owned(), Value::Text("x".repeat(Memory::MAX_BYTES)));
         assert!(!memory.fits());
+    }
+
+    #[test]
+    fn a_host_finds_the_windows_in_any_memory() {
+        let mut memory = Memory::default();
+        assert!(!memory.is_about(|_| true));
+        let inner = BTreeMap::from([("w".to_owned(), Value::Window(7))]);
+        let list = Value::List(vec![Value::Int(3), Value::Map(inner)]);
+        memory.0.insert("deep".to_owned(), list);
+        assert!(memory.is_about(|id| id == 7));
+        assert!(!memory.is_about(|id| id == 3), "a number is no window");
     }
 
     #[test]
