@@ -392,11 +392,13 @@ impl DrmRuntime {
 
     fn run_frame_tick(&mut self) {
         let started = std::time::Instant::now();
+        self.server.laps.start();
         if let Err(err) = self.server.pump_once() {
             warn!(error = %err, "Wayland client pump error");
         }
         let perf = self.server.state_mut().perf_stats_mut();
         perf.note_pump(started.elapsed());
+        self.server.laps.lap("housekeeping");
         if let Some(ref mut xwl) = self.xwayland
             && let Err(err) = self.server.pump_xwayland(xwl)
         {
@@ -405,11 +407,13 @@ impl DrmRuntime {
         if self.x11_announce_due && self.server.x11_display().is_some() {
             self.announce_ready();
         }
+        self.server.laps.lap("X11 programs");
         // Publish every tick, not only on redraw: a privacy change that couldn't be queued
         // last time keeps the fast tick and is retried within 16 ms.
         let wm = self.server.wm_state_for_bar();
         let privacy = self.server.state().core.privacy_gate().state();
         self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
+        self.server.laps.lap("telling the bar");
         self.ai_actions.tick(&mut self.server, &mut self.supervisor);
         // Hidden clients are not paced by drawn frames; they advance about once a second.
         if let Err(err) = self.server.send_overdue_frame_callbacks() {
@@ -422,13 +426,20 @@ impl DrmRuntime {
         if self.server.state_mut().take_light_redraw() {
             self.dirty = true;
         }
+        self.server.laps.lap("AI actions and frame signals");
         self.fulfill_captures();
+        self.server.laps.lap("screenshots");
         self.wake_screens_after_suspend();
         self.tick_power_button();
         self.apply_screen_power();
         // After the displays' power, before the frame: a screen that wakes is warm at once.
         self.apply_night_light();
+        self.server.laps.lap("screen power and night light");
         self.render_all_outputs();
+        self.server.laps.lap("all pictures");
+        self.server
+            .laps
+            .finish(&mut self.perf_log.record, perf::FRAME_TIME);
     }
 
     /// Something on screen changed (layout, focus, bar, clock, privacy, a window, ...).

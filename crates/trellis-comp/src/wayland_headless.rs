@@ -104,6 +104,7 @@ use thiserror::Error;
 use tracing::{debug, info, warn};
 use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
+use trellis_watch::laps::Laps;
 
 use crate::actions::{
     ActionOutcome, CompositorAction, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID,
@@ -3042,6 +3043,8 @@ const RELAUNCH_MAX_WAIT: Duration = Duration::from_secs(8);
 /// app verification without ever touching the host user's desktop session.
 pub struct HeadlessWaylandServer {
     display: Display<HeadlessWaylandState>,
+    /// What the parts of one round of the loop take.
+    pub(crate) laps: Laps,
     state: HeadlessWaylandState,
     listener: UnixListener,
     socket_name: String,
@@ -3244,6 +3247,7 @@ impl HeadlessWaylandServer {
             clipboard_list: clipboard_list::ClipboardListLink::default(),
             power_press: power_press::ButtonLink::default(),
             locked_hint: None,
+            laps: Laps::default(),
         })
     }
 
@@ -4700,7 +4704,9 @@ impl HeadlessWaylandServer {
                 }
             }
         }
+        self.laps.lap("own programs");
         let _ = self.display.dispatch_clients(&mut self.state)?;
+        self.laps.lap("reading the programs");
         self.state.tell_keeper(false);
         self.connect_clipboard_keeper();
         self.drop_copies_of_closed_programs();

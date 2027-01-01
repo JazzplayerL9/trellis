@@ -16,6 +16,7 @@
 //! `sd_notify(3)` and `sd_watchdog_enabled(3)`: `WATCHDOG=1` sent to `$NOTIFY_SOCKET`, at half the
 //! time in `$WATCHDOG_USEC`. Written out here, since it is one datagram and needs no library.
 
+pub mod laps;
 pub mod record;
 pub mod table;
 
