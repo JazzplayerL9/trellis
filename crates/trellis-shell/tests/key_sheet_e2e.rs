@@ -12,6 +12,8 @@ use trellis_comp::scroll::{Scroll, ScrollStep};
 use trellis_comp::{ActionOutcome, KeyModifiers, KeySymbol};
 use trellis_proto::TrellisConfig;
 use trellis_proto::key_sheet::decode;
+use trellis_proto::layout_request::{LayoutChange, LayoutRequest, layout_request_path};
+use trellis_proto::runtime_paths::write_private_atomic;
 
 use power_support::{ESCAPE, Harness, KEY_A, TestResult, wait_until};
 
@@ -82,6 +84,23 @@ fn both_shortcuts_open_it_and_it_closes_in_every_way() -> TestResult {
     h.server()?.handle_pointer_absolute(OUTSIDE.0, OUTSIDE.1)?;
     h.click()?;
     assert!(gone(&h), "a click outside");
+    Ok(())
+}
+
+#[test]
+fn the_bar_can_open_it() -> TestResult {
+    let h = Harness::start("keys-bar")?;
+    let output = h.server()?.wm_state().focused_output.ok_or("no output")?;
+    let request = LayoutRequest {
+        change: LayoutChange::ShowKeys,
+        output,
+    };
+    let path = layout_request_path(&h.file(""));
+    write_private_atomic(&path, request.encode().as_bytes())?;
+    assert!(wait_until(|| picture(&h).is_some()), "it never appeared");
+    thread::sleep(Duration::from_millis(100));
+    h.tap(ESCAPE)?;
+    assert!(gone(&h), "Escape");
     Ok(())
 }
 

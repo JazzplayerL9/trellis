@@ -594,7 +594,7 @@ impl CompositorCore {
             LayoutChange::Next => self.step_layout_on(output, true),
             LayoutChange::Previous => self.step_layout_on(output, false),
             // The frontend opens it.
-            LayoutChange::EditZones => false,
+            LayoutChange::EditZones | LayoutChange::ShowKeys => false,
         }
     }
 

@@ -450,7 +450,8 @@ fn the_wheel_goes_to_the_next_and_the_previous_layout() -> TestResult {
 fn on_a_small_screen_the_last_layout_is_reached_by_scrolling() -> TestResult {
     let desk = Desk::start("small", "", (800, 300))?;
     desk.open_menu()?;
-    // The last row is the editor for zones.
+    // The last rows are the editor for zones and the shortcuts.
+    desk.tap(UP)?;
     desk.tap(UP)?;
     desk.tap(UP)?;
     desk.tap(ENTER)?;
@@ -464,8 +465,8 @@ fn on_a_small_screen_the_last_layout_is_reached_by_scrolling() -> TestResult {
     }
     desk.until("the list to scroll", |d| Ok(d.menu_picture()? != before))?;
     std::thread::sleep(Duration::from_millis(100));
-    // Nine rows are in view: the last is the editor, above it `floating` and `rows`.
-    desk.point(desk.x, f64::from(38 + 26 * 6 + 13))?;
+    // Nine rows are in view: the last two open windows, above them are `floating` and `rows`.
+    desk.point(desk.x, f64::from(38 + 26 * 5 + 13))?;
     desk.click(LEFT)?;
     desk.until_layout("rows")
 }

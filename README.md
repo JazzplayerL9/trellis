@@ -194,7 +194,7 @@ sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
 ## First steps
 
 1. Choose "Trellis Desktop" on the login screen.
-2. `Super+Enter` opens a terminal, `Super+R` the launcher, `Super+S` the list of all shortcuts.
+2. `Super+Enter` opens a terminal, `Super+R` the launcher, `Super+S` the list of all shortcuts. By mouse, it is at the end of the list behind the layout's picture in the bar.
 3. `Super+2` shows tag 2; `Super+Shift+2` sends the window there.
 4. For the AI, sign in to [Claude Code](https://claude.com/claude-code) once (run `claude` in a
    terminal), then press `Super+Space`. Read [Security and privacy](#security-and-privacy) first.
