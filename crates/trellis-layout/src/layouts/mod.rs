@@ -18,6 +18,7 @@ pub mod master_stack;
 pub mod monocle;
 pub mod spiral;
 pub mod tree;
+pub mod zones;
 
 pub use center::{CENTER, Center};
 pub use corner::{CORNER_NE, CORNER_NW, CORNER_SE, CORNER_SW, Corner, CornerLayout};
@@ -30,10 +31,30 @@ pub use master_stack::{MasterStack, Side, TILE_BOTTOM, TILE_LEFT, TILE_TOP};
 pub use monocle::Monocle;
 pub use spiral::{DWINDLE, SPIRAL, Spiral};
 pub use tree::{TREE, TreeLayout};
+pub use zones::{MAX_ZONES, ZONES, Zone, Zones};
 
 /// An id of this crate from its literal.
 const fn id(text: &str) -> LayoutId {
     LayoutId::literal(text)
+}
+
+/// `had` with a window that is new in `ids` in the place of one that is gone, if they stand at the
+/// same place and nothing else came or went: another tab of a group, or a program that a terminal
+/// makes room for.
+fn in_place_of_gone(had: &[u64], ids: &[u64]) -> Vec<u64> {
+    if had.len() != ids.len() {
+        return had.to_vec();
+    }
+    had.iter()
+        .zip(ids)
+        .map(|(old, new)| {
+            if ids.contains(old) || had.contains(new) {
+                *old
+            } else {
+                *new
+            }
+        })
+        .collect()
 }
 
 /// Other names people know the built-in layouts by, written without separators, and the id
@@ -69,6 +90,7 @@ pub fn builtin() -> Vec<Arc<dyn Layout>> {
         Arc::new(Spiral { winding: false }),
         Arc::new(Spiral { winding: true }),
         Arc::new(TreeLayout),
+        Arc::new(Zones::default()),
         Arc::new(CornerLayout(Corner::NorthWest)),
         Arc::new(CornerLayout(Corner::NorthEast)),
         Arc::new(CornerLayout(Corner::SouthWest)),

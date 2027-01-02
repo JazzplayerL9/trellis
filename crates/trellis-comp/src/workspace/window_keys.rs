@@ -197,6 +197,16 @@ impl CompositorCore {
         let Some((output, windows, origin)) = self.focused_candidate() else {
             return false;
         };
+        let told = match dir {
+            Direction::Left => "move left",
+            Direction::Right => "move right",
+            Direction::Up => "move up",
+            Direction::Down => "move down",
+        };
+        // A layout may have an empty place on that side.
+        if !origin.floating && self.tell_layout(origin.id, told) == Some(true) {
+            return true;
+        }
         if !origin.floating
             && let Some(target) =
                 direction::tile_in_direction(&origin, &windows, dir, self.tile_gap())

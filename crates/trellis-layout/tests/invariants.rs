@@ -211,7 +211,9 @@ fn layouts_without_overlap_cover_the_area_exactly() -> TestResult {
                     }
                     // Keeping the size leaves room free on purpose.
                     let covered: u64 = rects.iter().copied().map(pixels).sum();
-                    if params.fill == Fill::Expand && covered != pixels(area) {
+                    // An empty zone stays free.
+                    let has_room = info.id.as_str() == "zones" && count < 3;
+                    if params.fill == Fill::Expand && !has_room && covered != pixels(area) {
                         return Err(format!(
                             "{what}: {covered} of {} pixels covered: {rects:?}",
                             pixels(area)
@@ -281,6 +283,7 @@ fn the_registry_holds_the_whole_family_with_tile_first_and_floating_last() -> Te
         "dwindle",
         "spiral",
         "tree",
+        "zones",
         "corner_nw",
         "corner_ne",
         "corner_sw",

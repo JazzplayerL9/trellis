@@ -239,6 +239,7 @@ The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one
 | `fair`, `fair_horizontal` | `###` `===` | A grid in which every window has about the same room, filled column after column or row after row. |
 | `dwindle`, `spiral` | `[\]` `[@]` | Every window takes half of what the one before left, toward the bottom right corner or winding inward. |
 | `tree` | `[Y]` | A new window takes half of the one in use: the right half of a wide tile, the lower half of a tall one. Nothing else moves, and every border can be dragged on its own. |
+| `zones` | `[Z]` | Three fixed places, the middle one wide. A window takes the first free place, and one that closes leaves it free. See [Zones](#zones). |
 | `corner_nw`, `corner_ne`, `corner_sw`, `corner_se` | ``[`]`` `[']` `[,]` `[.]` | The master in that corner, the others in a column beside it and a row under or over it. |
 | `magnifier` | `[+]` | The focused window large in the middle, the others in strips behind it. |
 | `monocle` | `[M]` | One window at a time, as large as the work area. |
@@ -289,6 +290,43 @@ Everything a script can use is in the
 - A script sees numbers only: no titles, programs, files or network. It has 5 ms for an answer;
   after being too slow three times it is left alone until you change the file.
 - After two crashes in a row (safe mode) no scripts are read.
+
+### Zones
+
+Places that are always there, for a wide screen or for programs that belong somewhere. `zones` has
+three. A set of your own is a file in the same folder; `wide.toml` is the layout `wide`:
+
+```toml
+name = "Wide: a large place and two small ones"   # may be left out
+
+[[zone]]          # in percent of the screen without the bar
+x = 0
+y = 0
+w = 70
+h = 100
+
+[[zone]]
+x = 70
+y = 0
+w = 30
+h = 50
+
+[[zone]]
+x = 70
+y = 50
+w = 30
+h = 50
+```
+
+- A new window takes the first free place, in the order of the file. When all are taken, it shares
+  the place of the window you are in.
+- A window that closes leaves its place free; the others stay where they are.
+- Drag a window to another place: an outline shows where it lands. On the middle of a window the two
+  trade places, near its edge they share one. `Super+Shift` + arrow takes the window to a free place
+  on that side, or trades it with the window there.
+- Places may leave holes or lie over each other; the window you are in is then on top. There may be
+  up to 32.
+- A place keeps its size. A window that needs more room sticks out.
 
 ### Shortcuts for layouts
 

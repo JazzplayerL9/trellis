@@ -21,8 +21,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 
 ## What you can do with it
 
-- **Tile windows without a mouse.** Nine tags (workspaces), 20 layouts and your own as small
-  scripts, windows that share a tile as tabs, scratchpads, window rules. The model is
+- **Tile windows without a mouse.** Nine tags (workspaces), 21 layouts and your own as small
+  scripts or fixed zones, windows that share a tile as tabs, scratchpads, window rules. The model is
   [`dwl`](https://codeberg.org/dwl/dwl), with rounded corners, shadows and short animations added.
 - **Ask about your screen.** `Super+Space` opens a chat panel. "Which window has the error?",
   "Put the browser on tag 2 and turn it down a bit." `trellis-ai log` shows what the AI did and
@@ -240,7 +240,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Ctrl+T` | In the tree layout: turn the tile and the one beside it by a quarter |
 | `Super+Alt+←/→/↑/↓` | In the tree layout: the next window opens on that side of this one; an outline shows where. Once more takes it back |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
-| `Super+]` / `Super+[` | The next / previous layout of this workspace (20 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
+| `Super+]` / `Super+[` | The next / previous layout of this workspace (21 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super+Shift+Space` | Float this window, or put it back into the tiling |
 | `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto; in the tree layout, put it on that side of a tile. An outline shows where it goes |

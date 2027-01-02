@@ -756,6 +756,7 @@ No code was copied.
 | **sway** (`sway/commands/resize.c`, `sway/tree/container.c`) | MIT *(behaviour only; zero code copied)* | Read in parts and compared: containers with any number of children, which need rules for flattening. Trellis keeps two per cut. |
 | **sway** (`sway/input/seatop_move_tiling.c`) | MIT *(behaviour only; zero code copied)* | Read 2027-01-01: where a dragged tile lands. Followed: the nearest edge within 30 % of the shorter side splits that tile, the middle swaps, and a drop on its own place cancels. Different here: its 30 pixels along the edge count for the edge of the whole area only, not for every container. |
 | **KWin** (`src/tiles/tile.cpp`), **COSMIC** (`src/shell/layout/tiling/mod.rs`, its types) | GPL *(behaviour only; zero code copied)* | Read in parts and compared: trees with shares, kept per desktop and screen. |
+| **KWin** (`src/tiles/tile.cpp`, `tilemanager.cpp`) | GPL *(behaviour only; zero code copied)* | `layouts::zones`: fixed places in parts of the screen, 25, 50 and 25 percent to begin with. There the windows of one place lie on top of each other; here they share it. |
 | **niri** (`src/layout/scrolling.rs`, in parts; wiki, Design Principles) | GPL-3.0 *(behaviour only; zero code copied)* | Read: opening a window must not resize the others. Followed as far as a tree can: only the halved tile changes. |
 
 ## Taking the screen over (`trellis-comp`: `wayland_drm/leftovers`, 2027-01-01)

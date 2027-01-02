@@ -354,6 +354,42 @@ mod tests {
         Ok(())
     }
 
+    /// In zones the order of the tiles does not say where they are.
+    #[test]
+    fn windows_come_back_into_their_zones() -> Result<(), Box<dyn std::error::Error>> {
+        let zoned = || -> Result<_, ProtoError> {
+            let mut core = core()?;
+            core.set_layout(LayoutId::literal("zones"));
+            Ok(core)
+        };
+        let mut old = zoned()?;
+        let first = open(&mut old, "a");
+        let second = open(&mut old, "b");
+        let place = |core: &CompositorCore, id| core.place_of(id).map(|rect| rect.x);
+        let left = place(&old, first);
+        // By the key for a trade: the one on the right is free, and then the middle.
+        assert!(old.swap_in_direction(crate::direction::Direction::Right));
+        old.focus_window(Some(first));
+        assert!(old.swap_in_direction(crate::direction::Direction::Right));
+        assert!(place(&old, first) > left && place(&old, second) > place(&old, first));
+        let third = open(&mut old, "c");
+        assert_eq!(place(&old, third), left);
+        let order = old.windows_with_tabs();
+        let before = places(&old, &order);
+        let saved = old.saved_layout_memories();
+        for slots in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
+            let mut core = zoned()?;
+            core.expect_layout_memories(&saved);
+            let mut ids = [0; 3];
+            for slot in slots {
+                let id = come_back(&mut core, slot);
+                *ids.get_mut(slot).ok_or("no slot")? = id;
+            }
+            assert_eq!(places(&core, &ids), before, "{slots:?}");
+        }
+        Ok(())
+    }
+
     /// Three windows of one program on a workspace that is not in view, one border moved.
     #[test]
     fn a_hidden_workspace_has_its_tree_again_when_it_is_shown()

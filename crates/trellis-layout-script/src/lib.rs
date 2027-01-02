@@ -2,7 +2,8 @@
 //!
 //! # What this crate owns
 //! - [`ScriptLayout`]: one script as a [`trellis_layout::Layout`], with its limits.
-//! - [`folder`]: a folder of such scripts, and noticing that it has changed.
+//! - [`zone_file`]: a set of fixed zones as a file, for [`trellis_layout::layouts::zones`].
+//! - [`folder`]: a folder of both, and noticing that it has changed.
 //!
 //! # What it does not own
 //! No windows, no display server, and no decision about which folder: the window manager says
@@ -68,5 +69,6 @@
 pub mod folder;
 mod rects;
 mod script;
+pub mod zone_file;
 
 pub use script::{MAX_LATE, MAX_OPERATIONS, MAX_SCRIPT_BYTES, MAX_TIME, ScriptLayout};

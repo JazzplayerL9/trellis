@@ -4130,6 +4130,8 @@ name = "trellis-layout-script"
 version = "0.1.0"
 dependencies = [
  "rhai",
+ "serde",
+ "toml",
  "trellis-layout",
  "trellis-proto",
 ]

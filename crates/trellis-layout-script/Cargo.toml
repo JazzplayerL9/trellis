@@ -1,6 +1,6 @@
 [package]
 name = "trellis-layout-script"
-description = "Tiling layouts written as small Rhai scripts, for any window manager that uses trellis-layout"
+description = "Tiling layouts written as small Rhai scripts or as sets of zones, for any window manager that uses trellis-layout"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,5 +13,7 @@ workspace = true
 
 [dependencies]
 rhai.workspace = true
+serde.workspace = true
+toml.workspace = true
 trellis-layout.workspace = true
 trellis-proto.workspace = true

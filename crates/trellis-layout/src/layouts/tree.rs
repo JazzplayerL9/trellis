@@ -389,17 +389,7 @@ impl Tree {
             return;
         }
         if had.len() == ids.len() {
-            let renamed: Vec<u64> = had
-                .iter()
-                .zip(&ids)
-                .map(|(old, new)| {
-                    if ids.contains(old) || had.contains(new) {
-                        *old
-                    } else {
-                        *new
-                    }
-                })
-                .collect();
+            let renamed = super::in_place_of_gone(&had, &ids);
             if let Some(root) = &mut self.root {
                 root.deal(&mut renamed.iter().copied());
             }
@@ -481,7 +471,8 @@ impl Tree {
     }
 }
 
-fn side_called(name: &str) -> Option<(Axis, bool)> {
+/// The side that is called `name`: which way the cut goes, and whether it is the first.
+pub(super) fn side_called(name: &str) -> Option<(Axis, bool)> {
     let side = SIDES.iter().find(|(own, _)| *own == name);
     side.map(|(_, side)| *side)
 }
@@ -510,9 +501,14 @@ const SIDE: f64 = 0.3;
 /// The same for the edge of the area, in pixels (sway's).
 const BORDER: f64 = 30.0;
 
+/// How many pixels from an edge of `tile` belong to that edge.
+pub(super) fn near_edge(tile: Rect) -> f64 {
+    f64::from(tile.width.min(tile.height)) * SIDE
+}
+
 /// The edge of `rect` that `to` is nearest to, if that is nearer than `within`: which way the cut
 /// goes, and whether it is the first of the two sides.
-fn side_at(rect: Rect, to: (i32, i32), within: f64) -> Option<(Axis, bool)> {
+pub(super) fn side_at(rect: Rect, to: (i32, i32), within: f64) -> Option<(Axis, bool)> {
     let far = |start: i32, length: u32| f64::from(start) + f64::from(length);
     let (x, y) = (f64::from(to.0), f64::from(to.1));
     [
@@ -527,7 +523,7 @@ fn side_at(rect: Rect, to: (i32, i32), within: f64) -> Option<(Axis, bool)> {
     .map(|(_, side)| side)
 }
 
-fn holds(rect: Rect, at: (i32, i32)) -> bool {
+pub(super) fn holds(rect: Rect, at: (i32, i32)) -> bool {
     let within = |at: i32, start: i32, length: u32| {
         at >= start && i64::from(at) < i64::from(start).saturating_add(i64::from(length))
     };
@@ -622,7 +618,6 @@ impl Layout for TreeLayout {
         if target == dragged {
             return None;
         }
-        let shorter = f64::from(tile.width.min(tile.height));
         if let Some((axis, before)) = side_at(input.area, to, BORDER) {
             let rest = root.only(&|id| id != dragged)?;
             let own = Node::Leaf(dragged);
@@ -633,7 +628,7 @@ impl Layout for TreeLayout {
                 first,
                 second,
             }));
-        } else if let Some((axis, before)) = side_at(tile, to, shorter * SIDE) {
+        } else if let Some((axis, before)) = side_at(tile, to, near_edge(tile)) {
             root = root.only(&|id| id != dragged)?;
             root.insert(target, dragged, before, axis, 0.5);
         } else {
