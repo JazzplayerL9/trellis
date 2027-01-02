@@ -182,7 +182,7 @@ fn old_resolve_window_key(mods: KeyModifiers, key: KeySymbol) -> Option<WindowAc
 }
 
 /// The chords added since then, which had no meaning before.
-const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 23] = [
+const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 29] = [
     (
         KeyModifiers::SUPER_CTRL,
         KeySymbol::Left,
@@ -297,6 +297,36 @@ const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 23] = [
         KeyModifiers::SUPER_CTRL_SHIFT,
         KeySymbol::Down,
         CompositorAction::Window(WindowAction::Group(Direction::Down)),
+    ),
+    (
+        KeyModifiers::SUPER.with_alt(),
+        KeySymbol::Left,
+        CompositorAction::Window(WindowAction::NextOn(Direction::Left)),
+    ),
+    (
+        KeyModifiers::SUPER.with_alt(),
+        KeySymbol::Right,
+        CompositorAction::Window(WindowAction::NextOn(Direction::Right)),
+    ),
+    (
+        KeyModifiers::SUPER.with_alt(),
+        KeySymbol::Up,
+        CompositorAction::Window(WindowAction::NextOn(Direction::Up)),
+    ),
+    (
+        KeyModifiers::SUPER.with_alt(),
+        KeySymbol::Down,
+        CompositorAction::Window(WindowAction::NextOn(Direction::Down)),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL,
+        KeySymbol::Letter('t'),
+        CompositorAction::Window(WindowAction::Turn),
+    ),
+    (
+        KeyModifiers::SUPER_CTRL,
+        KeySymbol::Letter('T'),
+        CompositorAction::Window(WindowAction::Turn),
     ),
 ];
 

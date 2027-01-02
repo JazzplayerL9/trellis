@@ -237,6 +237,8 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Ctrl+Shift+←/→/↑/↓` | Take the window out of its group on that side; or put it into the tile there |
 | `Super+Ctrl+←/→/↑/↓` | Move the border beside the window the way the arrow points; the window on its other side takes or gives the room |
 | `Super+Ctrl+E` | Make all tiles the same size again; once more for the size of the master area from the settings |
+| `Super+Ctrl+T` | In the tree layout: turn the tile and the one beside it by a quarter |
+| `Super+Alt+←/→/↑/↓` | In the tree layout: the next window opens on that side of this one; an outline shows where. Once more takes it back |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
 | `Super+]` / `Super+[` | The next / previous layout of this workspace (20 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
 | `Super+Shift+F` | The window fullscreen, or back to its place |

@@ -506,6 +506,13 @@ impl CompositorCore {
             WindowAction::Swap(dir) => self.swap_in_direction(dir),
             WindowAction::Resize(dir) => self.resize_focused(dir),
             WindowAction::EvenOut => self.even_out(),
+            WindowAction::Turn => self.tell_layout_of_focused("turn"),
+            WindowAction::NextOn(dir) => self.tell_layout_of_focused(match dir {
+                Direction::Left => "side left",
+                Direction::Right => "side right",
+                Direction::Up => "side up",
+                Direction::Down => "side down",
+            }),
             WindowAction::SwapNext => self.swap_with_neighbour(true),
             WindowAction::SwapPrev => self.swap_with_neighbour(false),
             WindowAction::Promote => self.promote_focused(),
@@ -529,7 +536,12 @@ impl CompositorCore {
     /// module docs for the windows that always go to the end.
     pub(super) fn place_in_tiling_order(&mut self, id: u64) {
         let end = self.window_order.len();
-        let slot = self.new_window_slot(id).unwrap_or(end);
+        let slot = self.new_window_slot(id);
+        let chosen = self.focused_window_id().and_then(|id| self.next_before(id));
+        if slot.is_some() && chosen.is_some() {
+            self.layouts.beside = Some(id);
+        }
+        let slot = slot.unwrap_or(end);
         let slot = self
             .slot_by_rules(id, slot)
             .max(self.slot_behind_scene_master(id))
@@ -543,7 +555,9 @@ impl CompositorCore {
         if win.floating || win.scratchpad.is_some() || win.swallows_terminal.is_some() {
             return None;
         }
+        let chosen = self.focused_window_id().and_then(|id| self.next_before(id));
         let wanted = match self.config.tiling.new_window {
+            _ if chosen.is_some() => NewWindowPlacement::AfterFocused,
             // There the order says which tile is halved.
             NewWindowPlacement::End if self.layout_remembers(id) => {
                 NewWindowPlacement::AfterFocused
@@ -564,7 +578,8 @@ impl CompositorCore {
                             && self.is_on_display(f.id)
                     })?;
                 let at = self.window_order.iter().position(|&w| w == focused.id)?;
-                Some(at.saturating_add(1))
+                let before = self.next_before(focused.id).unwrap_or(false);
+                Some(at.saturating_add(usize::from(!before)))
             }
         }
     }

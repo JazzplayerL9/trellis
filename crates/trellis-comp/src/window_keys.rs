@@ -8,6 +8,8 @@
 //! # Research (Rule #0; see `ATTRIBUTION.md`), upstream sources read 2026-12-30
 //! - **Hyprland** (BSD-3-Clause): `Super+arrows` moves the focus in its example configuration;
 //!   moving a window with the same keys and one more modifier is what its users bind.
+//!   Its `rotatesplit` and `preselect` (`DwindleAlgorithm.cpp`, read 2027-01-02) are `Turn` and
+//!   `NextOn`. There nothing shows the chosen side; here an outline does.
 //! - **Awesome** (`awesomerc.lua`; GPL, behavior only): `Mod+Shift+J`/`K` swap with the next
 //!   and previous window, `Mod+Ctrl+Return` makes the window the master, `Mod+O` sends it to
 //!   the next screen, `Mod+U` goes to the urgent window, `Mod+Tab` to the window before.
@@ -32,6 +34,11 @@ pub enum WindowAction {
     /// Every tile of its row or column the same size; once they are, the master area as the
     /// settings have it.
     EvenOut,
+    /// Turn the focused tile and the one beside it by a quarter, where the layout is a tree.
+    Turn,
+    /// Choose the side of the focused tile on which the next window opens; the same again takes
+    /// it back. Where the layout is a tree.
+    NextOn(Direction),
     /// Swap the focused tile with the next one in the tiling order, around the end.
     SwapNext,
     /// Swap the focused tile with the previous one in the tiling order, around the start.
@@ -104,8 +111,8 @@ mod tests {
 
     #[test]
     fn the_keys_trellis_does_not_use_stay_free_for_programs() {
-        // Without Super, or with Alt, no arrow or Tab chord is taken: Alt+Tab, Ctrl+Tab,
-        // Shift+arrows and the plain keys reach the focused program.
+        // Without Super no arrow or Tab chord is taken: Alt+Tab, Ctrl+Tab, Shift+arrows and the
+        // plain keys reach the focused program. With Super and Alt only the arrows alone are.
         for key in [
             KeySymbol::Tab,
             KeySymbol::Left,
@@ -114,7 +121,8 @@ mod tests {
             KeySymbol::Down,
         ] {
             for mods in all_mods() {
-                if !mods.super_key() || mods.alt() {
+                let arrows = KeyModifiers::SUPER.with_alt();
+                if !mods.super_key() || (mods.alt() && (mods != arrows || key == KeySymbol::Tab)) {
                     assert_eq!(resolve_keybind(mods, key), None, "{mods:?}+{key:?}");
                 }
             }

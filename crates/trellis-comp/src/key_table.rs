@@ -304,6 +304,7 @@ impl KeyTable {
         const NONE: KeyModifiers = KeyModifiers::NONE;
         const S: KeyModifiers = KeyModifiers::SUPER;
         const SS: KeyModifiers = KeyModifiers::SUPER_SHIFT;
+        const SA: KeyModifiers = KeyModifiers::SUPER.with_alt();
         const SC: KeyModifiers = KeyModifiers::SUPER_CTRL;
         const SCS: KeyModifiers = KeyModifiers::SUPER_CTRL_SHIFT;
         const CA: KeyModifiers = KeyModifiers::NONE.with_ctrl().with_alt();
@@ -328,6 +329,8 @@ impl KeyTable {
             row(Windows, S, key('l', A::AdjustMfact(0.05)), "Master area wider"),
             row(Windows, SC, Arrows(W::Resize), "Move the border that way"),
             row(Windows, SC, key('e', A::Window(W::EvenOut)), "All tiles the same size again"),
+            row(Windows, SC, key('t', A::Window(W::Turn)), "Tree: turn the tile and its neighbour"),
+            row(Windows, SA, Arrows(W::NextOn), "Tree: the next window opens on that side"),
             row(Windows, S, key('g', A::Window(W::ToggleGroup)), "Group: new windows open as tabs; again: apart"),
             row(Windows, SCS, Arrows(W::Group), "Out of the group, or into the tile on that side"),
             row(Windows, S, One(PageDown, A::Window(W::NextTab)), "Next tab of the group"),

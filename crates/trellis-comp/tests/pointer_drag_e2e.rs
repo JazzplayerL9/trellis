@@ -413,6 +413,37 @@ fn outline(scene: &Scene) -> Result<Option<Rect>, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn an_outline_shows_where_the_next_window_opens() -> TestResult {
+    let mut scene = Scene::start("next-outline", config(false))?;
+    let _tiles = scene.two_tiled()?;
+    let key = |scene: &mut Scene, mods, key| -> TestResult {
+        let _ = scene.server()?.simulate_key(mods, key)?;
+        scene.roundtrip()
+    };
+    let (alt, up) = (KeyModifiers::SUPER.with_alt(), KeySymbol::Up);
+    key(&mut scene, alt, up)?;
+    check(outline(&scene)?.is_none(), "only in a tree")?;
+    // To the tree layout, by the keys.
+    for _ in 0..40 {
+        if scene.server()?.wm_state().outputs.first().map(|o| o.layout)
+            == Some(LayoutId::literal("tree"))
+        {
+            break;
+        }
+        key(&mut scene, KeyModifiers::SUPER, KeySymbol::BracketRight)?;
+    }
+    key(&mut scene, alt, up)?;
+    let place = outline(&scene)?.ok_or("no outline")?;
+    let focused = scene.geometry("right")?;
+    check(
+        place.width == focused.width && place.height < focused.height && place.y == focused.y,
+        "the upper half of the window in use",
+    )?;
+    key(&mut scene, alt, up)?;
+    check(outline(&scene)?.is_none(), "taken back")
+}
+
+#[test]
 fn an_outline_shows_where_a_dragged_tile_goes() -> TestResult {
     let mut scene = Scene::start("drag-outline", config(false))?;
     let _tiles = scene.two_tiled()?;

@@ -288,6 +288,8 @@ impl CompositorCore {
         let joins = self.config.tiling.group_new_windows
             && self.may_be_grouped(id)
             && self.group_index(id).is_none()
+            // A side that was chosen for it says more.
+            && self.layouts.beside != Some(id)
             && opener.is_some_and(|opener| {
                 let (Some(new), Some(old)) = (self.windows.get(&id), self.windows.get(&opener))
                 else {

@@ -380,6 +380,11 @@ Hold `Super` and drag anywhere in a window.
 | Floating window | Moves it. It sticks to the edges of the screen and the bar. Let go with the pointer on the tabs of a group, it becomes one of them. | Resizes it at the nearest corner; near the middle of a side, only that side. |
 | Tiled window | Swaps it with the tile you drag it onto. With a group, once you let go; on the tabs of the group it becomes one of them, with all its own if it is a group. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
 
+In the `tree` layout `Super+Ctrl+T` turns the window in use and what is beside it by a quarter: side by side becomes
+one above the other, and after four times all is as before. `Super+Alt` with an arrow chooses on which side of the
+window in use the next one opens; an outline shows the place, and the same arrow again takes it back. It counts for
+one window, also when new windows would otherwise open as tabs or as the master.
+
 In the `tree` layout a dragged window moves only when you let go of it. Near an edge of another
 window it takes that half of it, in the middle the two trade places, at the edge of the screen it
 takes that half of everything, and on its own place it stays. Faint outlines show where the other

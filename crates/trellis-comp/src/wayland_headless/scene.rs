@@ -414,9 +414,14 @@ impl HeadlessWaylandState {
             .collect()
     }
 
-    /// The place of a dragged window: a tint, and the outline on top of it.
+    /// The place of a dragged window, or the one chosen for the next window: a tint, and the
+    /// outline on top of it.
     fn landing_nodes(&self, look: &WindowLook) -> Vec<SceneNode<'_>> {
-        let Some(place) = self.landing_place() else {
+        let chosen = || {
+            let covered = self.presented_cover().is_some();
+            self.core.chosen_place().filter(|_| !covered)
+        };
+        let Some(place) = self.landing_place().or_else(chosen) else {
             return Vec::new();
         };
         let tint = self.outline_node(place, |rect, _| look.landing_tint(rect));
