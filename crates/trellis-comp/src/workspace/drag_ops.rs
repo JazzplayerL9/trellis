@@ -144,8 +144,8 @@ impl CompositorCore {
         if !self.is_shown_tile(id) {
             return None;
         }
-        if self.layout_remembers(id) {
-            return self.grip_own(id, edges, at);
+        if let Some(own) = self.grip_own(id, edges, at) {
+            return Some(own);
         }
         let out = self.outputs.get(&self.windows.get(&id)?.output)?;
         let info = self.layout_info(out.layout)?;
@@ -170,6 +170,9 @@ impl CompositorCore {
 
     /// [`Self::grip_tile`] for a layout that remembers where its borders are.
     fn grip_own(&mut self, id: u64, edges: Edges, at: (f64, f64)) -> Option<TileGrip> {
+        if !self.layout_remembers(id) {
+            return None;
+        }
         let none = trellis_layout::Edges::default();
         let wanted = trellis_layout::Edges {
             left: edges.left(),

@@ -48,7 +48,7 @@ One list, in the order it is worked on: the [punch list](https://github.com/Jazz
   - [x] Layouts as a crate of their own (`trellis-layout`): open layout names, a registry, the gap rule in the host, and 21 layouts (tile on four sides, centre, fair, dwindle, spiral, tree, zones, corners, magnifier, monocle, fullscreen, columns, rows, floating); a default layout per tag in the settings
   - [x] The `tree` layout, which remembers its cuts; a dragged tile goes to any side of another, with outlines of where it lands
   - [x] Keys for it: turn a tile and its neighbour, choose the side for the next window
-  - [x] Own layouts as scripts (`trellis-layout-script`) and shortcuts for layouts (`[keys.layouts]`)
+  - [x] Own layouts as scripts (`trellis-layout-script`), which can remember, resize and take commands, or as sets of zones, and shortcuts for layouts (`[keys.layouts]`)
   - [x] Windows as tabs in one tile (`Super+G`)
   - [x] Window rules for screen, size, place, slot, share and tabs
   - [x] 9-bitmask per-monitor tags (`1..=9`), multi-tag view (`1+3`), occupied & urgent indicators

@@ -44,7 +44,7 @@ fn value_of(value: &SceneValue, slot: &dyn Fn(SceneWindow) -> Option<u64>) -> Va
 /// `memory` for a scene whose windows are `order`. `None` if a file cannot hold it, or if it is
 /// about none of them.
 pub(super) fn to_scene(memory: &Memory, order: &[u64]) -> Option<BTreeMap<String, SceneValue>> {
-    if !memory.is_about(|id| order.contains(&id)) {
+    if memory.is_about(|_| true) && !memory.is_about(|id| order.contains(&id)) {
         return None;
     }
     let entries = memory.0.iter();

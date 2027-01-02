@@ -285,6 +285,9 @@ Everything a script can use is in the
 [description of the crate](../crates/trellis-layout-script/src/lib.rs), and there are
 [examples](../crates/trellis-layout-script/examples/layouts) to copy.
 
+A layout can also remember something for each workspace, take the keys of the tree layout and let
+its borders be dragged: see `memory` in that description, and `hinge.rhai` among the examples.
+
 - A file with a mistake is not used, and a notification says what is wrong. Workspaces that had the
   layout get their usual one until it is right again.
 - A script sees numbers only: no titles, programs, files or network. It has 5 ms for an answer;

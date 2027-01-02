@@ -6,6 +6,8 @@ use trellis_layout::geometry::{stack_equal, stack_tiles};
 use trellis_layout::{Info, Tile};
 use trellis_proto::Rect;
 
+use crate::values::ScriptWindow;
+
 /// More pieces than windows fit on any screen.
 const MAX_PIECES: INT = 256;
 
@@ -186,5 +188,6 @@ pub fn register(engine: &mut Engine, info: &Info) {
         .register_get("weight", |t: &mut ScriptTile| FLOAT::from(t.tile.weight))
         .register_get("min_w", |t: &mut ScriptTile| INT::from(t.tile.min.0))
         .register_get("min_h", |t: &mut ScriptTile| INT::from(t.tile.min.1))
+        .register_get("window", |t: &mut ScriptTile| ScriptWindow(t.tile.id))
         .register_get("focused", |t: &mut ScriptTile| t.focused);
 }

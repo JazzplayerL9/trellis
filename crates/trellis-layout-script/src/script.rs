@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 use rhai::{AST, Array, Dynamic, Engine, EvalAltResult, FLOAT, INT, Map, Scope};
 use trellis_layout::geometry::Axis;
 use trellis_layout::{
-    Fill, Gaps, Info, Input, Layout, LayoutError, MasterAt, Memory, Params, Placement, Registry,
-    Request, Tile,
+    Change, Edges, Fill, Gaps, Info, Input, Layout, LayoutError, MasterAt, Memory, Params,
+    Placement, Registry, Request, Tile,
 };
 use trellis_proto::{LayoutId, Rect};
 
 use crate::rects::{self, ScriptTile};
+use crate::values;
 
 /// The largest script.
 pub const MAX_SCRIPT_BYTES: usize = 32 * 1024;
@@ -58,6 +59,7 @@ struct Question {
     tiles: Vec<Tile>,
     focused: Option<usize>,
     params: Params,
+    memory: Memory,
 }
 
 impl ScriptLayout {
@@ -113,24 +115,32 @@ impl ScriptLayout {
                 width,
                 height,
             };
+            let mut memory = Memory::default();
             for count in 1..=8 {
                 let tiles: Vec<Tile> = (1..=count).map(Tile::new).collect();
-                let arranged = registry.arrange(
-                    id,
-                    &Request {
-                        work_area: screen,
-                        output: screen,
-                        tiles: &tiles,
-                        focused: Some(0),
-                        params: &Params::default(),
-                        memory: &Memory::default(),
-                        gaps: Gaps { inner: 0, outer: 0 },
-                    },
-                );
+                let request = Request {
+                    work_area: screen,
+                    output: screen,
+                    tiles: &tiles,
+                    focused: Some(0),
+                    params: &Params::default(),
+                    memory: &memory,
+                    gaps: Gaps { inner: 0, outer: 0 },
+                };
+                let arranged = registry.arrange(id, &request);
                 if let Some(problem) = arranged.problem {
                     let s = if count == 1 { "" } else { "s" };
                     return Err(format!("with {count} window{s}: {problem}"));
                 }
+                layout.try_changes(&Input {
+                    area: screen,
+                    output: screen,
+                    tiles: &tiles,
+                    focused: Some(0),
+                    params: &Params::default(),
+                    memory: &memory,
+                })?;
+                memory = arranged.memory.unwrap_or(memory);
             }
         }
         drop(registry);
@@ -139,27 +149,86 @@ impl ScriptLayout {
         Ok(layout)
     }
 
+    /// Whether `message` and `resize`, if the script has them, answer without a mistake.
+    fn try_changes(&self, input: &Input<'_>) -> Result<(), String> {
+        for text in ["turn", "even"] {
+            let _ = self.told(input, text).map_err(|error| error.to_string())?;
+        }
+        let edges = Edges {
+            right: true,
+            ..Edges::default()
+        };
+        let resized = self.resized(input, 0, edges, (10, 0));
+        resized.map(drop).map_err(|error| error.to_string())
+    }
+
+    fn has(&self, name: &str, params: usize) -> bool {
+        let mut functions = self.ast.iter_functions();
+        functions.any(|f| f.name == name && f.params.len() == params)
+    }
+
+    /// What `message` of the script says to `text`.
+    fn told(&self, input: &Input<'_>, text: &str) -> Result<Option<Change>, LayoutError> {
+        if !self.info.has_memory || !self.has("message", 2) {
+            return Ok(None);
+        }
+        let value = self.run("message", (context(input), text.to_owned()))?;
+        self.change(value)
+    }
+
+    /// What `resize` of the script says.
+    fn resized(
+        &self,
+        input: &Input<'_>,
+        at: usize,
+        edges: Edges,
+        by: (i32, i32),
+    ) -> Result<Option<Change>, LayoutError> {
+        if !self.info.has_memory || !self.has("resize", 5) {
+            return Ok(None);
+        }
+        let edges: Map = [
+            ("left", edges.left),
+            ("right", edges.right),
+            ("top", edges.top),
+            ("bottom", edges.bottom),
+        ]
+        .into_iter()
+        .map(|(name, held)| (name.into(), Dynamic::from_bool(held)))
+        .collect();
+        let (dx, dy) = (INT::from(by.0), INT::from(by.1));
+        let args = (context(input), values::index(at), edges, dx, dy);
+        let value = self.run("resize", args)?;
+        self.change(value)
+    }
+
+    fn change(&self, value: Dynamic) -> Result<Option<Change>, LayoutError> {
+        let change = values::to_change(value);
+        change.map_err(|why| LayoutError::Refused(format!("{}: {why}", self.info.id)))
+    }
+
     fn ask(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {
+        let value = self.run("arrange", (context(input),))?;
+        let placement = read_placement(value).map_err(LayoutError::Refused)?;
+        if placement.memory.is_some() && !self.info.has_memory {
+            let words = "it returned `memory`, but its `info` does not say `memory: true`";
+            return Err(LayoutError::Refused(words.to_owned()));
+        }
+        Ok(placement)
+    }
+
+    /// Calls a function of the script, unless it was too slow too often.
+    fn run(&self, name: &str, args: impl rhai::FuncArgs) -> Result<Dynamic, LayoutError> {
         if self.late.load(Ordering::Relaxed) >= MAX_LATE {
             let words = "the script was too slow several times; change its file to try again";
             return Err(LayoutError::Refused(words.to_owned()));
         }
-        let answer = call(
-            &self.engine,
-            &self.ast,
-            &self.deadline,
-            "arrange",
-            (context(input),),
-        );
-        match answer {
-            Ok(value) => read_placement(value).map_err(LayoutError::Refused),
-            Err(failure) => {
-                if failure.late {
-                    self.late.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(LayoutError::Refused(failure.words))
+        call(&self.engine, &self.ast, &self.deadline, name, args).map_err(|failure| {
+            if failure.late {
+                self.late.fetch_add(1, Ordering::Relaxed);
             }
-        }
+            LayoutError::Refused(failure.words)
+        })
     }
 }
 
@@ -175,6 +244,7 @@ impl Layout for ScriptLayout {
             tiles: input.tiles.to_vec(),
             focused: input.focused,
             params: input.params.clone(),
+            memory: input.memory.clone(),
         };
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, answer)) = kept.iter().find(|(asked, _)| *asked == question) {
@@ -186,6 +256,39 @@ impl Layout for ScriptLayout {
         }
         kept.push((question, answer.clone()));
         answer
+    }
+
+    fn message(&self, input: &Input<'_>, text: &str) -> Result<Option<Change>, LayoutError> {
+        // Nothing said: the host does what it does in every layout.
+        let change = self.told(input, text)?;
+        let words = || LayoutError::Refused(format!("{} does not know `{text}`", self.info.id));
+        change.map(Some).ok_or_else(words)
+    }
+
+    fn resize(&self, input: &Input<'_>, at: usize, edges: Edges, by: (i32, i32)) -> Option<Change> {
+        self.resized(input, at, edges, by).ok().flatten()
+    }
+
+    /// The two windows trade places in the tiling order. The script is not asked with every
+    /// movement of the pointer.
+    fn drop_at(&self, input: &Input<'_>, at: usize, to: (i32, i32)) -> Option<Change> {
+        let placement = self.arrange(input).ok()?;
+        let target = placement.rects.iter().position(|rect| {
+            let inside = |at: i32, start: i32, length: u32| {
+                at >= start && i64::from(at) < i64::from(start).saturating_add(i64::from(length))
+            };
+            inside(to.0, rect.x, rect.width) && inside(to.1, rect.y, rect.height)
+        })?;
+        let mut order: Vec<u64> = input.tiles.iter().map(|tile| tile.id).collect();
+        if target == at || at.max(target) >= order.len() {
+            return None;
+        }
+        order.swap(at, target);
+        Some(Change {
+            order: Some(order),
+            memory: Some(input.memory.clone()),
+            ..Change::default()
+        })
     }
 }
 
@@ -212,6 +315,7 @@ fn engine(info: &Info, deadline: &Deadline) -> Engine {
     engine.register_fn("sleep", move |_: FLOAT| none());
     engine.register_fn("timestamp", none);
     rects::register(&mut engine, info);
+    values::register(&mut engine);
     let deadline = Arc::clone(deadline);
     engine.on_progress(move |steps| {
         let over = steps.is_multiple_of(STEPS_PER_LOOK)
@@ -270,7 +374,7 @@ fn call(
 
 /// What the script gets.
 fn context(input: &Input<'_>) -> Map {
-    let int = |number: usize| Dynamic::from_int(INT::try_from(number).unwrap_or(INT::MAX));
+    let int = values::index;
     let tiles: Array = input
         .tiles
         .iter()
@@ -300,24 +404,27 @@ fn context(input: &Input<'_>) -> Map {
         ("master_count", int(params.master_count.into())),
         ("column_count", int(params.column_count.into())),
         ("fill", fill.into()),
+        ("memory", values::to_script(input.memory)),
     ]
     .into_iter()
     .map(|(key, value)| (key.into(), value))
     .collect()
 }
 
-/// The rectangles in `value`: a list, or a map with `rects` and `top`.
+/// The rectangles in `value`: a list, or a map with `rects`, `top` and `memory`.
 fn read_placement(value: Dynamic) -> Result<Placement, String> {
-    let (rects, top) = if value.is_map() {
+    let (rects, top, memory) = if value.is_map() {
         let mut map = value.cast::<Map>();
         let top = map.remove("top").filter(|top| !top.is_unit());
         let top = top
             .map(|top| top.as_int().map_err(|_| "`top` is no whole number"))
             .transpose()?;
         let rects = map.remove("rects").ok_or("the answer has no `rects`")?;
-        (rects, top.and_then(|top| usize::try_from(top).ok()))
+        let memory = map.remove("memory").filter(|memory| !memory.is_unit());
+        let memory = memory.map(values::to_memory).transpose()?;
+        (rects, top.and_then(|top| usize::try_from(top).ok()), memory)
     } else {
-        (value, None)
+        (value, None, None)
     };
     let kind = rects.type_name();
     let rects = rects
@@ -330,11 +437,12 @@ fn read_placement(value: Dynamic) -> Result<Placement, String> {
                 .ok_or_else(|| format!("the list has {kind} where a rectangle is expected"))
         })
         .collect::<Result<_, _>>()?;
-    Ok(Placement {
-        rects,
-        top,
-        memory: None,
-    })
+    Ok(Placement { rects, top, memory })
+}
+
+fn yes(key: &str, value: &Dynamic) -> Result<bool, String> {
+    let yes = value.as_bool();
+    yes.map_err(|kind| format!("`{key}` is {kind}, not true or false"))
 }
 
 /// `plain` with what the script's `info` said.
@@ -378,11 +486,8 @@ fn read_info(plain: Info, said: Dynamic) -> Result<Info, String> {
                     other => return Err(format!("there is no `shares` {other:?}")),
                 });
             }
-            "needs_focus" => {
-                info.needs_focus = value
-                    .as_bool()
-                    .map_err(|kind| format!("`{key}` is {kind}, not true or false"))?;
-            }
+            "needs_focus" => info.needs_focus = yes(&key, &value)?,
+            "memory" => info.has_memory = yes(&key, &value)?,
             other => return Err(format!("`info` has an unknown entry `{other}`")),
         }
     }
@@ -442,6 +547,84 @@ mod tests {
     }
 
     #[test]
+    fn a_script_remembers_and_takes_commands() -> Result<(), Box<dyn std::error::Error>> {
+        fn asked<'a>(tiles: &'a [Tile], params: &'a Params, memory: &'a Memory) -> Input<'a> {
+            Input {
+                area: SCREEN,
+                output: SCREEN,
+                tiles,
+                focused: Some(0),
+                params,
+                memory,
+            }
+        }
+        let hinge = ScriptLayout::new(id(), include_str!("../examples/layouts/hinge.rhai"))?;
+        let tiles = [1, 2].map(Tile::new);
+        let params = Params::default();
+        let mut memory = Memory::default();
+        let first = |memory: &Memory| -> Result<(u32, u32), LayoutError> {
+            let placed = hinge.arrange(&asked(&tiles, &params, memory))?;
+            Ok(placed.rects.first().map_or((0, 0), |r| (r.width, r.height)))
+        };
+        assert_eq!(first(&memory)?, (600, 800));
+        let right = Edges {
+            right: true,
+            ..Edges::default()
+        };
+        let change = hinge.resize(&asked(&tiles, &params, &memory), 0, right, (100, 7));
+        memory = change.and_then(|change| change.memory).ok_or("no border")?;
+        assert_eq!(first(&memory)?, (700, 800));
+        let change = hinge.message(&asked(&tiles, &params, &memory), "turn")?;
+        memory = change
+            .and_then(|change| change.memory)
+            .ok_or("not turned")?;
+        assert_eq!(first(&memory)?, (1000, 560));
+        assert!(
+            hinge
+                .resize(&asked(&tiles, &params, &memory), 0, right, (100, 7))
+                .is_none()
+        );
+        assert!(
+            hinge
+                .message(&asked(&tiles, &params, &memory), "main 0.05")
+                .is_err(),
+            "left to the host"
+        );
+        let change = hinge.drop_at(&asked(&tiles, &params, &memory), 1, (500, 10));
+        assert_eq!(change.and_then(|change| change.order), Some(vec![2, 1]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_script_knows_windows_again() -> Result<(), Box<dyn std::error::Error>> {
+        // The first that was ever there stays on top.
+        let script = "fn info() { #{ memory: true } }
+            fn arrange(ctx) {
+                let old = ctx.memory.old ?? ctx.tiles[0].window;
+                let top = ctx.tiles.index_of(|t| t.window == old);
+                let area = ctx.area;
+                #{ rects: ctx.tiles.map(|t| area), top: top, memory: #{ old: old } }
+            }";
+        let layout = ScriptLayout::new(id(), script)?;
+        let mut memory = Memory::default();
+        for (ids, top) in [(&[5_u64, 6][..], 0), (&[9, 6, 5], 2)] {
+            let tiles: Vec<Tile> = ids.iter().copied().map(Tile::new).collect();
+            let placed = layout.arrange(&Input {
+                area: SCREEN,
+                output: SCREEN,
+                tiles: &tiles,
+                focused: None,
+                params: &Params::default(),
+                memory: &memory,
+            })?;
+            assert_eq!(placed.top, Some(top));
+            memory = placed.memory.ok_or("nothing remembered")?;
+        }
+        assert!(memory.is_about(|id| id == 5));
+        Ok(())
+    }
+
+    #[test]
     fn the_example_in_the_settings_guide_works() -> Result<(), String> {
         let guide = include_str!("../../../docs/CONFIGURATION.md");
         let script = guide
@@ -486,6 +669,15 @@ mod tests {
             ("fn arrange(ctx) { [ctx.area] }", "with 2 windows"),
             ("fn arrange(ctx) { ctx.area.left(\"half\") }", "a number"),
             ("fn arrange(ctx) { loop {} }", "takes too long"),
+            (
+                "fn arrange(ctx) { #{ rects: ctx.area.rows(ctx.tiles), memory: #{} } }",
+                "`memory: true`",
+            ),
+            (
+                "fn arrange(ctx) { ctx.area.rows(ctx.tiles) } fn info() { #{ memory: true } } \
+                 fn message(ctx, text) { #{ memory: 3 } }",
+                "`memory` is i64",
+            ),
             ("fn arrange(ctx) { sleep(1) }", "no clock"),
             ("fn arrange(ctx) { timestamp() }", "no clock"),
             ("fn arrange(ctx) { eval(\"1\") }", "eval"),

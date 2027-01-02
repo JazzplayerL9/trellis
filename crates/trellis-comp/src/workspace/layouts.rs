@@ -239,9 +239,10 @@ impl CompositorCore {
     fn remember(&mut self, place: MemoryPlace, memory: Memory) {
         let windows = &self.windows;
         self.layouts.memory.insert(place, memory);
-        self.layouts
-            .memory
-            .retain(|_, memory| memory.is_about(|id| windows.contains_key(&id)));
+        self.layouts.memory.retain(|_, memory| {
+            // One without windows, of a script, is about the workspace.
+            !memory.is_about(|_| true) || memory.is_about(|id| windows.contains_key(&id))
+        });
     }
 
     /// Whether the layout that the workspace of window `id` has in view remembers where its
@@ -320,13 +321,13 @@ impl CompositorCore {
         self.apply_memory(place, &memory, change.and_then(|change| change.memory))
     }
 
-    /// Gives the layout of window `id`'s workspace a command of its own. `None` if that layout
-    /// remembers nothing and so has none, else whether anything changed.
+    /// Gives the layout of window `id`'s workspace a command of its own. `None` if it
+    /// does not know that command, and so the default is meant, else whether anything changed.
     pub(super) fn tell_layout(&mut self, id: u64, text: &str) -> Option<bool> {
         let (place, asked, memory, _) = self.remembered_for(id)?;
         let request = asked.request(&memory);
         let change = self.layouts.registry.message(place.2, &request, text);
-        let Some(change) = change.ok().flatten() else {
+        let Some(change) = change.ok()? else {
             return Some(false);
         };
         if let Some(order) = change.order {
