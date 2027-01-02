@@ -270,7 +270,8 @@ enabled = true                             # speak replies; choose the voice in 
 | `Ctrl+.` | Stop the reply |
 | `Ctrl+N` | New conversation, and forget the ones before |
 | `Ctrl+O` | The other conversation: go on with the old one after a break, or back to the one before |
-| `Ctrl+C` / `Ctrl+V` | Copy the newest reply / paste |
+| Drag, double or triple click | Select text, a word, a paragraph |
+| `Ctrl+C` / `Ctrl+V` | Copy what is selected, or else the newest reply / paste |
 | `Up` / `Down` | Move, or recall earlier messages |
 | `Page Up` / `Page Down` | Scroll |
 | `Escape` | Close the panel |

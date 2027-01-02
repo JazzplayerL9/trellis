@@ -25,7 +25,9 @@ use rhai::{AST, CallFnOptions, Dynamic, Engine, EvalAltResult, Scope};
 use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
 use trellis_values::Values;
 
-use crate::api::state::{SystemReadings, publish_desktop, publish_machine, state_map};
+use crate::api::state::{
+    BUSY_PROGRAMS, SystemReadings, publish_desktop, publish_machine, state_map,
+};
 use crate::api::ui::node_of;
 use crate::api::{self, ClockPart, Frame, Phase, SharedFrame};
 use crate::error::{Result, RhaiHostError};
@@ -127,6 +129,7 @@ const MAX_CHECK_TIME: std::time::Duration = std::time::Duration::from_secs(5);
 pub struct WidgetScript {
     ast: AST,
     reads_system: bool,
+    reads_programs: bool,
 }
 
 impl WidgetScript {
@@ -134,6 +137,12 @@ impl WidgetScript {
     #[must_use]
     pub const fn reads_system(&self) -> bool {
         self.reads_system
+    }
+
+    /// Whether the script names [`BUSY_PROGRAMS`], so that nothing of it may reach the AI.
+    #[must_use]
+    pub const fn reads_programs(&self) -> bool {
+        self.reads_programs
     }
 
     /// Whether it defines a function `name` taking `args` arguments.
@@ -250,6 +259,7 @@ impl RhaiHost {
         Ok(WidgetScript {
             ast,
             reads_system: script.contains("system"),
+            reads_programs: script.contains(BUSY_PROGRAMS),
         })
     }
 

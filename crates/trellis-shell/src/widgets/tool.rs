@@ -246,11 +246,13 @@ impl Tools {
         let script = self.host.compile(script).map_err(|e| sentence(&e))?;
         let mut sampler = Sampler::default();
         if script.reads_system() {
-            sampler.sample();
+            sampler.sample(false);
         }
+        // The picture goes to the AI, which is not to learn what the user runs.
+        let readings = sampler.readings().clone().with_example_programs();
         let input = WidgetInput {
             storage,
-            ..WidgetInput::new(&self.snapshot, sampler.readings())
+            ..WidgetInput::new(&self.snapshot, &readings)
         };
         let output = self.host.check(&script, &input).map_err(|e| sentence(&e))?;
         let card = Card::at_rest(title, Contents::Tree(output.tree), output.width);

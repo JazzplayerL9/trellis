@@ -39,6 +39,8 @@ pub enum Value {
     Text(String),
     /// A row of measurements, oldest first.
     Series(Vec<f64>),
+    /// A table: each row has its values by name.
+    Rows(Vec<BTreeMap<String, Self>>),
 }
 
 /// How long a value may be believed.

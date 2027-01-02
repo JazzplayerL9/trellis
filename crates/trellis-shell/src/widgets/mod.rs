@@ -50,6 +50,7 @@ pub mod picture;
 pub mod place;
 pub mod preview;
 pub mod previews;
+mod processes;
 pub mod scene;
 mod steady;
 pub mod system;

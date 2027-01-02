@@ -855,3 +855,52 @@ fn what_each_script_takes_is_counted_and_forgotten_with_the_widget() -> TestResu
     assert!(counted(&mut f, "script of Clock").is_some());
     Ok(())
 }
+
+/// Names of running programs say what the user is doing. The AI can read what a widget stores and
+/// why it failed, so neither may carry them.
+#[test]
+fn names_of_running_programs_stay_on_the_screen() -> TestResult {
+    let mut f = Fixture::new("programs")?;
+    let dir = f.dir.clone();
+    let write = |path: &str, text: &str| -> std::io::Result<()> {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap_or(&dir))?;
+        std::fs::write(path, text)
+    };
+    let machine = |ticks: u32| -> std::io::Result<()> {
+        write("proc/stat", &format!("cpu {ticks} 0 0 0 0 0 0 0\n"))?;
+        let stat =
+            format!("7 (private-work) S 1 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 5 0 0 0");
+        write("proc/7/stat", &stat)
+    };
+    machine(100)?;
+    let names = "let n = \"\"; for p in state.system.busy_programs { n += p.name; }";
+    let shown = f.add(
+        "Shown",
+        &format!("{names} fn keep() {{ storage.x = 1; }} ui_label(n)"),
+    )?;
+    let failing = f.add("Failing", &format!("{names} throw n"))?;
+    // It does not say that it wants them, but goes through everything.
+    let sly = f.add(
+        "Sly",
+        "ui_label(`${state.system[\"busy_\" + \"programs\"]}`)",
+    )?;
+    f.run(0);
+    machine(200)?;
+    f.run(5000);
+    assert_eq!(f.text(shown), "private-work");
+    assert!(
+        f.text(failing).contains("private-work"),
+        "the user sees why"
+    );
+    assert_eq!(f.text(sly), "[]");
+    f.click(shown, &button("keep"));
+    let kept = f.desk.store().active()?;
+    for widget in &kept {
+        assert!(widget.storage.is_empty(), "{}", widget.title);
+        let error = widget.error.clone().unwrap_or_default();
+        assert!(!error.contains("private"), "{error}");
+        assert_eq!(widget.id == failing, !error.is_empty(), "{}", widget.title);
+    }
+    Ok(())
+}

@@ -11,9 +11,10 @@ use super::card::CardBox;
 use super::clean::clean_line;
 use super::confirm::Card;
 use super::input_layout::{InputLayout, InputRows};
-use super::layout::{Fill, Fonts, Line, MessageLayout, Tone, plain_lines};
+use super::layout::{Fill, Fonts, Line, MessageLayout, Reads, Tone, plain_lines};
 use super::listen::{Status, banner};
 use super::model::{BLACKOUT_TEXT, Body, ChatModel, Message, Phase, Reply, ReplyState};
+use super::selection::{Copied, Grain, Place, Selection, column_at, text_of, word_at, x_of};
 use super::thread::Next;
 use super::thread_bar::ThreadBar;
 use crate::canvas::Canvas;
@@ -92,6 +93,12 @@ pub struct View {
     page: u32,
     /// A window has the keyboard, not the panel.
     unfocused: bool,
+    /// Where the conversation was drawn last: left and top edge, and below its last row.
+    shown_at: (u32, u32, u32),
+    selection: Option<Selection>,
+    /// By what it grows, and what the press that began it took.
+    grain: Grain,
+    pressed: Option<(Place, Place)>,
 }
 
 impl View {
@@ -159,6 +166,154 @@ impl View {
         false
     }
 
+    /// The message lines with their ids and numbers, from the top.
+    fn numbered(&self) -> impl Iterator<Item = (u64, usize, &Line)> {
+        self.laid.iter().flat_map(|laid| {
+            let lines = laid.layout.sections().flat_map(|section| section.iter());
+            lines.enumerate().map(|(at, line)| (laid.id, at, line))
+        })
+    }
+
+    /// The place in the text nearest to buffer pixel `(x, y)`. `None` without any text.
+    fn place_at(&self, (x, y): (f64, f64), fonts: &Fonts) -> Option<Place> {
+        let (left, top, bottom) = self.shown_at;
+        let page = bottom.saturating_sub(top);
+        let hidden = self.total.saturating_sub(page).saturating_sub(self.scroll);
+        let y = y.clamp(f64::from(top), f64::from(bottom)) - f64::from(top) + f64::from(hidden);
+        let mut below = 0.0;
+        let mut last = None;
+        for (message, at, line) in self.numbered() {
+            below += f64::from(line.height);
+            if matches!(line.reads, Reads::Gap | Reads::Nothing) {
+                continue;
+            }
+            let place = |column| Place {
+                message,
+                line: at,
+                column,
+            };
+            last = Some(place(text_of(line).len()));
+            if y < below {
+                // Above it, in a gap: at its start.
+                let over = y < below - f64::from(line.height);
+                let x = if over { 0.0 } else { x - f64::from(left) };
+                return Some(place(column_at(line, x, fonts)));
+            }
+        }
+        last
+    }
+
+    /// Whether buffer row `y` is in the conversation.
+    #[must_use]
+    pub fn is_text_row(&self, y: f64) -> bool {
+        let (_, top, bottom) = self.shown_at;
+        y >= f64::from(top) && y < f64::from(bottom)
+    }
+
+    /// A press at buffer pixel `at`, the `clicks`-th in quick succession: the selection starts
+    /// there; the second takes the word, the third the paragraph.
+    pub fn select_from(&mut self, at: (f64, f64), clicks: u32, fonts: &Fonts) {
+        self.grain = Grain::of_clicks(clicks);
+        self.pressed = self.place_at(at, fonts).map(|place| self.around(place));
+        self.selection = self
+            .pressed
+            .map(|(anchor, head)| Selection { anchor, head });
+    }
+
+    /// What a press at `place` takes.
+    fn around(&self, place: Place) -> (Place, Place) {
+        match self.grain {
+            Grain::Character => (place, place),
+            Grain::Word => self.word(place),
+            Grain::Paragraph => self.paragraph(place),
+        }
+    }
+
+    fn word(&self, place: Place) -> (Place, Place) {
+        let mut lines = self.numbered();
+        let line = lines.find(|(id, at, _)| (*id, *at) == (place.message, place.line));
+        let (from, to) = line.map_or((0, 0), |(.., line)| word_at(&text_of(line), place.column));
+        let column = |column| Place { column, ..place };
+        (column(from), column(to))
+    }
+
+    /// From the start of the line as it was written to its end.
+    fn paragraph(&self, place: Place) -> (Place, Place) {
+        let (mut from, mut to) = (place, place);
+        for (_, at, line) in self.numbered().filter(|(id, ..)| *id == place.message) {
+            let goes_on = matches!(line.reads, Reads::AfterSpace | Reads::InWord);
+            if at <= place.line && !goes_on {
+                from = Place {
+                    line: at,
+                    column: 0,
+                    ..place
+                };
+            }
+            if at > place.line && !goes_on {
+                break;
+            }
+            if at >= place.line {
+                to = Place {
+                    line: at,
+                    column: text_of(line).len(),
+                    ..place
+                };
+            }
+        }
+        (from, to)
+    }
+
+    /// The pointer went on to buffer pixel `at` with the button down. Above or below the
+    /// conversation it scrolls. Returns whether anything changed.
+    pub fn select_to(&mut self, at: (f64, f64), fonts: &Fonts) -> bool {
+        let before = (self.selection, self.scroll);
+        let (_, top, bottom) = self.shown_at;
+        if at.1 < f64::from(top) {
+            self.scroll_lines(1.0, fonts);
+        } else if at.1 >= f64::from(bottom) {
+            self.scroll_lines(-1.0, fonts);
+        }
+        let here = self.place_at(at, fonts).map(|place| self.around(place));
+        // `update` takes the selection away when its text is gone; then there is none to grow.
+        if let (Some(_), Some((from, to)), Some((start, end))) =
+            (self.selection, self.pressed, here)
+        {
+            // What the press took always stays in it.
+            let (anchor, head) = if start < from {
+                (to, start)
+            } else {
+                (from, end.max(to))
+            };
+            self.selection = Some(Selection { anchor, head });
+        }
+        before != (self.selection, self.scroll)
+    }
+
+    /// Nothing is selected any more.
+    pub const fn select_nothing(&mut self) {
+        self.selection = None;
+    }
+
+    /// The selected text, unless that is nothing.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<String> {
+        let selection = self.selection.filter(|selection| !selection.is_empty())?;
+        let (from, to) = selection.ends();
+        let mut copied = Copied::default();
+        for (message, at, line) in self.numbered() {
+            let here = (message, at);
+            if here < (from.message, from.line) || here > (to.message, to.line) {
+                continue;
+            }
+            let text = text_of(line);
+            let piece = selection
+                .of_line(message, at, text.len())
+                .and_then(|(from, to)| text.get(from..to));
+            copied.add(line.reads, piece.unwrap_or_default());
+        }
+        Some(copied.into_text()).filter(|text| !text.is_empty())
+    }
+
     /// Everything has to be laid out again; the place in the conversation is kept.
     pub fn fonts_changed(&mut self) {
         self.laid_for = (0, 0, 0);
@@ -172,6 +327,8 @@ impl View {
         if again {
             self.laid.clear();
             self.laid_for = key;
+            // Its lines are others now.
+            self.selection = None;
         }
         let mut old = std::mem::take(&mut self.laid).into_iter().peekable();
         for message in messages {
@@ -188,6 +345,11 @@ impl View {
                     .fold(0, |sum: u32, l| sum.saturating_add(l.height));
             }
             self.laid.push(laid);
+        }
+        if let Some(selection) = self.selection
+            && !self.laid.iter().any(|l| l.id == selection.anchor.message)
+        {
+            self.selection = None;
         }
         let total = self
             .laid
@@ -348,22 +510,33 @@ fn paint_conversation(
             y += i64::from(laid.height);
             continue;
         }
+        let mut number = 0_usize;
         for section in laid.layout.sections() {
             let height: i64 = section.iter().map(|l| i64::from(l.height)).sum();
             if y < i64::from(bottom) && y + height > i64::from(top) {
-                paint_section(p, section, y, laid.id, (left, width), (top, bottom));
+                let selected = (view.selection, number);
+                paint_section(
+                    p,
+                    section,
+                    y,
+                    (laid.id, selected),
+                    (left, width),
+                    (top, bottom),
+                );
             }
             y += height;
+            number = number.saturating_add(section.len());
         }
     }
 }
 
-/// The lines of one section, the first at `y`, clipped to `top..bottom`.
+/// The lines of one section of message `id`, the first at `y` and number `first` of the message,
+/// clipped to `top..bottom`.
 fn paint_section(
     p: &mut Painter<'_, '_>,
     lines: &[Line],
     mut y: i64,
-    id: u64,
+    (id, (selection, first)): (u64, (Option<Selection>, usize)),
     (left, width): (u32, u32),
     (top, bottom): (u32, u32),
 ) {
@@ -387,9 +560,20 @@ fn paint_section(
         }
         line_y += height;
     }
-    for line in lines {
+    for (at, line) in lines.iter().enumerate() {
         let below = y + i64::from(line.height);
         if below > i64::from(top) && y < i64::from(bottom) {
+            if let Some(selection) = selection {
+                let number = first.saturating_add(at);
+                let rows = (y.max(i64::from(top)), below.min(i64::from(bottom)));
+                paint_selected(
+                    p,
+                    line,
+                    selection.of_line(id, number, text_of(line).len()),
+                    left,
+                    rows,
+                );
+            }
             p.line(left, y, line);
             if line.copy
                 && let Ok(row) = u32::try_from(y)
@@ -401,6 +585,42 @@ fn paint_section(
         }
         y = below;
     }
+}
+
+/// Marks the bytes `part` of `line` as selected, in the rows `from..to`.
+fn paint_selected(
+    p: &mut Painter<'_, '_>,
+    line: &Line,
+    part: Option<(usize, usize)>,
+    left: u32,
+    (from, to): (i64, i64),
+) {
+    let Some((start, end)) = part else {
+        return;
+    };
+    if matches!(line.reads, Reads::Gap | Reads::Nothing) {
+        return;
+    }
+    let (start, end) = (x_of(line, start, p.fonts), x_of(line, end, p.fonts));
+    if let (Ok(top), Ok(height)) = (u32::try_from(from), u32::try_from(to - from)) {
+        let (x, width) = (left.saturating_add(start), end.saturating_sub(start));
+        p.canvas
+            .fill_rect(x, top, width, height, selected_surface(p.theme));
+    }
+}
+
+/// Behind selected text: a third of the way from the background to the accent.
+fn selected_surface(theme: &ResolvedTheme) -> Color32 {
+    let (back, front) = (theme.background, theme.accent);
+    let mix = |back: u8, front: u8| {
+        let sum = u16::from(back) * 2 + u16::from(front);
+        u8::try_from(sum / 3).unwrap_or(u8::MAX)
+    };
+    Color32::from_rgb(
+        mix(back.r(), front.r()),
+        mix(back.g(), front.g()),
+        mix(back.b(), front.b()),
+    )
 }
 
 fn paint_copy(p: &mut Painter<'_, '_>, right: u32, top: u32, height: u32, id: u64) {
@@ -631,6 +851,7 @@ pub fn render(
     let pad = fonts.px(14);
     let column = width.saturating_sub(pad.saturating_mul(2));
     if model.blackout() {
+        view.selection = None;
         // The conversation may be about what the user is hiding, so it is not shown either.
         paint_header(&mut p, model, width);
         let mut y = i64::from(header_height(fonts).saturating_add(fonts.px(26)));
@@ -688,6 +909,7 @@ pub fn render(
             y += i64::from(line.height);
         }
     }
+    view.shown_at = (pad, top, bottom);
     paint_conversation(&mut p, view, (pad, column), (top, bottom));
     let copies = std::mem::take(&mut p.areas);
     // Drawn over the conversation, to cover lines cut by their edges.
@@ -1266,6 +1488,118 @@ mod tests {
         rig.draw();
         assert!(rig.view.shows(first) && !rig.view.shows(last));
         assert!(!rig.view.shows(999), "no such message");
+        Ok(())
+    }
+
+    /// Where the first line with `word` was drawn: its left edge and its middle row.
+    fn spot(rig: &Rig, word: &str) -> Option<(f64, f64)> {
+        let (left, top, bottom) = rig.view.shown_at;
+        let page = bottom.saturating_sub(top);
+        let hidden = rig.view.total.saturating_sub(page) - rig.view.scroll;
+        let mut y = f64::from(top) - f64::from(hidden);
+        for (.., line) in rig.view.numbered() {
+            let text = text_of(line);
+            if let Some(at) = text.find(word) {
+                let x = left.saturating_add(x_of(line, at, &rig.fonts));
+                return Some((f64::from(x), y + f64::from(line.height) / 2.0));
+            }
+            y += f64::from(line.height);
+        }
+        None
+    }
+
+    fn at(rig: &Rig, word: &str) -> (f64, f64) {
+        spot(rig, word).unwrap_or_default()
+    }
+
+    #[test]
+    fn dragging_over_text_selects_it_as_it_was_written() -> Result<(), TextError> {
+        for scale in [1, 2] {
+            let mut rig = Rig::new(scale)?;
+            let long = "alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima \
+                        mike november oscar papa quebec romeo sierra tango uniform victor";
+            rig.exchange(&format!(
+                "{long}\n\n- first\n- second\n\n```\nlet a = 1;\n  b();\n```"
+            ));
+            rig.draw();
+            let marked = selected_surface(&rig.theme);
+            assert_eq!(rig.count(marked, (0, H * scale)), 0);
+            assert_eq!(rig.view.selected_text(), None);
+
+            rig.view.select_from(at(&rig, "bravo"), 1, &rig.fonts);
+            assert_eq!(rig.view.selected_text(), None, "a click takes nothing");
+            assert!(rig.view.select_to(at(&rig, "victor"), &rig.fonts));
+            let wrapped = rig.view.selected_text().unwrap_or_default();
+            assert_eq!(wrapped.as_str(), &long[6..long.len() - 6], "on one line");
+            rig.draw();
+            assert!(rig.count(marked, (0, H * scale)) > 500);
+
+            // The other way round, over blocks of different kinds.
+            rig.view.select_from(at(&rig, "b();"), 1, &rig.fonts);
+            rig.view.select_to(at(&rig, "victor"), &rig.fonts);
+            let text = rig.view.selected_text().unwrap_or_default();
+            assert!(text.starts_with("victor\n\n"), "{text:?}");
+            assert!(text.contains(" first\n"), "{text:?}");
+            assert!(text.ends_with(" second\n\nlet a = 1;\n  "), "{text:?}");
+
+            rig.view.select_from(at(&rig, "foxtrot"), 2, &rig.fonts);
+            assert_eq!(rig.view.selected_text().as_deref(), Some("foxtrot"));
+            // Dragging goes on by words, and a twitch takes nothing away.
+            let (x, y) = at(&rig, "foxtrot");
+            rig.view.select_to((x + 3.0, y), &rig.fonts);
+            assert_eq!(rig.view.selected_text().as_deref(), Some("foxtrot"));
+            let (x, y) = at(&rig, "bravo");
+            rig.view.select_to((x + 3.0, y), &rig.fonts);
+            let text = rig.view.selected_text();
+            assert_eq!(text.as_deref(), Some("bravo charlie delta echo foxtrot"));
+            rig.view.select_from(at(&rig, "oscar"), 3, &rig.fonts);
+            assert_eq!(rig.view.selected_text().as_deref(), Some(long));
+            rig.view.select_nothing();
+            assert_eq!(rig.view.selected_text(), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_selection_goes_with_what_it_was_made_in() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        rig.exchange("one two three");
+        rig.draw();
+        rig.view.select_from(at(&rig, "two"), 2, &rig.fonts);
+        rig.exchange("more");
+        rig.draw();
+        assert_eq!(rig.view.selected_text().as_deref(), Some("two"), "it stays");
+        // Hidden while a proposal waits: nothing of it can be copied.
+        rig.view.select_from(at(&rig, "more"), 2, &rig.fonts);
+        rig.model.set_reply_hidden(true);
+        rig.draw();
+        assert!(
+            !rig.view
+                .selected_text()
+                .unwrap_or_default()
+                .contains("more")
+        );
+        rig.model.set_reply_hidden(false);
+        rig.view.fonts_changed();
+        rig.draw();
+        assert_eq!(rig.view.selected_text(), None, "other lines now");
+        Ok(())
+    }
+
+    #[test]
+    fn dragging_past_the_edge_scrolls() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        rig.exchange(&"line\n\n".repeat(60));
+        rig.draw();
+        rig.view.select_from((40.0, 300.0), 1, &rig.fonts);
+        let before = rig.view.scroll();
+        assert!(rig.view.select_to((40.0, 0.0), &rig.fonts));
+        assert!(rig.view.scroll() > before);
+        assert!(
+            rig.view
+                .selected_text()
+                .is_some_and(|text| text.contains("line\n\nline"))
+        );
         Ok(())
     }
 

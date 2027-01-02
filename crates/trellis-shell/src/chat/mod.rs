@@ -18,6 +18,7 @@
 //! | `handlers` | Wayland protocol events |
 //! | [`control`] | one instance per display, the signal socket |
 //! | [`model`] | the conversation and its rules |
+//! | [`selection`] | selecting text with the mouse, to copy it |
 //! | [`editor`], [`keys`], [`keyboard`] | the message box, key bindings, xkb and repeat |
 //! | [`clean`], [`markdown`], [`layout`], [`render`] | from untrusted text to pixels |
 //! | [`runner`], [`group`] | running and stopping `trellis-ai` with everything it started |
@@ -74,6 +75,7 @@ mod quiet;
 pub mod render;
 pub mod resident;
 pub mod runner;
+pub mod selection;
 pub mod sentences;
 mod settings;
 pub mod thread;
