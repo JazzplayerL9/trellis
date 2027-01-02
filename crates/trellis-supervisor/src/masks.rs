@@ -23,7 +23,7 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use trellis_proto::private_windows::is_private_process;
-use trellis_proto::secrets::looks_like_secret;
+use trellis_proto::secrets::{Secret, looks_like_secret};
 
 /// Where the files of people are.
 const PERSONAL_FOLDERS: [&str; 6] = ["~/", "/home/", "/root/", "/run/media/", "/media/", "/mnt/"];
@@ -81,7 +81,7 @@ const TELLING: [&str; 16] = [
     "ssid",
     "wifi",
     "wi-fi",
-    "wlan",
+    "policy: set",
     "to network",
     "network '",
     "connection '",
@@ -184,7 +184,7 @@ impl Masks {
                 rest = rest.get(first.len_utf8()..).unwrap_or_default();
                 continue;
             }
-            let (word, after) = self.replaced(rest, &masked)?;
+            let (word, after) = self.replaced(rest, &masked);
             masked.push_str(&word);
             rest = after;
         }
@@ -204,7 +204,8 @@ impl Masks {
             .map(|c| if between(c) { ' ' } else { c })
             .collect();
         looks_like_secret(text).is_some()
-            || looks_like_secret(&apart).is_some()
+            // A date and a time without what is between them look like the number of a card.
+            || looks_like_secret(&apart).is_some_and(|kind| kind != Secret::Card)
             || text.split(|c: char| !is_base64(c)).any(is_key_line)
             || TELLING.iter().any(|word| lower.contains(word))
             || lower.split(parts).any(of_private)
@@ -218,8 +219,8 @@ impl Masks {
     }
 
     /// What stands for the word `rest` begins with, and what comes after it. `before` is the
-    /// line up to there. `None` if it cannot be told where something personal ends.
-    fn replaced<'a>(&self, rest: &'a str, before: &str) -> Option<(String, &'a str)> {
+    /// line up to there.
+    fn replaced<'a>(&self, rest: &'a str, before: &str) -> (String, &'a str) {
         let up_to = |end: fn(char) -> bool| rest.split_at(rest.find(end).unwrap_or(rest.len()));
         let (_, after_spaced) = up_to(char::is_whitespace);
         let (word, after) = up_to(|c| c.is_whitespace() || BETWEEN.contains(c));
@@ -227,7 +228,7 @@ impl Masks {
             // With all that is asked there, which has signs of its own in it.
             let scheme = word.get(..at).unwrap_or_default();
             let scheme = self.without_names(scheme);
-            return Some((format!("{scheme}://<address>"), after_spaced));
+            return (format!("{scheme}://<address>"), after_spaced);
         }
         let personal = PERSONAL_FOLDERS
             .into_iter()
@@ -241,25 +242,23 @@ impl Masks {
             .min();
         if let Some(at) = personal {
             let front = self.without_names(word.get(..at).unwrap_or_default());
-            // It may have spaces: the quotation mark ends it, or the colon before what went wrong.
+            // It may have spaces: the quotation mark ends it, or the colon before what went wrong,
+            // or else the line.
             let quoted = before
                 .chars()
                 .next_back()
                 .filter(|quote| matches!(quote, '"' | '\'' | '`'))
                 .and_then(|quote| rest.find(quote));
-            let after = match quoted.or_else(|| rest.find(": ")) {
-                Some(end) => rest.get(end..)?,
-                None if after_spaced.contains('/') => return None,
-                None => after_spaced,
-            };
-            return Some((format!("{front}~/..."), after));
+            let end = quoted.or_else(|| rest.find(": "));
+            let after = end.and_then(|end| rest.get(end..)).unwrap_or_default();
+            return (format!("{front}~/..."), after);
         }
         let bare = word.trim_end_matches(['.', ':', '!', '?']);
         let end = word.get(bare.len()..).unwrap_or_default();
         let before = before.to_ascii_lowercase();
         let called = BEFORE_HOSTS.iter().any(|word| before.ends_with(word));
         if is_address(bare) || (called && bare.contains('.') && !bare.starts_with('/')) {
-            return Some((format!("<address>{end}"), after));
+            return (format!("<address>{end}"), after);
         }
         let id = |part: &str| {
             if is_id(part) {
@@ -275,7 +274,7 @@ impl Masks {
             masked.push_str(&id(whole));
             masked.push_str(part.get(whole.len()..).unwrap_or_default());
         }
-        Some((self.without_names(&masked) + end, after))
+        (self.without_names(&masked) + end, after)
     }
 
     /// `text` with `<name>` for each name that stands there as a word of its own.
@@ -433,15 +432,21 @@ mod tests {
                 "open /home/robin/My Taxes/a b.ods: gone",
                 "open ~/...: gone",
             ),
-            ("open ~/Taxes/a.ods failed", "open ~/... failed"),
-            ("open ${HOME}/a and not $HOME", "open ~/... and not ~/..."),
+            (
+                "2026-12-31 23:59:59,123 INFO up",
+                "2026-12-31 23:59:59,123 INFO up",
+            ),
+            ("wlan0: carrier lost", "wlan0: carrier lost"),
+            ("copy /home/robin/My Taxes to /srv/all", "copy ~/..."),
+            ("open ~/Taxes/a b.ods failed", "open ~/..."),
+            ("open ${HOME}/a and not $HOME", "open ~/..."),
             ("cannot resolve nas.fritz.box", "cannot resolve <address>"),
             ("connect to mail.acme.health:993", "connect to <address>"),
-            ("dir=/data/people/robin, next", "dir=~/... next"),
+            ("dir=/data/people/robin, next", "dir=~/..."),
             ("home is /data/people/robin", "home is ~/..."),
             (
                 "backup to /run/media/robin/Backup failed",
-                "backup to ~/... failed",
+                "backup to ~/...",
             ),
             (
                 "GET https://bank.example/a?user=5&b=[1] failed",
@@ -512,7 +517,6 @@ mod tests {
             "env: PGPASSWORD=hunter2",
             "psk=\"correct horse battery\"",
             "policy: set 'Our House' (wlan0) as default",
-            "copy /home/robin/My Taxes to /srv/all",
             "wlan0: associated, SSID 'Our House'",
             "keepassxc: database /x/y.kdbx opened",
             "started (keepassxc) again",

@@ -126,7 +126,7 @@ impl ServiceReader {
             return Reading::default();
         };
         Reading {
-            lines: excerpt(&text, &service.shown, &Masks::here(private)),
+            lines: excerpt(&text, service, &Masks::here(private)),
             ..Reading::default()
         }
     }
@@ -247,8 +247,9 @@ fn is_of_private(entry: &Value, masks: &Masks) -> bool {
     })
 }
 
-/// The card's lines from what `journalctl` printed.
-fn excerpt(json: &str, shown: &str, masks: &Masks) -> Vec<String> {
+/// The card's lines from what `journalctl` printed of `service`.
+fn excerpt(json: &str, service: &Service, masks: &Masks) -> Vec<String> {
+    let shown = &service.shown;
     let mut lines: Vec<String> = Vec::new();
     let mut left_out = 0_usize;
     let mut last: Option<(String, usize)> = None;
@@ -263,6 +264,8 @@ fn excerpt(json: &str, shown: &str, masks: &Masks) -> Vec<String> {
             left_out += 1;
             continue;
         };
+        // systemd begins its lines with the whole name, also where the list has only a part.
+        let message = message.replace(&service.unit, shown);
         let (begins, ends) = (message.contains("-----BEGIN"), message.contains("-----END"));
         if ends && !begins && !in_key {
             // It began before what was read.
@@ -367,6 +370,14 @@ mod tests {
                         InactiveEnterTimestamp=@400\n\n\
                         Id=--version x.service\nResult=exit-code\n";
 
+    fn named(unit: &str) -> Service {
+        Service {
+            unit: unit.to_owned(),
+            users: false,
+            shown: unit.to_owned(),
+        }
+    }
+
     #[test]
     fn the_list_has_numbers_and_one_line_for_each_kind() {
         let all: Vec<_> = SHOW.split("\n\n").filter_map(failed).collect();
@@ -392,7 +403,7 @@ mod tests {
 
     #[test]
     fn no_log_of_a_private_program_can_be_asked_for() {
-        let named = |unit: &str| {
+        let listed = |unit: &str| {
             let unit = failed(&format!("Id={unit}\nResult=exit-code\n"));
             let all: Vec<_> = unit.into_iter().map(|one| (one, true)).collect();
             list(&all, 1000, &Masks::default())
@@ -403,11 +414,11 @@ mod tests {
             "app-bitwarden-9f3c.scope",
             "dbus-:1.2-org.freedesktop.secrets@0.service",
         ] {
-            let reading = named(unit);
+            let reading = listed(unit);
             assert!(reading.services.is_empty(), "{unit}: {reading:?}");
             assert_eq!(reading.lines, ["No service that can be told has failed"]);
         }
-        let reading = named(r"run-media-robin-Tax\x20Backup.mount");
+        let reading = listed(r"run-media-robin-Tax\x20Backup.mount");
         assert!(
             reading
                 .lines
@@ -415,8 +426,15 @@ mod tests {
                 .all(|line| line.starts_with("1: <a mount>: ")),
             "{reading:?}"
         );
+        let mount = Service {
+            shown: "<a mount>".to_owned(),
+            ..named(r"run-media-robin-Tax\x20Backup.mount")
+        };
+        let entry = serde_json::json!({ "MESSAGE": format!("{}: Failed.", mount.unit) });
+        let lines = excerpt(&entry.to_string(), &mount, &Masks::default()).join("\n");
+        assert!(lines.ends_with("<a mount>: Failed."), "{lines}");
         let entry = r#"{"MESSAGE":"Entry 'Bank' was modified","_COMM":"keepassxc"}"#;
-        let lines = excerpt(entry, "sync.service", &Masks::default());
+        let lines = excerpt(entry, &named("sync.service"), &Masks::default());
         assert!(!lines.join("\n").contains("Bank"), "{lines:?}");
     }
 
@@ -426,7 +444,7 @@ mod tests {
             let log = messages.iter();
             let log = log.map(|text| serde_json::json!({ "MESSAGE": text }).to_string());
             let log: Vec<String> = log.collect();
-            excerpt(&log.join("\n"), "x.service", &Masks::default()).join("\n")
+            excerpt(&log.join("\n"), &named("x.service"), &Masks::default()).join("\n")
         };
         let text = told(&[
             "one",
@@ -460,7 +478,7 @@ mod tests {
         log.push(entry("again"));
         log.push(r#"{"MESSAGE":[104,105,27],"__REALTIME_TIMESTAMP":"1000000"}"#.to_owned());
         log.push(r#"{"MESSAGE":null}"#.to_owned());
-        let lines = excerpt(&log.join("\n"), "mail.service", &Masks::default());
+        let lines = excerpt(&log.join("\n"), &named("mail.service"), &Masks::default());
         assert_eq!(lines.len(), MAX_LINES);
         assert!(lines.iter().all(|line| line.len() <= MAX_LINE_BYTES));
         let text = lines.join("\n");
@@ -476,7 +494,7 @@ mod tests {
         for part in ["hunter2", "PRIVATE", "abc", "line 3\n"] {
             assert!(!text.contains(part), "{part} in {text}");
         }
-        let empty = excerpt("", "mail.service", &Masks::default());
+        let empty = excerpt("", &named("mail.service"), &Masks::default());
         assert_eq!(empty.len(), 1);
     }
 }
