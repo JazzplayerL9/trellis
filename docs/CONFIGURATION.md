@@ -332,6 +332,8 @@ them by the program's name. If a program is not installed, a notification says s
 
 ```toml
 [input]
+xkb_layout = ""                 # "us", "us(dvorak)", "us, de"; empty: the system's
+xkb_options = ""                # "ctrl:nocaps", "grp:alt_shift_toggle"; empty: the system's
 repeat_rate = 25                # keys per second, 1 to 200
 repeat_delay_ms = 400           # 100 to 2000
 touchpad_tap_to_click = true
@@ -341,6 +343,19 @@ focus_follows_mouse = true
 power_button_menu = true        # false: the power button shuts down at once, as without Trellis
 drag_snap_px = 10               # how near a moved window sticks to an edge, 0 (never) to 100
 ```
+
+### Keyboard layouts
+
+`xkb_layout` names up to four layouts, each with its variant in brackets. Without one Trellis takes what
+the system was set to (`localectl`, or `/etc/default/keyboard` on Debian and Ubuntu). A change counts at
+once. `localectl list-x11-keymap-layouts` and `localectl list-x11-keymap-variants us` show what there is.
+
+With several layouts, name a way to switch in `xkb_options`, such as `grp:alt_shift_toggle` or
+`grp:caps_toggle`. `grp:win_space_toggle` does nothing: `Super+Space` is a shortcut of Trellis already.
+
+Shortcuts follow the letters of the layout in use: `Super+F` is the key that types F. Digits keep their
+place in the top row. Letters that are not Latin count as those of the next layout in the list that has
+Latin ones, or else as the US letter in the same place.
 
 ### Moving and resizing with the mouse
 
@@ -1399,7 +1414,6 @@ These keys are accepted, but nothing uses them:
 
 | Key | Today |
 | :-- | :-- |
-| `input.xkb_layout` | The keyboard layout comes from the `XKB_DEFAULT_*` environment variables, else US. Trellis's own key bindings always use US key positions. |
 | `input.three_finger_tag_swipe` | There are no touchpad gestures. |
 
 ## Diagnostics

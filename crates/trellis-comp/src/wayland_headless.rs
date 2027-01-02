@@ -171,6 +171,7 @@ mod idle_inhibit;
 mod kept_title;
 mod key_sheet;
 mod keyboard_focus;
+mod keyboard_layout;
 mod layer_shell;
 mod layout_folder;
 mod layout_txn;
@@ -480,6 +481,7 @@ pub struct HeadlessWaylandState {
     window_keys: window_keys::WindowKeyState,
     /// The keyboard shortcuts in effect.
     shortcuts: key_sheet::Shortcuts,
+    keyboard_layout: keyboard_layout::KeyboardLayout,
     /// The lock we confirmed with `locked`; only it may end the session lock.
     confirmed_lock: Option<ConfirmedSessionLock>,
     /// Whether at least one lock surface has committed a frame during the active lock.
@@ -573,6 +575,7 @@ impl HeadlessWaylandState {
 
         Ok(Self {
             shortcuts: key_sheet::Shortcuts::of(&core),
+            keyboard_layout: keyboard_layout::KeyboardLayout::default(),
             core,
             display_handle: dh.clone(),
             widget_program: private_windows::widget_program(),
@@ -838,6 +841,7 @@ impl HeadlessWaylandState {
         self.ask_for_light();
         self.night_light.look_again();
         self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
+        self.follow_keyboard_settings();
         self.idle_tracker.lock_triggered = false;
         self.idle_tracker.last_input_activity = Instant::now();
         self.push_all_toplevel_configures();
@@ -3167,7 +3171,9 @@ impl HeadlessWaylandServer {
         let display: Display<HeadlessWaylandState> =
             Display::new().map_err(|err| HeadlessError::WaylandInit(err.to_string()))?;
         let dh = display.handle();
-        let state = HeadlessWaylandState::new(&dh, config, phys_width, phys_height, output_scale)?;
+        let mut state =
+            HeadlessWaylandState::new(&dh, config, phys_width, phys_height, output_scale)?;
+        state.follow_keyboard_settings();
         let (logical_w, logical_h) = state.output_size();
 
         info!(
@@ -4076,6 +4082,12 @@ impl HeadlessWaylandServer {
         self.deferred_launches = waiting;
     }
 
+    /// Tells the user what they should know and nobody has told them.
+    fn tell_news(&mut self) {
+        self.tell_what_did_not_come_back();
+        self.tell_unknown_layout();
+    }
+
     /// After a reload: names the windows that are still missing when their time is up.
     fn tell_what_did_not_come_back(&mut self) {
         if self.spawns_frozen || !self.deferred_launches.is_empty() {
@@ -4653,7 +4665,7 @@ impl HeadlessWaylandServer {
             }
         }
         self.run_ready_deferred_launches();
-        self.tell_what_did_not_come_back();
+        self.tell_news();
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {

@@ -1376,7 +1376,8 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 return;
             }
 
-            if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
+            let key = state.server.us_key_of(evdev);
+            if let Some((mods, sym)) = state.keys.handle_evdev(key, pressed)
                 && let Ok(Some(outcome)) = state.server.key_chord(mods, sym, xkb_keycode)
             {
                 if outcome == ActionOutcome::ReloadRequested {
@@ -1565,6 +1566,7 @@ fn initialize_wayland_for_drm(
         )?,
     };
 
+    server.follow_system_keyboard();
     let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
     server.enable_dmabuf(main_device, &dmabuf_formats);
     // Before any program can connect.

@@ -104,6 +104,7 @@ pub fn run_nested_winit(
         init_h,
     )?;
 
+    server.follow_system_keyboard();
     if let Some(dir) = crate::wayland_headless::user_layout_folder() {
         server.enable_layout_folder(dir);
     }
@@ -196,7 +197,7 @@ fn handle_nested_input(
             let evdev = xkb_keycode.saturating_sub(8);
             let key_state = event.state();
             let pressed = key_state == KeyState::Pressed;
-            if let Some((raw_mods, sym)) = keys.handle_evdev(evdev, pressed) {
+            if let Some((raw_mods, sym)) = keys.handle_evdev(server.us_key_of(evdev), pressed) {
                 let effective_mods = match mod_key {
                     NestedModKey::Alt => raw_mods.map_alt_to_super(),
                     NestedModKey::Super => raw_mods,

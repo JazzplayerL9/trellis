@@ -16,6 +16,7 @@ use crate::ai_actions::AiActionsConfig;
 pub use crate::clipboard_config::ClipboardConfig;
 use crate::daylight::DaylightConfig;
 use crate::error::ProtoError;
+use crate::keyboard::KeyboardLayouts;
 pub use crate::launcher_config::{
     DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
     MAX_LAUNCHER_ARGS, MAX_LAUNCHER_LINES,
@@ -864,9 +865,12 @@ pub enum TouchpadClickMethod {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
-    /// XKB layout string (e.g., `"us"` or `"us,de"`). Not used yet: the compositor takes the
-    /// layout from the `XKB_DEFAULT_*` environment variables.
+    /// Keyboard layouts, each with its variant in brackets: `"us"`, `"us(dvorak), de"`; four at
+    /// most. Empty: the system's (see [`crate::keyboard`]).
     pub xkb_layout: String,
+    /// XKB options, such as `"ctrl:nocaps"` or, to switch between layouts,
+    /// `"grp:alt_shift_toggle"`. Empty: the system's.
+    pub xkb_options: String,
     /// Key repeat rate in keys per second (`1..=200`).
     pub repeat_rate: u16,
     /// Key repeat initial delay in milliseconds (`100..=2000`).
@@ -892,7 +896,8 @@ pub struct InputConfig {
 impl Default for InputConfig {
     fn default() -> Self {
         Self {
-            xkb_layout: "us".to_owned(),
+            xkb_layout: String::new(),
+            xkb_options: String::new(),
             repeat_rate: 25,
             repeat_delay_ms: 400,
             touchpad_tap_to_click: true,
@@ -910,14 +915,15 @@ impl InputConfig {
     /// Validates keyboard layout presence and repeat bounds.
     ///
     /// # Errors
-    /// Returns [`ProtoError::Validation`] if `xkb_layout` is empty or repeat timings are invalid.
+    /// Returns [`ProtoError::Validation`] if a layout or option cannot be one, or repeat timings
+    /// are invalid.
     pub fn validate(&self) -> Result<(), ProtoError> {
-        if self.xkb_layout.trim().is_empty() {
-            return Err(ProtoError::Validation {
-                field: "input.xkb_layout".to_owned(),
-                reason: "xkb_layout cannot be empty".to_owned(),
-            });
-        }
+        KeyboardLayouts::parse(&self.xkb_layout, &self.xkb_options).map_err(|why| {
+            ProtoError::Validation {
+                field: "input.xkb_layout or input.xkb_options".to_owned(),
+                reason: why,
+            }
+        })?;
         if self.repeat_rate == 0 || self.repeat_rate > 200 {
             return Err(ProtoError::Validation {
                 field: "input.repeat_rate".to_owned(),
@@ -2141,7 +2147,7 @@ mod tests {
         assert!(c.validate().is_ok());
 
         let mut c = TrellisConfig::default();
-        c.input.xkb_layout = " ".to_owned();
+        c.input.xkb_layout = "us(".to_owned();
         assert!(c.validate().is_err());
 
         let mut c = TrellisConfig::default();

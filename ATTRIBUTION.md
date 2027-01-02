@@ -776,6 +776,7 @@ Each is described in the `//!` docs of its module. No code was copied.
 | **systemd-oomd**, **atop** | LGPL-2.1-or-later, GPL-2.0-or-later *(behaviour only, from their documentation; zero code copied)* | `trellis_supervisor::stalls`: deciding by the kernel's pressure figures; keeping what was busy at the time. |
 | **sway** (`cursor_warp_to_container`) | MIT *(behaviour only; zero code copied)* | `wayland_headless::window_keys`: the pointer goes to the middle of a window chosen with a key, unless it is over it. |
 | **sway** (`config.in`, `swaynag`) | MIT *(behaviour only; zero code copied)* | `wayland_headless::power_menu`: `Super+Shift+E` asks before it logs out. |
+| **niri** (`src/input/mod.rs`) and **sway** (`sway/input/keyboard.c`) | GPL-3.0-or-later / MIT *(behavior only; zero code copied)* | Shortcuts follow the letter in the layout in use, and a layout without Latin letters falls back to another one that has them (`trellis-comp::wayland_headless::keyboard_layout`). |
 | **Anvil** and **niri** | MIT; GPL-3.0-or-later *(behaviour only; zero code copied)* | `wayland_headless::popup_place`: the screen is the room a menu is fitted into. Smithay computes the place, in the order xdg-shell sets. |
 | **KDE** and **GNOME** session saving, **i3** (`i3-save-tree`) | GPL; BSD-3-Clause *(behaviour only; zero code copied)* | `scenes::save`: read and compared, for making a scene of what is open. |
 | **Obsidian** and **Logseq** | proprietary; AGPL-3.0 *(behaviour only; zero code copied)* | `notes_file`: notes are plain Markdown in the user's own folder. |

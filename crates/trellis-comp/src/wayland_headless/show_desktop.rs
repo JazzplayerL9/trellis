@@ -111,7 +111,7 @@ impl HeadlessWaylandState {
     /// letter may be tapped again. With `Alt` standing in for `Super` (`--nested`), it does here
     /// too.
     pub(super) fn hold_sees_release(&mut self, xkb_keycode: u32) {
-        let evdev = xkb_keycode.saturating_sub(8);
+        let evdev = self.us_key_of(xkb_keycode.saturating_sub(8));
         if let Some(modifier) = evdev_to_modifier(evdev) {
             let modifier = if self.alt_is_super() {
                 modifier.map_alt_to_super()

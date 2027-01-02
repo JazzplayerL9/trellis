@@ -87,6 +87,7 @@ pub mod error;
 pub mod file_change;
 pub mod ipc;
 pub mod key_sheet;
+pub mod keyboard;
 pub mod keys;
 pub mod known_apps;
 pub mod launcher_config;
