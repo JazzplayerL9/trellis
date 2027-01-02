@@ -835,7 +835,7 @@ accents or symbols in its names, only you can start.
 
 ```toml
 [ai]
-providers = ["claude", "gemini", "local"]    # tried in this order
+providers = ["claude", "local"]  # tried in this order; "gemini" only if you add it
 idle_minutes = 30               # then the next question starts a new conversation; 0 = never
 
 [ai.claude]
@@ -857,7 +857,8 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
 - **Providers.** `claude` runs the Claude Code program (`claude`), `gemini` the Antigravity
   program (`agy`), and `local` talks to a server you start yourself, such as llama.cpp's
   `llama-server`. The next one is tried only if one is not installed, not running, signed out or
-  out of quota before it has said anything. If you want nothing sent to a cloud service, use
+  out of quota before it has said anything. Nobody else is asked: a question for Claude goes to
+  Google only if you put `gemini` in the list yourself. If you want nothing sent to a cloud service, use
   `providers = ["local"]` with an endpoint on this computer.
 - **A new conversation after a break.** After `idle_minutes` (at most 1440) without a question or
   an answer, the next question starts a new conversation. The time counts sleep, and goes on

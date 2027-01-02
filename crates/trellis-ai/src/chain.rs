@@ -9,6 +9,9 @@
 //!   blackout (or the lock, or not being able to tell) ends the running provider and the whole
 //!   chain, and is never a reason to fall through to the next provider (the local one
 //!   included, even though it never leaves the machine).
+//! * Only providers in the user's list are asked. The list they get without writing one has a
+//!   single company in it ([`AiProvider::DEFAULT_ORDER`]), so a question never moves on to
+//!   another company unasked.
 //! * Each skip is reported with its reason, so the caller can say why an answer came from
 //!   where it did.
 //!
@@ -59,7 +62,7 @@ pub enum ChainError {
     #[error("{0}")]
     Paused(#[from] Paused),
     /// Every provider was unavailable.
-    #[error("no AI provider is available ({})", describe(.0))]
+    #[error("no AI provider is available ({}). Who may be asked is set by `providers` under `[ai]` in trellis.toml", describe(.0))]
     NoneAvailable(Vec<(AiProvider, String)>),
     /// The provider that was answering failed.
     #[error("{provider} failed: {reason}")]
@@ -317,7 +320,11 @@ mod tests {
         );
         assert_eq!(
             ask_chain(&[], &store, "q", &clear(), &mut log).map_err(|e| e.to_string()),
-            Err("no AI provider is available (none configured)".to_owned())
+            Err(
+                "no AI provider is available (none configured). Who may be asked is set by \
+                 `providers` under `[ai]` in trellis.toml"
+                    .to_owned()
+            )
         );
     }
 

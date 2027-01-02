@@ -1356,8 +1356,12 @@ pub enum AiProvider {
 }
 
 impl AiProvider {
-    /// Every provider, in the default fallback order.
+    /// Every provider.
     pub const ALL: [Self; 3] = [Self::Claude, Self::Gemini, Self::Local];
+
+    /// Who is asked, in order, if the user names nobody: one company, then this computer. A
+    /// second company would get questions meant for the first without the user having chosen it.
+    pub const DEFAULT_ORDER: [Self; 2] = [Self::Claude, Self::Local];
 
     /// The name used in config files and on the command line (`claude`, `gemini`, `local`).
     #[must_use]
@@ -1418,7 +1422,8 @@ pub const MAX_AI_IDLE_MINUTES: u16 = 24 * 60;
 /// `providers` is the fallback chain: `trellis-ai ask` tries them in order and moves on only
 /// while one is *unavailable* (not installed, not running, signed out or out of quota) before
 /// it has said anything, so the user never gets two answers. `trellis-ai ask --provider NAME`
-/// overrides the chain for one ask.
+/// overrides the chain for one ask. Nobody outside the list is ever asked, and a second company
+/// is in it only if the user wrote it there ([`AiProvider::DEFAULT_ORDER`]).
 ///
 /// ```toml
 /// [ai]
@@ -1460,7 +1465,7 @@ pub struct AiConfig {
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
-            providers: AiProvider::ALL.to_vec(),
+            providers: AiProvider::DEFAULT_ORDER.to_vec(),
             idle_minutes: 30,
             claude: ClaudeAiConfig::default(),
             gemini: AiModelConfig::default(),
@@ -2499,7 +2504,8 @@ mod tests {
         let cfg = TrellisConfig::parse_and_validate("")?;
         assert_eq!(
             cfg.ai.providers,
-            [AiProvider::Claude, AiProvider::Gemini, AiProvider::Local]
+            [AiProvider::Claude, AiProvider::Local],
+            "no second company unasked"
         );
         assert_eq!(cfg.ai.local.endpoint, "http://127.0.0.1:8080");
         assert_eq!(cfg.ai.local.max_tool_rounds, 8);
