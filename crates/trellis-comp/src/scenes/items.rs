@@ -26,7 +26,7 @@ use super::{SceneServer, Told, place_for, short};
 use crate::open_document;
 use crate::tags::TagMask;
 use crate::wayland_headless::HeadlessWaylandServer;
-use crate::wayland_headless::scene_windows::Wanted;
+use crate::wayland_headless::scene_windows::{Wanted, item_id};
 
 impl SceneServer {
     /// Opens `item` of `scene` on `place`, unless it is open.
@@ -57,8 +57,7 @@ impl SceneServer {
         let state = server.state_mut();
         let here = place_for(state, place, tags, (text, 0), told.may);
         let what = Wanted {
-            // Not an application's id, which has no spaces.
-            id: format!("{} {argument}", app.id),
+            id: item_id(&app.id, &argument),
             names: app.window_names(),
             argv: app.argv.clone(),
         };

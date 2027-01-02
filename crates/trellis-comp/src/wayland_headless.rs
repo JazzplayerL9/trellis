@@ -441,8 +441,6 @@ pub struct HeadlessWaylandState {
     frame_callbacks: frame_pacing::FrameCallbacks,
     /// What takes time while messages of programs are read.
     within: Within,
-    /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
-    placeholder_ids: Vec<u64>,
     /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
     toplevels: HashMap<ObjectId, TrackedToplevel>,
     /// `xdg_toplevel`s created but not yet initially committed, so not yet in the layout.
@@ -614,7 +612,6 @@ impl HeadlessWaylandState {
             tab_strips: tab_strip::TabStrips::default(),
             frame_callbacks: frame_pacing::FrameCallbacks::default(),
             within: Within::default(),
-            placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
             unmapped_toplevels: HashMap::new(),
             fullscreen_on_map: std::collections::HashSet::new(),
@@ -688,26 +685,6 @@ impl HeadlessWaylandState {
     fn elapsed_ms(&self) -> u32 {
         let wrapped = self.start_time.elapsed().as_millis() & u128::from(u32::MAX);
         u32::try_from(wrapped).unwrap_or_default()
-    }
-
-    /// Seeds starter welcome placeholder windows that are automatically unmapped the moment
-    /// the first real Wayland client (`foot`, etc.) maps a toplevel window.
-    pub fn seed_starter_placeholders(&mut self, specs: Vec<NewWindowSpec>) {
-        for spec in specs {
-            let id = self.core.map_window(spec);
-            self.placeholder_ids.push(id);
-        }
-        self.surface_dirty = true;
-    }
-
-    pub(crate) fn clear_placeholders_if_present(&mut self) {
-        if self.placeholder_ids.is_empty() {
-            return;
-        }
-        let ids = std::mem::take(&mut self.placeholder_ids);
-        for id in ids {
-            self.core.unmap_window(id);
-        }
     }
 
     /// The performance counters since they were last reported (see [`crate::perf_stats`]).
@@ -1354,7 +1331,7 @@ impl HeadlessWaylandState {
         pointer.frame(self);
     }
 
-    /// Finds any visible window (real Wayland client OR starter placeholder) at `pointer_pos`.
+    /// Finds any visible window at `pointer_pos`.
     fn window_id_under_pointer(&self) -> Option<u64> {
         // Same hit test that delivers pointer events, so the window that gets focus on click
         // is always the one receiving the click. Popups/menus and override-redirect windows
@@ -2127,7 +2104,6 @@ impl HeadlessWaylandState {
     /// final floating decision, like niri; it still maps before the first buffer (unlike
     /// `dwl`/sway) because the layout has to exist to size the first configure.
     fn map_toplevel_on_initial_commit(&mut self, surface: ToplevelSurface) {
-        self.clear_placeholders_if_present();
         let surf_id = surface.wl_surface().id();
         let (title, app_id) = read_toplevel_metadata(&surface);
         let pid = self

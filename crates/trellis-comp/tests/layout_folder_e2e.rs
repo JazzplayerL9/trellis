@@ -41,7 +41,9 @@ fn desk(script: Option<&str>) -> Result<Desk, Box<dyn std::error::Error>> {
         kind: WindowKind::Normal,
         parent_terminal_id: None,
     });
-    server.state_mut().seed_starter_placeholders(windows.into());
+    for window in windows {
+        let _ = server.state_mut().core.map_window(window);
+    }
     Ok(Desk {
         server,
         layouts,

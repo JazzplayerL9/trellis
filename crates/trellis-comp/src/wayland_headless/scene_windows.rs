@@ -329,7 +329,7 @@ impl HeadlessWaylandState {
     pub(crate) fn scene_item_of(&self, id: u64) -> Option<(&str, &str)> {
         let mut programs = self.scene_windows.programs.iter();
         let one = programs.find(|one| one.windows.contains(&id))?;
-        one.what.id.split_once(' ')
+        parts_of_item(&one.what.id)
     }
 
     /// How many terminals there are on `tags`.
@@ -392,6 +392,17 @@ impl HeadlessWaylandState {
             }
         }
     }
+}
+
+/// The [`Wanted::id`] of an application with a file or page. A line break keeps the two apart: no
+/// application's id has one, but some have spaces.
+pub(crate) fn item_id(app: &str, argument: &str) -> String {
+    format!("{app}\n{argument}")
+}
+
+/// The two parts of an [`item_id`]; `None` for an application by itself.
+fn parts_of_item(id: &str) -> Option<(&str, &str)> {
+    id.split_once('\n')
 }
 
 impl super::HeadlessWaylandServer {
@@ -504,6 +515,16 @@ mod tests {
         assert_eq!(users, None, "Trellis opened it for the user");
         assert_eq!(server, Some(placed(0)), "a server that opens the windows");
         Ok(())
+    }
+
+    #[test]
+    fn an_application_with_a_space_in_its_id_is_no_file() {
+        assert_eq!(parts_of_item("Photo Editor"), None);
+        let item = item_id("Photo Editor", "/a b/c\nd.png");
+        assert_eq!(
+            parts_of_item(&item),
+            Some(("Photo Editor", "/a b/c\nd.png"))
+        );
     }
 
     #[test]

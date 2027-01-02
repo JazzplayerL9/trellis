@@ -310,7 +310,7 @@ fn monotonic_now() -> Duration {
 }
 
 impl HeadlessWaylandState {
-    /// Whether a window with `window_id` has a client surface (placeholders do not).
+    /// Whether a window with `window_id` has a client surface (those of tests do not).
     fn window_has_surface(&self, window_id: u64) -> bool {
         self.toplevels.values().any(|t| t.window_id == window_id)
             || self

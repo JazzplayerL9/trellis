@@ -32,10 +32,8 @@ use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker};
 use crate::gles_composite::{ShmTextureCache, composite_frame_gles, upload_base_texture};
-use crate::rules::WindowKind;
 use crate::scroll::Scroll;
 use crate::wayland_headless::{BaseFrame, HeadlessError, HeadlessWaylandServer};
-use crate::workspace::NewWindowSpec;
 
 /// Errors produced when initializing or running the nested `winit` compositor window.
 #[derive(Debug, Error)]
@@ -70,28 +68,6 @@ impl NestedModKey {
             Self::Super => "SUPER",
         }
     }
-}
-
-/// What to show until a client connects: where to connect, and the main keys.
-fn starter_windows(wayland_display: &str, mod_label: &str) -> Vec<NewWindowSpec> {
-    vec![
-        NewWindowSpec {
-            app_id: "trellis-nested".to_owned(),
-            title: format!("WAYLAND_DISPLAY={wayland_display}"),
-            initial_size: (640, 480),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-        NewWindowSpec {
-            app_id: "trellis-hints".to_owned(),
-            title: format!(
-                "{mod_label}+ENTER FOOT  {mod_label}+M/T/F  {mod_label}+SHIFT+P PRIVACY  {mod_label}+SHIFT+E EXIT"
-            ),
-            initial_size: (640, 480),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-    ]
 }
 
 /// Launches an interactive nested `winit` Trellis compositor window bound to
@@ -140,10 +116,7 @@ pub fn run_nested_winit(
     server.enable_dmabuf(main_device, &dmabuf_formats);
     let mut xwayland = server.start_xwayland(false, Duration::from_millis(600));
 
-    // Seed two starter placeholders until real Wayland clients (`foot`, etc.) connect.
     let mod_label = mod_key.label();
-    let hints = starter_windows(wayland_display, mod_label);
-    server.state_mut().seed_starter_placeholders(hints);
 
     info!(
         socket = %server.socket_path().display(),

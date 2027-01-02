@@ -61,7 +61,6 @@ use crate::reload::{
     take_reload_request,
 };
 use crate::reload_guard::{ReloadGate, ReloadReply, ReloadRequest};
-use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::scroll::Scroll;
 use crate::supervisor_bridge::SupervisorBridge;
@@ -71,7 +70,6 @@ use crate::wayland_headless::{
     BaseFrame, CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError,
     HeadlessWaylandServer, HeadlessWaylandState, SceneNode,
 };
-use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
 mod leftovers;
@@ -1426,27 +1424,6 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
     }
 }
 
-fn seed_drm_placeholders(server: &mut HeadlessWaylandServer, wayland_display: &str) {
-    let (logical_w, logical_h) = server.state().output_size();
-    server.state_mut().seed_starter_placeholders(vec![
-        NewWindowSpec {
-            app_id: "trellis-drm".to_owned(),
-            title: format!("TRELLIS DESKTOP DRM  WAYLAND_DISPLAY={wayland_display}"),
-            initial_size: (logical_w / 2, logical_h / 2),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-        NewWindowSpec {
-            app_id: "trellis-hints".to_owned(),
-            title: "SUPER+ENTER FOOT  SUPER+M/T/F  SUPER+SHIFT+P PRIVACY  SUPER+SHIFT+E LOGOUT"
-                .to_owned(),
-            initial_size: (logical_w / 2, logical_h / 2),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-    ]);
-}
-
 fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
     let reason = runtime.exit_reason.unwrap_or(SessionExit::Logout);
     runtime.power_button.finish(reason, &runtime.runtime_dir);
@@ -1645,8 +1622,6 @@ fn initialize_wayland_for_drm(
             "restoring Trellis Desktop session after live hot-reload"
         );
         server.apply_reload_checkpoint(&ckpt);
-    } else {
-        seed_drm_placeholders(&mut server, wayland_display);
     }
     // Shells that outlived a crash (or were dropped from the checkpoint) come back too.
     server.adopt_orphan_terminal_sessions();
