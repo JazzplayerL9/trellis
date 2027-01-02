@@ -16,6 +16,7 @@ use trellis_proto::{
 use trellis_watch::record::Record;
 
 use crate::actions::ActionDesk;
+use crate::devices::DeviceReader;
 use crate::services::ServiceReader;
 use crate::stalls::StallLog;
 use crate::web::WebDesk;
@@ -138,6 +139,8 @@ pub struct SupervisorBroker {
     record: Arc<Mutex<Record>>,
     stalls: Arc<Mutex<StallLog>>,
     services: ServiceReader,
+    /// Tells what the computer is made of.
+    devices: DeviceReader,
 }
 
 impl SupervisorBroker {
@@ -180,6 +183,7 @@ impl SupervisorBroker {
             record: Arc::new(Mutex::new(Record::new(None))),
             stalls: Arc::default(),
             services: ServiceReader::default(),
+            devices: DeviceReader::default(),
         }
     }
 
@@ -187,6 +191,13 @@ impl SupervisorBroker {
     #[must_use]
     pub fn with_services(mut self, services: ServiceReader) -> Self {
         self.services = services;
+        self
+    }
+
+    /// Reads the devices with `devices` instead of this computer's.
+    #[must_use]
+    pub fn with_devices(mut self, devices: DeviceReader) -> Self {
+        self.devices = devices;
         self
     }
 

@@ -46,8 +46,8 @@ pub fn read(proc: &Path, kind: ReportKind, private: &[String], stalls: &StallLog
             lines: stalls.lines(figures::uptime(proc).unwrap_or_default(), private),
             ..Reading::default()
         },
-        // Others tell about these: [`crate::services`].
-        ReportKind::Services | ReportKind::Log => Reading::default(),
+        // Others tell about these: [`crate::services`], [`crate::devices`].
+        ReportKind::Services | ReportKind::Log | ReportKind::Devices => Reading::default(),
     }
 }
 

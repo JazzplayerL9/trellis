@@ -53,7 +53,7 @@ impl SupervisorBroker {
             ReportKind::Services => desk.note_services(told.services),
             // Anybody who can reach a service can have it write something down.
             ReportKind::Log => desk.note_strangers_text()?,
-            ReportKind::Figures | ReportKind::Stalls => {}
+            ReportKind::Figures | ReportKind::Stalls | ReportKind::Devices => {}
         }
         Ok(ActionReport {
             summary: format!("{text}\n\n{}", SystemReport::NOTE),
@@ -105,6 +105,7 @@ impl SupervisorBroker {
     ) -> Result<Reading, ActionError> {
         match kind {
             ReportKind::Services => return Ok(self.services.failed(&private).await),
+            ReportKind::Devices => return Ok(self.devices.read(&private).await),
             ReportKind::Log => {
                 let service = service.and_then(|number| self.actions.confirm().service(number));
                 let service = service

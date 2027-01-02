@@ -192,10 +192,11 @@ fn machine_spec(name: &str) -> Option<Spec> {
     Some(match name {
         "system_report" => (
             "Ask how busy the computer is",
-            "Learn why the computer is slow, hot or full. `figures`: processor, memory, disk and \
+            "Learn why the computer is slow, hot or full, or why a device or the network does not work. `figures`: processor, memory, disk and \
              how long programs wait for them. `programs`: those that use the most processor time \
              and memory, and those that hang. `stalls`: the last times programs were held up, and \
-             which were busy then, for a stutter that is over. `services`: those that have failed, \
+             which were busy then, for a stutter that is over. `devices`: the model, the system, \
+             what is plugged in, and whether the network, Wi-Fi and Bluetooth work. `services`: those that have failed, \
              each with a number. `log`: the end of the log of one of them, whose number is \
              `service`. The user reads the answer on a card first and \
              decides whether you get it, which may take minutes; if they say no, go on without \
@@ -203,7 +204,7 @@ fn machine_spec(name: &str) -> Option<Spec> {
              of text on the screen.",
             json!({
                 "about": { "type": "string",
-                    "enum": ["figures", "programs", "stalls", "services", "log"] },
+                    "enum": ["figures", "programs", "stalls", "devices", "services", "log"] },
                 "service": { "type": "integer", "minimum": 1, "maximum": 16 },
             }),
             json!(["about"]),
@@ -595,6 +596,8 @@ mod tests {
         for (args, fits) in [
             (json!({ "about": "log", "service": 2 }), true),
             (json!({ "about": "services" }), true),
+            (json!({ "about": "devices" }), true),
+            (json!({ "about": "devices", "service": 1 }), false),
             (json!({ "about": "log" }), false),
             (json!({ "about": "figures", "service": 2 }), false),
             (json!({ "about": "log", "service": "mail.service" }), false),

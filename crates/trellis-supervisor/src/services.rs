@@ -133,7 +133,10 @@ impl ServiceReader {
 }
 
 /// What `program` prints, or `None` if it fails or takes too long.
-async fn run(program: &PathBuf, arguments: &[impl AsRef<OsStr> + Sync]) -> Option<String> {
+pub(crate) async fn run(
+    program: &PathBuf,
+    arguments: &[impl AsRef<OsStr> + Sync],
+) -> Option<String> {
     let output = tokio::process::Command::new(program)
         .args(arguments)
         .env("LC_ALL", "C")
@@ -320,7 +323,7 @@ fn excerpt(json: &str, service: &Service, masks: &Masks) -> Vec<String> {
 
 /// `text` in printable ASCII and at most `room` bytes. No row of spaces stays: on the card the rest
 /// could look like a line of its own.
-fn short(text: &str, room: usize) -> String {
+pub(crate) fn short(text: &str, room: usize) -> String {
     let fits = |c: char| if matches!(c, ' '..='~') { c } else { '?' };
     let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let text: String = text.chars().map(fits).collect();

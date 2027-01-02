@@ -968,13 +968,17 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
 - **How busy the computer is.** `system` lets the AI ask why the computer is slow. Trellis reads
-  the figures (processor, memory, disk, how long programs wait) the list of the busiest and
+  the figures (processor, memory, disk, how long programs wait), the list of the busiest and
   hanging programs, or the last times at which programs were held up and which were busy then
   (kept in memory only, and not in Privacy Blackout), and a card shows you the exact text. The AI gets it only if you agree: to
   programs each time, to the figures once or for the rest of the chat. What a cloud provider's AI
   is told leaves your computer. The list has the programs' names and no command lines, folders or
   window titles. It leaves out password managers, and programs in `[privacy] private_windows`
   whose process is named like the last part of the `app_id`.
+- **What the computer is made of.** `system` also lets the AI ask for the model, the system, the
+  screens, disks, sound and USB devices by model, the battery, and whether the network, Wi-Fi,
+  Bluetooth and a VPN are on. You read it on a card each time. Names of networks, addresses, serial
+  numbers and your Bluetooth devices are not read.
 - **Ending a program that hangs.** With `system` the AI may also ask to end one process, if it was
   in the last list of programs you let it have in this conversation. A card shows its name,
   number, file, age and memory, every time, and only a click or a key answers it. Trellis asks the

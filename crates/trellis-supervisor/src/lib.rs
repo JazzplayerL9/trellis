@@ -39,6 +39,7 @@ pub mod broker;
 pub mod confirm;
 pub mod consent;
 pub mod dbus;
+pub mod devices;
 pub mod ending;
 pub mod error;
 pub mod helpers;

@@ -42,6 +42,9 @@ pub enum ReportKind {
     Programs,
     /// The last times at which programs were held up, and which ones were busy then.
     Stalls,
+    /// The computer, its devices by model, and whether it is connected. No names of networks, no
+    /// addresses, no serial numbers.
+    Devices,
     /// The services that have failed.
     Services,
     /// The end of the log of one of those services. Strangers can have written in it, so the
@@ -148,6 +151,7 @@ impl SystemReport {
                 ReportKind::Figures => "Tell the AI how busy this computer is?",
                 ReportKind::Programs => "Tell the AI which programs are busy?",
                 ReportKind::Stalls => "Tell the AI what slowed this computer down?",
+                ReportKind::Devices => "Tell the AI what this computer is made of?",
                 ReportKind::Services => "Tell the AI which services have failed?",
                 ReportKind::Log => "Let the AI read these lines of a log?",
             },

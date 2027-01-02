@@ -1,6 +1,7 @@
 //! What the AI is told about the machine: only what the user has read and agreed to.
 
 use trellis_proto::system_report::{ReportKind, SystemReport};
+use trellis_supervisor::devices::DeviceReader;
 use trellis_supervisor::services::ServiceReader;
 use trellis_test_support::scratch::ScratchDir;
 
@@ -95,6 +96,33 @@ async fn the_log_of_a_listed_service_is_read_and_makes_the_ai_ask_more() -> Test
         Some(ActionErrorCode::NotFound),
         "another conversation"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_devices_are_told_once_the_user_has_read_them() -> TestResult {
+    let root = ScratchDir::new("report-devices")?;
+    let nmcli = b"#!/bin/sh\necho portal\n";
+    trellis_test_support::install_executable(&root.join("nmcli"), nmcli)?;
+    let reader = DeviceReader::in_folder(&root);
+    let session = Session::start_with("report-devices", SYSTEM, LONG, Instant::now, |broker| {
+        broker.with_devices(reader)
+    })?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let mut panel = chat_panel(&session, ONE).await?;
+    for agreed in [true, false] {
+        ai.send(&report(ONE, ReportKind::Devices)).await?;
+        let offer = panel.offer().await?;
+        let lines = shown(&offer)?.text();
+        assert!(lines.contains("wants a sign-in on a web page"), "{lines}");
+        assert_eq!(offer.what.card_text().chat, None, "asked each time");
+        panel.result(&answer(&offer, agreed)).await??;
+        let told = told(&mut ai).await?;
+        assert_eq!(
+            told.is_ok_and(|told| told.summary.starts_with(&lines)),
+            agreed
+        );
+    }
     Ok(())
 }
 
