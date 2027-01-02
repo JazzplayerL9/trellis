@@ -28,37 +28,38 @@ System access for the AI, with hard lines that no setting can lift ([plans/syste
 Running today: readings for widgets (disk room, busiest programs), password managers black in every picture of
 the screen, a paste marked as a password refused.
 
-- [ ] **The AI can say what the machine is busy with** (figures, once allowed, for the rest of a chat; the list of programs on a card that shows the exact text sent) · M · written and reviewed; missing: into `dev`, package
-- [ ] **Shortcuts that start a program** (`[keys.apps]`), or go to its window if it is open; terminals always open new; shown in the list of shortcuts · S · being built
-- [ ] **What is left from the security review of scenes is fixed** · M · before the smarter layouts; blocks every AI item under Scenes
-- [ ] **The AI can end a program that hangs, after a card of its own each time** (one process by number and start time, a polite end first, force only on a second card) · M · partly: the safe ending itself is in the code, the tool and the card are missing · needs the first line; review
-- [ ] **"Why did it stutter just now?"**: figures compared with the last minutes · M · needs the two above
+- [ ] **What is left from the security review of scenes is fixed** · M · partly: the card before the AI starts a scene is on `dev`; missing: see the plan · blocks every AI item under Scenes
 - [ ] **Failed services, log lines, devices and network state**, with names and addresses masked, each on a card · M · review
-- [ ] **The remaining hard lines**: places that are never readable, enforced by the kernel; a check of what leaves; tests that try each line from the AI's side · M · review
+- [ ] **The remaining hard lines**: places that are never readable, enforced by the kernel; a check of what leaves; tests that try each line from the AI's side · M · review · partly: the AI's programs start behind a shield (`trellis_sandbox::shield`, branch `packages`, which is now used for this), tried with the real programs, in review; missing: workshop chats, the check of what leaves
 - [ ] **Release of system access**: final review of all of it; afterwards a quiet mark in the bar when something needs attention, before the user asks · S · needs all of the above
 
 ## Defects in daily use
 
 - [ ] **The screen goes dark for about a second at a reload.** The new compositor takes the running screen over; the old one still switches it off as it leaves · M · read how others hand a screen over first · [plans/loop.md](plans/loop.md)
-- [ ] **Windows that do not come back after a reload are not announced.** The user finds out by looking · S
 - [ ] **A reload loses programs that cannot reconnect**; tray programs started by hand are not started again · M
+- [ ] **Every tick still copies the whole list of windows** for the bar and the AI · S to M · partly: the pointer no longer does, and who owns a window is asked once; missing: keep the last list and compare
+- [ ] **Falling asleep always waits four seconds**: the message that the lock screen is drawn is never sent · S to M · review of the lock
 - [ ] **Short hitches while a large window changes**: copying a full-screen picture takes 5 ms, now and then up to 37 ms · M · partly: the conversion is faster; missing: leave the order of the colours to the graphics card, find the 37 ms · [plans/performance.md](plans/performance.md)
 - [ ] **Processor use at rest is 2.4 % of one core, the goal is 2 %.** The rest is the fixed cost of each frame, so it needs fewer frames · M · [plans/loop.md](plans/loop.md)
 - [ ] **Resizing is not smooth with slow programs** (the border should follow the pointer, the picture catches up) · M · to be designed
-- [ ] **The key for logging out acts at once, without a question** · S
-- [ ] **Settings that are accepted but do nothing**: keyboard layout, three-finger swipe, focus policy, pointer warp, hiding the bar. Each should work or be refused with a reason · S each; the keyboard layout is part of "Keyboard layouts" below
-- [ ] **The AI's list of providers falls through to the next provider without asking** · S
+- [ ] **Settings that are accepted but do nothing**: keyboard layout, three-finger swipe, hiding the bar. Each should work or be refused with a reason · S each; the keyboard layout is part of "Keyboard layouts" below · partly: focus policy and pointer warp are done
 - [ ] **The AI may say a new widget is covered by windows when it is not** · S · a fix was begun; not found in the history
 - [ ] **A browser started from a kept terminal could lose its sign-ins, and so could a switch to another desktop** · M · partly: terminals pass the session's environment on, and the launcher finds the password store; missing: one setting for the store, a warning when it is locked, the same for programs started by scenes and reloads · review · [plans/switching-desktops.md](plans/switching-desktops.md)
-- [ ] **Fullscreen is not kept across a reload** · S
 - [ ] **Some dialogs are drawn about 20 pixels cut off at the right and bottom** · S · cause not known
 - [ ] **The note popup has no key repeat and no paste** · S
 - [ ] **Menus do not follow a window while it animates; click order between floating windows of the two kinds can differ from what is drawn** · S
 - [ ] **A dark screen with stay-awake on: windows keep the keyboard focus**, so programs may think somebody is there · S · read how others do it; games and videos may pause
 - [ ] **If the AI program is ended while a provider is still starting, that provider can be left running** · S
-- [ ] **A clipboard list test runs out of time on a busy machine** (`one_tap_opens_it_on_the_copy_before_and_enter_takes_that` in `clipboard_list_e2e`), which fails a release run for no fault of the code · S
-- [ ] **The test of screen power with stay-awake off fails now and then** · S
 - [ ] **Tests that crash on purpose leave lines in the developer's journal** · S · partly: core dumps are gone
+
+## Release packages (asked for 2027-01-01)
+
+On `dev`. A tag `v…` on `main` builds packages for Ubuntu 24.04 and 26.04 (`.deb`), RHEL 10 (`.rpm`)
+and Arch (`.pkg.tar.zst`), installs each on a clean system, and publishes them. The trial runs pass.
+
+- [ ] **Every part works with what those systems have**: a terminal other than `foot`, older versions of the menu programs, other places of the password prompt · S · partly: built and installed on clean systems by GitHub; missing: everything after the installation
+- [ ] **Somebody has logged in to it on a real Ubuntu and a real RHEL** · S · a virtual machine will do; blocks the first release
+- RHEL 9 and older are left out for now: the voice library wants a newer C library (not proven).
 
 ## Next, in the agreed order
 
@@ -67,9 +68,7 @@ In `dev`: a tree layout that remembers its shape, also over a reload, with dragg
 
 - [ ] **Commands and keys for the tree**: flip, swap, rotate, choose the side for the next window · S · partly: "make equal" and the main border exist · keys chosen in [plans/shortcuts.md](plans/shortcuts.md)
 - [ ] **A scene keeps the shape of a tree**, at start and at save · S
-- [ ] **Windows may lie outside the screen**: groundwork in drawing, frame timing and the bar · M · needed by scrolling
-- [ ] **A scrolling layout**: columns on a strip, opening a window never resizes another · L · needs the groundwork
-- [ ] **Touchpad gestures**: three fingers scroll the strip or change the workspace · M · needs scrolling for the strip; makes the swipe setting work
+- [ ] **Touchpad gestures**: three fingers change the workspace · S · makes the swipe setting work
 - [ ] **Zones**: named sets of areas, windows are dropped into them · M
 - [ ] **An editor for zones** on the screen · M · needs zones
 - [ ] **Layout scripts can remember, resize and take commands** · M
@@ -112,7 +111,6 @@ In `dev`: a small settings window with pages for voices and look.
 
 ## Wanted, no fixed place
 
-- [ ] **The code review of 2027-01-01**: what is worth making faster, splitting up or writing once · its findings become lines here
 - [ ] **Night light in the bar**: a mark that shows whether it is on, a click switches it · S
 - [ ] **A way into the list of shortcuts by mouse** · S
 - [ ] **"Always open here" and "Always float" in a window's menu** write the rule · S
@@ -143,11 +141,14 @@ In `dev`: a small settings window with pages for voices and look.
 - [ ] **Workshop, second part**: remarks by voice, the worker as a service, review of its work in the shell · M
 - [ ] **Web search, three small points** left from its review · S
 - [ ] **Privacy Blackout, the rest**: microphone closed at the source, helpers frozen · M
+- [ ] **The code stays easy to change** (review of 2027-01-01), in this order: one place for the environment of everything Trellis starts (S to M; applications done); one guarded way to change the windows, which then tells everybody (M); `wayland_headless.rs` cut into eight parts, each step green (L); one type for a window's picture, before the colours change (M); one test client and one temporary folder for all tests (M to L); leftovers and the two large settings files (S each)
 - [ ] **Accessibility**: large text, high contrast and reduced motion with the look page; the rest as its own track · L
 - [ ] **A moving picture of a reload for the README**; all clips made again for a release · S
-- [ ] **On the table, not being built**: a real-time engine for physical devices; an application kit, a craft tool and a login screen of Trellis's own
+- [ ] **On the table, not being built**: a scrolling layout (decided against for now); a real-time engine for physical devices; an application kit, a craft tool and a login screen of Trellis's own
 
 ## Waiting for the owner
+
+- [ ] **Try what is new on `dev` (`e15e5d3`) after the next reload:** three windows in the tree layout come back where they were; the layout menu closes with `Super` + number; the first scene the AI starts shows a card; the AI ends a program that hangs, with a card, and a second one for force; `Super+Shift+E` asks first; "why did it stutter just now?" shows a card; a fullscreen window stays so over a second reload; windows that do not come back are named. Then `dev` goes to `main` if it is good · S
 
 Tests on hardware:
 - [ ] The shape of a tree over a reload, with several browser windows open
@@ -155,20 +156,17 @@ Tests on hardware:
 - [ ] Low battery: the countdown and hibernating near empty
 - [ ] Built on 2026-12-31 and not yet tried: project scenes, notes into a project, notifications that wait for the user, do-not-disturb over a reload, own layouts from a folder
 - [ ] A browser started from a terminal keeps its sign-ins; a real switch to another desktop and back
+- [ ] A copied password is not in the clipboard list; a clock widget right after the lid
 - [ ] A second monitor: what happens today when it is plugged in, before anything is built
 - [ ] The first contact with a real 3D printer, with the owner beside it
 - [ ] How the desktop feels under a heavy build since the compositor goes first; late rounds over a working day
 - [ ] The list "Not yet confirmed on hardware" in `STATUS.md`, about forty lines, best in one sitting
 
 Decisions:
-- [ ] `dev` to `main`: everything since 2026-12-31 evening
-- [ ] May a spoken "yes" end a program? (with the security review)
-- [ ] Layouts: what a single scrolling column does, which gestures do what, where windows go when there are more than zones ([plan](plans/layouts-with-memory.md), section 7)
-- [ ] The final name for scenes
-- [ ] Pieces: the version tag, the list of package dependencies, publishing
-- [ ] May the tracker be uploaded by itself, or only by hand as now?
-- [ ] AI and data: which folders the AI may search, which calendar, which search provider ([plan](plans/ai-data-safety.md), section 9)
-- [ ] Removing old work branches and folders that are merged
+- [ ] `dev` to `main`: agreed, once the next version has been tried on hardware
+- [ ] Zones: where windows go when there are more than zones ([plan](plans/layouts-with-memory.md), section 7)
+- [ ] Pieces: the version tag and publishing, once installing is one step
+- [ ] AI and data: which search provider, and later a calendar ([plan](plans/ai-data-safety.md), section 9). Folders: `~/Projects` and `~/TrellisWorkspace`
 
 ## Before a first release
 
@@ -182,5 +180,6 @@ Decisions:
 - [ ] **Tests that were put off are run**: mutation tests and Miri on the newer parts, the prepared deliberate breaks · M · one heavy job at a time
 - [ ] **Steps from wanting to having are counted** in the tests and kept in a table · S · [plans/easy-audit.md](plans/easy-audit.md)
 - [ ] **A form for reports from other people**, later "Report a problem" that shows exactly what is sent · S
+- [ ] **Old work branches and folders that are merged are removed**, each looked at first · S
 - [ ] **`STATUS.md`, the roadmap and the tracker say what is true today**, and point here for what is open · S
 - [ ] **A programs' test mode that sends frame callbacks** (`--headless`) · S
