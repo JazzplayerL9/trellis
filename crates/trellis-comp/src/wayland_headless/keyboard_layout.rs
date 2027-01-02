@@ -75,7 +75,8 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// See [`HeadlessWaylandState::us_key_of`].
+    /// The key that means on a US keyboard what the key `evdev` means now; `0`, which is no key,
+    /// if that has none.
     pub fn us_key_of(&mut self, evdev: u32) -> u32 {
         self.state.us_key_of(evdev)
     }

@@ -14,7 +14,7 @@
 //!
 //! Each has a folder of its own for temporary files in place of `/tmp`. The desktop tools also get
 //! the user's widgets and fonts. None can read the folder with the conversations of the others, and
-//! nothing that looks like a password or a key is left in their environment ([`is_secret`]).
+//! nothing that looks like a password or a key is left in their environment.
 //! Workshop chats are not shielded: they start the user's own servers, such as CAD programs.
 //!
 //! # What follows from that

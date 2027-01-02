@@ -7,7 +7,7 @@
 //! - Three fingers sideways are ours, if the setting says so. All other gestures belong to the
 //!   program under the pointer, such as a pinch that makes a page larger.
 //! - Nothing happens until the fingers lift, so going back with them is a way out.
-//! - It counts as soon as the fingers went [`FAR`], or left the touchpad quickly ([`FAST`]).
+//! - It counts as soon as the fingers went 200 pixels, or left the touchpad quickly.
 //!
 //! # Research
 //! Read 2027-01-02: GNOME (`swipeTracker.js`), `KWin` (`gestures.cpp`, `virtualdesktops.cpp`),

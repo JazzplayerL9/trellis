@@ -139,14 +139,13 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - `trellis-sandbox` sets no memory, CPU or process limits.
 
 **Compositor**
-- Fullscreen is not kept across a reload and has no direct scanout; the output a client asks for is ignored.
-- Fractional or mismatched `wl_shm` buffer scale; popup keyboard grabs; no question before `Super+Shift+E`.
+- Fullscreen has no direct scanout; the output a client asks for is ignored.
+- Fractional or mismatched `wl_shm` buffer scale; popup keyboard grabs.
 - Popups do not follow a window while it animates. Click order between floating X11 and Wayland windows can differ from paint order.
 - X11: `move_request` and `resize_request` need checking for interactive moves; HiDPI drawing needs confirming on hardware.
 - `on_demand` keyboard focus exists for the chat panel; other layer surfaces need checking.
 - Clients that ignore the size they are told can leave a gap in their frame.
 - One uncaught break: pending layout transactions in `frame_pacing.rs`.
-- Settings accepted without effect: `tiling.focus_policy`, `tiling.warp_pointer`.
 
 **Shell**
 - Tray: no SVG icons, tooltips, menu icons or shortcuts; no `org.freedesktop` watcher name; a hung app can stall updates for up to 2 s per call; apps started before the watcher exists may be missed.
