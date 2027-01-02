@@ -158,7 +158,8 @@ fn check_while_on(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Tes
     let runtime = desk.server()?.socket_path().parent().map(PathBuf::from);
     let runtime = runtime.ok_or("no folder")?;
     let in_menu = || {
-        let _ = trellis_comp::scenes::menu_data_dirs(&dir.join("scenes"), &runtime, None, true);
+        let _ =
+            trellis_comp::scenes::menu_data_dirs(&dir.join("scenes"), &runtime, None, true, None);
         runtime
             .join("trellis/menu/applications/trellis-scene-END.desktop")
             .exists()
@@ -171,6 +172,7 @@ fn check_while_on(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Tes
     command(desk, scenes, dir, &["start", "film"])??;
     command(desk, scenes, dir, &["end"])??;
     check(now()? == off && !in_menu(), "not put back at the end")?;
+    check_undo(desk, scenes, dir)?;
 
     // Another scene ends it too, and so does one after a reload.
     command(desk, scenes, dir, &["start", "film"])??;
@@ -209,6 +211,42 @@ fn check_while_on(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Tes
         std::fs::remove_file(dir.join(format!("scenes/{id}.toml")))?;
     }
     desk.close(&window)?;
+    Ok(())
+}
+
+/// The start of a scene is taken back once, with its settings.
+fn check_undo(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let text = "name = \"Aside\"\nshow = 8\nwhile_on = { stay_awake = \"on\" }\n\
+                [[workspace]]\nnumber = 8\nlayout = \"monocle\"\napps = [\"twice\"]\n";
+    std::fs::write(dir.join("scenes/aside.toml"), text)?;
+    let now = || -> Result<_, String> {
+        let server = desk.server()?;
+        let core = &server.state().core;
+        let view = core.output_view(None).ok_or("no screen")?;
+        let eight = core.tag_arrangement(&view.0, TagMask::from_raw(1 << 7));
+        let level = server.state().stay_awake_status().level;
+        let windows: Vec<_> = core
+            .export_wm_state()
+            .windows
+            .iter()
+            // Out of sight a size may be from before.
+            .map(|w| {
+                let seen = TagMask::from_raw(w.tag_mask).intersects(view.1);
+                (w.id, w.tag_mask, seen.then_some(w.geometry))
+            })
+            .collect();
+        drop(server);
+        Ok((view, eight, level, windows))
+    };
+    let before = now()?;
+    command(desk, scenes, dir, &["start", "aside"])??;
+    check(now()? != before, "the scene changed nothing")?;
+    let told = command(desk, scenes, dir, &["undo"])??;
+    check(told.contains("Aside"), &told)?;
+    check(now()? == before, format!("{before:?}\n{:?}", now()?))?;
+    let again = command(desk, scenes, dir, &["undo"])?;
+    check(again.is_err(), "only once")?;
+    std::fs::remove_file(dir.join("scenes/aside.toml"))?;
     Ok(())
 }
 

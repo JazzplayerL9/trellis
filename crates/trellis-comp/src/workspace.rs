@@ -22,6 +22,8 @@ use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
 
+mod arrangement;
+pub use arrangement::Arrangement;
 mod drag_ops;
 pub use drag_ops::TileGrip;
 mod floating;

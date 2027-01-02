@@ -143,6 +143,8 @@ pub struct SceneWindows {
     pub(super) asked: Option<String>,
     /// The scene that is on wants do-not-disturb.
     pub(super) quiet: bool,
+    /// The name of the scene whose start can be undone.
+    undo: Option<String>,
 }
 
 impl Default for SceneWindows {
@@ -156,6 +158,7 @@ impl Default for SceneWindows {
             programs: Vec::new(),
             asked: None,
             quiet: false,
+            undo: None,
         }
     }
 }
@@ -374,6 +377,11 @@ impl HeadlessWaylandState {
         })
     }
 
+    /// The scene whose start can be undone, for the launcher.
+    pub(crate) fn set_scene_to_undo(&mut self, name: Option<String>) {
+        self.scene_windows.undo = name;
+    }
+
     /// Whether the scene that is on wants do-not-disturb, for the bar.
     pub(crate) const fn set_scene_quiet(&mut self, quiet: bool) {
         self.scene_windows.quiet = quiet;
@@ -517,7 +525,13 @@ impl super::HeadlessWaylandServer {
         let can_ask =
             trellis_proto::programs::program_on_path(crate::launcher::BEMENU, path.as_deref());
         let runtime = self.socket_path().parent()?;
-        crate::scenes::menu_data_dirs(&scenes, runtime, now.as_deref(), can_ask)
+        crate::scenes::menu_data_dirs(
+            &scenes,
+            runtime,
+            now.as_deref(),
+            can_ask,
+            self.state.scene_windows.undo.as_deref(),
+        )
     }
 }
 
@@ -568,6 +582,7 @@ mod tests {
             scope_lives: Box::new(|_, _| false),
             asked: None,
             quiet: false,
+            undo: None,
             groups: Vec::new(),
             programs: vec![
                 program(app("slicer.scope"), "slicer", ago(PLACED_FOR)?),
@@ -637,6 +652,7 @@ mod tests {
             scope_lives: Box::new(|_, _| false),
             asked: None,
             quiet: false,
+            undo: None,
             groups: Vec::new(),
             programs: vec![program(Started::Terminal(parent), "foot", Instant::now())],
         };

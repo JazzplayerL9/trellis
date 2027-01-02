@@ -913,6 +913,7 @@ open = [
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
 | `trellis-scene save --ask` | Asks for the name in the launcher's menu (`bemenu`), and says in a notification what was saved. |
+| `trellis-scene undo` | Takes the last start back: windows that were open, layouts, the workspace shown and the settings are as before, except what you changed since. What it opened stays open. Once, and not over a reload; also in the launcher. |
 | `trellis-scene end` | Puts back the settings of the scene that is on. Its windows stay open. |
 | `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters, the groups, the order and sizes of the tiles and the shape of a tree. Not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`, earlier ones as `3d-printing.toml.old.1` and so on. |
