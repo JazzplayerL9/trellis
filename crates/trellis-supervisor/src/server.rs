@@ -470,6 +470,7 @@ async fn next_decision(asking: &mut Option<Asking>) -> IpcResponse {
             | Proposal::OpenDocument(_)
             | Proposal::SystemReport(_)
             | Proposal::StartScene(_)
+            | Proposal::SaveScene(_)
             | Proposal::EndProgram(_),
         )
         | None => None,

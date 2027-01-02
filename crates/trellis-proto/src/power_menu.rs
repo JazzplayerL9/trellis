@@ -164,6 +164,7 @@ mod tests {
             | A::Arrange(_)
             | A::LaunchApp { .. }
             | A::StartScene { .. }
+            | A::SaveScene { .. }
             | A::OpenDocument { .. }
             | A::OpenWith { .. }
             | A::CloseWindow { .. }

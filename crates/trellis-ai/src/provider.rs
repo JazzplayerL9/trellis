@@ -373,6 +373,7 @@ pub fn describe_tool(name: &str, input: &Value) -> String {
         ("list_apps", _) => "looking for an app".to_owned(),
         ("launch_app", _) => "launching an app".to_owned(),
         ("start_scene", _) => "starting a scene".to_owned(),
+        ("save_scene", _) => "asking to save a scene".to_owned(),
         ("open_document", _) => "trying to open a document".to_owned(),
         ("open_with", _) => "trying to open something in an app".to_owned(),
         ("set_volume", _) => "setting the volume".to_owned(),
@@ -502,7 +503,8 @@ mod tests {
                 "focus_window",
                 "list_apps",
                 "launch_app",
-                "start_scene"
+                "start_scene",
+                "save_scene"
             ]
         );
         for prompt in [

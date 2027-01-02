@@ -429,6 +429,7 @@ mod tests {
                 undo: None,
                 document: None,
                 scene: None,
+                saving: None,
             })
         };
         bridge.answer(1, report("old"));

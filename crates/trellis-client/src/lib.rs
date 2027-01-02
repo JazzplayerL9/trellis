@@ -15,7 +15,8 @@
 pub mod actions;
 
 pub use actions::{
-    act, end_program, open_document, propose, start_scene, system_report, undo, web_lookup,
+    act, end_program, open_document, propose, save_scene, start_scene, system_report, undo,
+    web_lookup,
 };
 
 use std::path::Path;

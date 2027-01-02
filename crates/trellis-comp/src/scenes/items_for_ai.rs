@@ -17,7 +17,7 @@
 use serde::Serialize;
 use trellis_proto::desktop_apps::InstalledApp;
 use trellis_proto::documents::{DocumentPlace, DocumentRisk};
-use trellis_proto::known_apps::KNOWN_APPS;
+use trellis_proto::known_apps::{KNOWN_APPS, TakesDocuments};
 use trellis_proto::scene::{Scene, SceneItem};
 use trellis_proto::terminal_command::MAX_SPACE_RUN;
 
@@ -59,11 +59,11 @@ impl ForAi {
 
     /// How the card names it, or `None` if it cannot be shown exactly.
     pub(super) fn on_card(&self) -> Option<String> {
-        let quoted = &self.argument;
-        let exact = quoted.bytes().all(|b| matches!(b, b' '..=b'~'))
-            && !quoted.contains('"')
-            && !quoted.contains(&" ".repeat(MAX_SPACE_RUN + 1));
-        exact.then(|| format!("\"{quoted}\" in {}", named(&self.app)))
+        Some(format!(
+            "{} in {}",
+            quoted(&self.argument)?,
+            named(&self.app)
+        ))
     }
 
     /// What the AI, which is told no names, hears of it.
@@ -73,6 +73,11 @@ impl ForAi {
             Some(found) if found.is_folder() => "a folder",
             Some(_) => "a file",
         }
+    }
+
+    /// Whether the approval ends when the file changes.
+    pub(super) const fn is_pinned(&self) -> bool {
+        self.state.is_some() && matches!(&self.found, Some(found) if !found.is_folder())
     }
 
     /// Whether it is still what was approved.
@@ -128,11 +133,22 @@ impl SceneServer {
     }
 }
 
+/// `text` in quotation marks for a card, or `None` if it cannot be shown exactly or could be taken
+/// for more than one thing.
+pub(super) fn quoted(text: &str) -> Option<String> {
+    let exact = text.bytes().all(|b| matches!(b, b' '..=b'~'))
+        && !text.contains('"')
+        && !text.contains(&" ".repeat(MAX_SPACE_RUN + 1));
+    exact.then(|| format!("\"{text}\""))
+}
+
 /// Whether `app` is a file manager that only shows a folder.
 fn shows_folders(app: &InstalledApp) -> bool {
     KNOWN_APPS.iter().any(|known| {
         known.id == app.id
             && !known.shell
+            && known.documents == TakesDocuments::No
+            && !app.terminal
             && app
                 .argv
                 .first()
@@ -245,6 +261,7 @@ mod tests {
             let plan = home.plan(item)?;
             assert_eq!(plan.places, [format!("1: {card}")]);
             assert!(plan.opens && !plan.leaves_out, "{item}");
+            assert_eq!(plan.pinned, item.contains("slicer"), "{item}");
             assert!(plan.validate().is_ok(), "{item}");
         }
         for item in [
@@ -281,6 +298,32 @@ mod tests {
             assert_eq!(before.stamp != after.stamp, asks_again, "{item}");
             home.write("Projects/a/notes.txt", "one")?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_of_a_terminal_cannot_look_like_something_else() -> TestResult {
+        let home = Home::new()?;
+        for name in ["fine", "q\", \"x"] {
+            std::fs::create_dir(home.dir.join("Projects/a").join(name))?;
+        }
+        let at = |name: &str| {
+            home.write(
+                "scenes/b.toml",
+                &format!(
+                    "name = \"B\"\nproject = \"~/Projects/a\"\n\
+                     [[workspace]]\nnumber = 1\nterminals = ['{name}']\n"
+                ),
+            )?;
+            let allowed = TrellisConfig::default().ai.actions;
+            Ok::<_, Box<dyn std::error::Error>>(home.scenes.plan_for_ai(&allowed, "b")?)
+        };
+        let fine = at("fine")?;
+        let line = fine.places.first().ok_or("no line")?;
+        assert!(line.starts_with("1: a terminal in \"/") && line.ends_with("/fine\""));
+        let odd = at("q\", \"x")?;
+        assert!(odd.leaves_out);
+        assert_eq!(odd.places, ["1: only its layout"]);
         Ok(())
     }
 

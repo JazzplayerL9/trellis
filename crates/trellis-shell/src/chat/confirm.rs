@@ -550,6 +550,7 @@ mod tests {
             undo: None,
             document: None,
             scene: None,
+            saving: None,
         });
         say(&SupervisorEvent::Response(IpcResponse::Action(
             done.clone(),

@@ -5,6 +5,9 @@
 //! compares the two, and then uses the applications it compared, not what their files say a
 //! moment later.
 //!
+//! Saving what is open goes the same way, with a [`SavePlan`]. The compositor keeps what it showed and
+//! writes that, or nothing. The user is asked each time.
+//!
 //! # When the user is asked
 //! Before a scene starts for the first time, and again once the scene or an application in it
 //! has changed ([`ScenePlan::stamp`]). In between a yes holds. After a no, or none in time, each
@@ -23,6 +26,9 @@ use crate::terminal_command::MAX_SPACE_RUN;
 /// Most bytes of [`ScenePlan::places`] together: a card that is too high cannot be approved.
 pub const MAX_PLAN_BYTES: usize = 450;
 
+/// The longest name of a scene that the AI saves.
+const MAX_NAME_BYTES: usize = 60;
+
 /// Length of a [`ScenePlan::stamp`]: SHA-256 in hexadecimal.
 pub const STAMP_LEN: usize = 64;
 
@@ -38,6 +44,8 @@ pub struct ScenePlan {
     pub leaves_out: bool,
     /// Files, folders or pages are opened.
     pub opens: bool,
+    /// Among them are files that the approval is for only as they are now.
+    pub pinned: bool,
     /// Changes with the scene and with what its applications run. Compared only, never shown.
     pub stamp: String,
 }
@@ -93,19 +101,22 @@ impl SceneOffer {
     pub fn card_text(&self) -> CardText {
         let what = |index| if index == 0 { "On each workspace" } else { "" };
         let places = self.plan.places.iter().enumerate();
-        let mut warnings =
-            vec!["Windows of these programs that are open already may be moved there"];
+        let mut warnings = vec!["Open windows of these programs may be moved there"];
         if self.standing {
             warnings.push(
-                "From now on the AI may start it without asking, until the scene or one of its \
-                 programs changes",
+                "The AI may then start it without asking, until it or a program in it changes",
             );
         }
         if self.plan.opens {
             warnings.push(READS);
         }
+        if self.plan.pinned {
+            warnings.push(
+                "The AI may have changed a file in it. You are asked again after each change",
+            );
+        }
         if self.plan.leaves_out {
-            warnings.push("The scene has more, such as other files, that only you can open");
+            warnings.push("The scene has more that only you can open");
         }
         CardText {
             title: if self.standing {
@@ -125,6 +136,74 @@ impl SceneOffer {
     }
 }
 
+/// Whether a card can show `name` exactly, as the name of a new scene.
+#[must_use]
+pub fn is_shown_name(name: &str) -> bool {
+    name.len() <= MAX_NAME_BYTES
+        && name.trim() == name
+        && name.bytes().any(|b| b.is_ascii_alphanumeric())
+        && name.bytes().all(|b| matches!(b, b' '..=b'~'))
+        && !name.contains(&" ".repeat(MAX_SPACE_RUN + 1))
+}
+
+/// What saving the open windows as a scene would write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SavePlan {
+    /// What the scene is called.
+    pub name: String,
+    /// What starting it will do. Its stamp is that of the text to be written.
+    pub plan: ScenePlan,
+    /// There is one with this id, which will be set aside.
+    pub replaces: bool,
+}
+
+impl SavePlan {
+    /// Checks that a card can show it as exactly what it is.
+    ///
+    /// # Errors
+    /// Why not, as a sentence for the model.
+    pub fn validate(&self) -> Result<(), ActionError> {
+        if is_shown_name(&self.name) && self.plan.validate().is_ok() {
+            return Ok(());
+        }
+        Err(ActionError::new(
+            ActionErrorCode::Unsupported,
+            "The user has to see what is saved, but it cannot be shown exactly: it is too much, or \
+             has accents or symbols. They can save it themselves, with trellis-scene save NAME in a \
+             terminal.",
+        ))
+    }
+
+    /// What its card says.
+    #[must_use]
+    pub fn card_text(&self) -> CardText {
+        let what = |index| if index == 0 { "On each workspace" } else { "" };
+        let places = self.plan.places.iter().enumerate();
+        let mut facts = vec![("Its file", format!("{}.toml", self.plan.scene))];
+        facts.extend(places.map(|(index, line)| (what(index), line.clone())));
+        let mut warnings = Vec::new();
+        if self.replaces {
+            warnings.push(
+                "You have a scene with this file already. It is replaced, and the old one is kept \
+                 beside it",
+            );
+        }
+        if self.plan.leaves_out {
+            warnings.push("Some of what is open cannot be in a scene and is left out");
+        }
+        CardText {
+            title: "Save what is open as this scene?",
+            details: self.name.clone(),
+            facts,
+            warnings,
+            excerpt: Vec::new(),
+            approve: "Save",
+            chat: None,
+        }
+    }
+}
+
 /// What the compositor is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -133,6 +212,10 @@ pub enum SceneStep {
     Inspect(String),
     /// Start this, if it is still exactly this.
     Start(ScenePlan),
+    /// Say what a scene of what is open, with this name, would be. Writes nothing.
+    InspectOpen(String),
+    /// Write this, if it is what was shown last.
+    Save(SavePlan),
 }
 
 /// A [`SceneStep`] on its way to the compositor.
@@ -154,7 +237,28 @@ mod tests {
             places: vec!["2: Editor (editor)".to_owned(), "3: its layout".to_owned()],
             leaves_out: false,
             opens: false,
+            pinned: false,
             stamp: "0a".repeat(32),
+        }
+    }
+
+    #[test]
+    fn a_scene_to_be_saved_is_shown_with_its_file_and_everything_in_it() {
+        let save = |name: &str, replaces| SavePlan {
+            name: name.to_owned(),
+            plan: plan(),
+            replaces,
+        };
+        for replaces in [true, false] {
+            let card = save("My work", replaces).card_text();
+            assert!(card.is_plain());
+            assert_eq!(card.details, "My work");
+            assert_eq!(card.facts.len(), 1 + plan().places.len());
+            assert_eq!(card.warnings.len(), usize::from(replaces));
+        }
+        assert!(save("My work", true).validate().is_ok());
+        for name in ["", " a", "-", "caf\u{e9}", "a\nb", &"x".repeat(61)] {
+            assert!(save(name, false).validate().is_err(), "{name}");
         }
     }
 

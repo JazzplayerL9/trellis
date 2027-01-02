@@ -470,7 +470,17 @@ async fn a_hostile_answer_gets_no_further_than_a_card() -> TestResult {
     let scene = DesktopAction::StartScene {
         scene: "work".to_owned(),
     };
-    for refused in [close, launch("mine"), launch("nothing"), scene, arrange(37)] {
+    let save = DesktopAction::SaveScene {
+        name: "Work".to_owned(),
+    };
+    for refused in [
+        close,
+        launch("mine"),
+        launch("nothing"),
+        scene,
+        save,
+        arrange(37),
+    ] {
         let outcome = ai
             .result(&IpcRequest::PerformAction(refused.clone()))
             .await?;

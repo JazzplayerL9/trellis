@@ -57,7 +57,7 @@ use std::time::{Duration, Instant};
 use trellis_proto::ai_actions::{Arrangement, TagView, WindowMove};
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs};
 use trellis_proto::documents::DocumentStep;
-use trellis_proto::scene_plan::{ScenePlan, SceneStep};
+use trellis_proto::scene_plan::{SavePlan, ScenePlan, SceneStep};
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, DesktopAction, LayoutId,
@@ -257,10 +257,12 @@ impl ActionServer {
         match action {
             DesktopAction::LaunchApp { app_id } => Step::Done(self.launch(server, app_id)),
             // Only as a `SceneStep`, which the user has agreed to.
-            DesktopAction::StartScene { .. } => Step::Done(Err(ActionError::new(
-                ActionErrorCode::Unsupported,
-                "A scene cannot be started like this.",
-            ))),
+            DesktopAction::StartScene { .. } | DesktopAction::SaveScene { .. } => {
+                Step::Done(Err(ActionError::new(
+                    ActionErrorCode::Unsupported,
+                    "A scene cannot be started or saved like this.",
+                )))
+            }
             DesktopAction::CloseWindow { window_id }
                 if server.state().core.has_window(*window_id)
                     && !server.state().core.is_on_display(*window_id) =>
@@ -316,10 +318,17 @@ impl ActionServer {
         }
     }
 
-    /// Looks at a scene or starts it; see [`trellis_proto::scene_plan`].
+    /// Looks at a scene, starts it or saves one; see [`trellis_proto::scene_plan`].
     fn scene(&mut self, server: &mut HeadlessWaylandServer, step: &SceneStep) -> ActionResult {
-        let (SceneStep::Inspect(id) | SceneStep::Start(ScenePlan { scene: id, .. })) = step;
-        may_act(server, &DesktopAction::StartScene { scene: id.clone() })?;
+        let action = match step {
+            SceneStep::Inspect(id) | SceneStep::Start(ScenePlan { scene: id, .. }) => {
+                DesktopAction::StartScene { scene: id.clone() }
+            }
+            SceneStep::InspectOpen(name) | SceneStep::Save(SavePlan { name, .. }) => {
+                DesktopAction::SaveScene { name: name.clone() }
+            }
+        };
+        may_act(server, &action)?;
         let not_found = |text| ActionError::new(ActionErrorCode::NotFound, text);
         let scenes = self
             .scenes
@@ -336,6 +345,17 @@ impl ActionServer {
             }
             SceneStep::Start(plan) => scenes
                 .start_for_ai(server, plan)
+                .map(|text| done(text, None))
+                .map_err(not_found),
+            SceneStep::InspectOpen(name) => {
+                let plan = scenes.plan_save(server, name).map_err(not_found)?;
+                Ok(ActionReport {
+                    saving: Some(Box::new(plan)),
+                    ..done("Found it.".to_owned(), None)
+                })
+            }
+            SceneStep::Save(plan) => scenes
+                .save_for_ai(server, plan)
                 .map(|text| done(text, None))
                 .map_err(not_found),
         }
@@ -537,6 +557,7 @@ const fn done(summary: String, undo: Option<DesktopAction>) -> ActionReport {
         undo,
         document: None,
         scene: None,
+        saving: None,
     }
 }
 
@@ -558,6 +579,7 @@ fn change_windows(core: &mut CompositorCore, action: &DesktopAction) -> ActionRe
         DesktopAction::Arrange(arrangement) => arrange(core, arrangement),
         DesktopAction::LaunchApp { .. }
         | DesktopAction::StartScene { .. }
+        | DesktopAction::SaveScene { .. }
         | DesktopAction::OpenDocument { .. }
         | DesktopAction::OpenWith { .. }
         | DesktopAction::CloseWindow { .. }

@@ -181,6 +181,7 @@ fn report(summary: &str, undo: Option<DesktopAction>) -> ActionReport {
         undo,
         document: None,
         scene: None,
+        saving: None,
     }
 }
 

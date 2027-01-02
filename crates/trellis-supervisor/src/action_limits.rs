@@ -104,6 +104,7 @@ impl ActionLimits {
                 Some(
                     DesktopAction::LaunchApp { .. }
                     | DesktopAction::StartScene { .. }
+                    | DesktopAction::SaveScene { .. }
                     | DesktopAction::OpenDocument { .. }
                     | DesktopAction::OpenWith { .. },
                 ) => self

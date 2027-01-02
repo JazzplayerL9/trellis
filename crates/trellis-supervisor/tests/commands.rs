@@ -371,6 +371,7 @@ async fn an_approved_command_runs_once_and_is_logged() -> TestResult {
             undo: None,
             document: None,
             scene: None,
+            saving: None,
         }),
     })
     .await?;
@@ -740,6 +741,7 @@ async fn nothing_else_is_done_while_a_command_waits() -> TestResult {
             undo: Some(DesktopAction::SetVolume { percent: 50 }),
             document: None,
             scene: None,
+            saving: None,
         }),
     })
     .await?;
@@ -867,9 +869,8 @@ impl Client {
             id: request.id,
             outcome: outcome.map(|document| ActionReport {
                 summary: "Opened it.".to_owned(),
-                undo: None,
                 document: Some(Box::new(document)),
-                scene: None,
+                ..ActionReport::default()
             }),
         })
         .await?;

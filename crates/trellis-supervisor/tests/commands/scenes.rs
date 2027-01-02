@@ -1,6 +1,6 @@
 //! A scene the AI starts: the user is asked once, for exactly what is in it.
 
-use trellis_proto::scene_plan::{SceneOffer, ScenePlan, SceneStep};
+use trellis_proto::scene_plan::{SavePlan, SceneOffer, ScenePlan, SceneStep};
 
 use super::*;
 
@@ -10,6 +10,7 @@ fn plan(stamp: &str) -> ScenePlan {
         places: vec!["2: Editor (editor)".to_owned()],
         leaves_out: false,
         opens: false,
+        pinned: false,
         stamp: stamp.repeat(64),
     }
 }
@@ -27,21 +28,89 @@ impl Client {
         &mut self,
         outcome: Result<ScenePlan, ActionError>,
     ) -> Result<SceneStep, AnyError> {
+        let report = outcome.map(|plan| ActionReport {
+            summary: "Started it.".to_owned(),
+            scene: Some(Box::new(plan)),
+            ..ActionReport::default()
+        });
+        self.step(report).await
+    }
+
+    /// The same about a scene to be saved.
+    async fn save_step(
+        &mut self,
+        outcome: Result<SavePlan, ActionError>,
+    ) -> Result<SceneStep, AnyError> {
+        let report = outcome.map(|save| ActionReport {
+            summary: "Saved it.".to_owned(),
+            saving: Some(Box::new(save)),
+            ..ActionReport::default()
+        });
+        self.step(report).await
+    }
+
+    async fn step(&mut self, outcome: ActionResult) -> Result<SceneStep, AnyError> {
         let SupervisorEvent::Scene(request) = self.event().await? else {
             return Err("no scene".into());
         };
         self.send(&IpcRequest::AnswerAction {
             id: request.id,
-            outcome: outcome.map(|plan| ActionReport {
-                summary: "Started it.".to_owned(),
-                scene: Some(Box::new(plan)),
-                ..ActionReport::default()
-            }),
+            outcome,
         })
         .await?;
         assert_eq!(self.event().await?, ok());
         Ok(request.step)
     }
+}
+
+#[tokio::test]
+async fn saving_what_is_open_is_asked_each_time_and_writes_what_was_shown() -> TestResult {
+    let session = Session::unhurried("savescene", LAUNCH, LONG)?;
+    let mut comp = session.compositor().await?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let save = |name: &str| SavePlan {
+        name: name.to_owned(),
+        plan: plan("a"),
+        replaces: false,
+    };
+    let ask = IpcRequest::SaveScene {
+        question: ONE.to_owned(),
+        name: "My work".to_owned(),
+    };
+    for yes in [true, false, true] {
+        ai.send(&ask).await?;
+        let step = comp.save_step(Ok(save("My work"))).await?;
+        assert_eq!(step, SceneStep::InspectOpen("My work".to_owned()));
+        let told = ai.told().await??;
+        assert!(told.summary.contains("asked"), "{}", told.summary);
+        assert_eq!(told.saving, None, "the AI is not told what is open");
+        let offer = panel.offer().await?;
+        assert_eq!(offer.what, Proposal::SaveScene(save("My work")));
+        assert!(comp.quiet().await);
+        panel.send(&answer(&offer, yes)).await?;
+        if yes {
+            let step = comp.save_step(Ok(save("My work"))).await?;
+            assert_eq!(step, SceneStep::Save(save("My work")));
+        }
+        panel.event().await?;
+        assert!(comp.quiet().await);
+    }
+
+    // Another name than was asked for, and no panel to ask in.
+    drop(panel);
+    let mut panel = session.panel(TWO).await?;
+    let asked = |question: &str| IpcRequest::SaveScene {
+        question: question.to_owned(),
+        name: "My work".to_owned(),
+    };
+    for (question, found) in [(TWO, "Other"), ("", "My work")] {
+        ai.send(&asked(question)).await?;
+        comp.save_step(Ok(save(found))).await?;
+        assert!(ai.told().await?.is_err());
+        assert!(comp.quiet().await && panel.quiet().await);
+    }
+    Ok(())
 }
 
 #[tokio::test]

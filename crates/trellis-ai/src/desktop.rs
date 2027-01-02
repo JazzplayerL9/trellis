@@ -172,6 +172,14 @@ impl Desktop for LiveDesktop {
                 scene,
             ));
         }
+        if let DesktopAction::SaveScene { name } = action {
+            let question = self.question.clone().unwrap_or_default();
+            return self.runtime.block_on(trellis_client::save_scene(
+                &self.supervisor_socket,
+                question,
+                name,
+            ));
+        }
         self.runtime
             .block_on(trellis_client::act(&self.supervisor_socket, action))
     }

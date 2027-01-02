@@ -10,7 +10,7 @@ use trellis_proto::desktop_apps::InstalledApp;
 use trellis_proto::scene::{self, Scene, SceneWorkspace};
 use trellis_proto::scene_plan::{MAX_PLAN_BYTES, ScenePlan};
 
-use super::items_for_ai::{ForAi, Print};
+use super::items_for_ai::{ForAi, Print, quoted};
 use super::{Approved, Apps, May, SceneServer};
 use crate::wayland_headless::HeadlessWaylandServer;
 use trellis_proto::programs::find_program;
@@ -124,8 +124,11 @@ impl SceneServer {
                 there.push(line);
             }
             for folder in self.trusted_terminals(&scene, place, &mut leaves_out) {
-                // What is no UTF-8 gets a mark that no card shows.
-                there.push(format!("a terminal in {}", folder.to_string_lossy()));
+                let Some(name) = folder.to_str().and_then(quoted) else {
+                    leaves_out = true;
+                    continue;
+                };
+                there.push(format!("a terminal in {name}"));
                 folders.push(folder);
             }
             let there = match there.as_slice() {
@@ -139,6 +142,7 @@ impl SceneServer {
             places,
             leaves_out,
             opens: !items.is_empty(),
+            pinned: items.iter().any(ForAi::is_pinned),
             stamp: stamp(may, id, &scene, &apps, (&folders, &items))?,
         };
         let approved = Approved {

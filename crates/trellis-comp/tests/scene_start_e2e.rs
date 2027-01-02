@@ -237,6 +237,43 @@ fn check_saved_and_by_shortcut(desk: &Scene, scenes: &mut SceneServer, dir: &Pat
     Ok(())
 }
 
+/// Saving because the AI asked: what was shown is written, once, whatever is open by then.
+fn check_saved_by_ai(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let file = dir.join("scenes/ai-work.toml");
+    let first = scenes.plan_save(&*desk.server()?, "AI work")?;
+    check(
+        first.validate().is_ok() && !first.replaces && first.plan.scene == "ai-work",
+        format!("{first:?}"),
+    )?;
+    check(!file.exists(), "written without a yes")?;
+    let other = scenes.plan_save(&*desk.server()?, "AI work two")?;
+    let old = scenes.save_for_ai(&*desk.server()?, &first);
+    check(old.is_err() && !file.exists(), "not what was shown last")?;
+    let gone = scenes.save_for_ai(&*desk.server()?, &other);
+    check(gone.is_err(), "a yes to something else ends it")?;
+
+    let plan = scenes.plan_save(&*desk.server()?, "AI work")?;
+    let cad = window_id(desk, "cad")?;
+    let share = desk.server()?.state().core.tile_share(cad);
+    desk.server()?.state_mut().core.set_tile_share(cad, 3.0);
+    let told = scenes.save_for_ai(&*desk.server()?, &plan)?;
+    desk.server()?.state_mut().core.set_tile_share(cad, share);
+    check(told == "Saved as ai-work.", &told)?;
+    let text = std::fs::read_to_string(&file)?;
+    check(!text.contains("300"), "what is open now was written")?;
+    check(
+        scenes.save_for_ai(&*desk.server()?, &plan).is_err(),
+        "written twice",
+    )?;
+    let again = scenes.plan_save(&*desk.server()?, "AI work")?;
+    check(again.replaces, "the user is told that there is one")?;
+    scenes.save_for_ai(&*desk.server()?, &again)?;
+    check(
+        dir.join("scenes/ai-work.toml.old").exists(),
+        "the one before is kept",
+    )
+}
+
 fn check_saved_for_project(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
     // Saved for the project, it has them again; without one too, for a scene opened them.
     let folder = dir
@@ -576,6 +613,7 @@ fn inside() -> TestResult {
     let again = command(&desk, &mut scenes, &dir, &["start", "print"])??;
     check(!again.contains("Starting:"), again)?;
     check_saved_and_by_shortcut(&desk, &mut scenes, &dir)?;
+    check_saved_by_ai(&desk, &mut scenes, &dir)?;
     check(starts().lines().count() == 2, starts())?;
     // A named pipe under the name of a scene is refused, not waited for.
     let made = Command::new("mkfifo")

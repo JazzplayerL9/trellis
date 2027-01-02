@@ -74,6 +74,15 @@ pub async fn start_scene(socket: &Path, question: String, scene: String) -> Acti
     request(socket, IpcRequest::StartScene { question, scene }).await
 }
 
+/// Asks the supervisor at `socket` to save what is open as a scene called `name`, while answering
+/// `question`. Success means that the user is asked.
+///
+/// # Errors
+/// As for [`act`].
+pub async fn save_scene(socket: &Path, question: String, name: String) -> ActionResult {
+    request(socket, IpcRequest::SaveScene { question, name }).await
+}
+
 /// Asks the supervisor at `socket` to look up on the web what the user typed for `question`, and
 /// waits. The summary is what was found, marked as text from strangers. See
 /// [`trellis_proto::web`].

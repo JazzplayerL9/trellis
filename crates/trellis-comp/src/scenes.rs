@@ -26,6 +26,7 @@ mod items;
 mod items_for_ai;
 mod memory;
 mod save;
+mod save_for_ai;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -40,6 +41,7 @@ use trellis_proto::current_project;
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app_for_file, list_apps};
 use trellis_proto::runtime_paths::{verify_private_dir, write_private_atomic};
 use trellis_proto::scene::{self, Scene, SceneTab, SceneWorkspace, TERMINAL};
+use trellis_proto::scene_plan::SavePlan;
 use trellis_proto::trusted_folders::TRUSTED_FOLDERS;
 
 use crate::app_start::{AppStarter, NotStarted};
@@ -121,6 +123,17 @@ pub struct SceneServer {
     by_ai: Option<Instant>,
     /// Further windows of programs whose first is still to come.
     later: Vec<Later>,
+    /// What the user was last asked about saving for the AI.
+    to_save: Option<(SavePlan, Scene)>,
+}
+
+/// A scene made of what is open.
+struct Made {
+    id: String,
+    scene: Scene,
+    /// What could not be saved, in words.
+    problems: Vec<String>,
+    apps: Vec<InstalledApp>,
 }
 
 /// An application that is started again when its first window is there. Two at the same moment would
@@ -131,6 +144,8 @@ struct Later {
     what: Wanted,
     place: ScenePlace,
     since: Instant,
+    /// For the AI, which starts nothing during a privacy blackout.
+    by_ai: bool,
 }
 
 /// It is started after this time in any case.
@@ -150,6 +165,7 @@ impl SceneServer {
             home,
             by_ai: None,
             later: Vec::new(),
+            to_save: None,
         })
     }
 
@@ -163,6 +179,7 @@ impl SceneServer {
             home,
             by_ai: None,
             later: Vec::new(),
+            to_save: None,
         }
     }
 
@@ -250,17 +267,60 @@ impl SceneServer {
     /// # Errors
     /// Why there is no such scene now, in words for the user.
     fn save(&self, server: &HeadlessWaylandServer, asked: &Save) -> Result<String, String> {
+        let Made {
+            id,
+            scene,
+            problems,
+            apps,
+        } = self.scene_of_open(server, &asked.name, asked.project.as_deref())?;
+        save::write(&self.dir, &id, &scene, asked.replace)?;
+        let mut text = format!("Saved as {id}");
+        for place in &scene.workspaces {
+            let name = |id: &String| {
+                let app = apps.iter().find(|app| &app.id == id);
+                app.map_or_else(|| short(id), |app| short(&app.name))
+            };
+            let mut there: Vec<String> = place.apps.iter().map(name).collect();
+            there.extend(place.open.iter().map(items::called));
+            match place.terminals.len() {
+                0 => {}
+                1 => there.push("a terminal".to_owned()),
+                many => there.push(format!("{many} terminals")),
+            }
+            let line = format!("\n  {}: {}", place.number, there.join(", "));
+            text.push_str(&line);
+        }
+        if !problems.is_empty() {
+            text.extend(["\nLeft out: ", &problems.join(", ")]);
+        }
+        if asked.project.is_some() {
+            text.push_str(
+                "\nFiles that you opened from a program's own menu cannot be seen. Add them with: \
+                 trellis-scene add ",
+            );
+            text.push_str(&id);
+            text.push_str(" FILE");
+        }
+        Ok(text)
+    }
+
+    /// A scene called `name` of what is open now.
+    fn scene_of_open(
+        &self,
+        server: &HeadlessWaylandServer,
+        name: &str,
+        project: Option<&Path>,
+    ) -> Result<Made, String> {
         if server.state().is_session_locked() {
             return Err("The screen is locked.".to_owned());
         }
-        let id = save::id_for(&asked.name)
+        let id = save::id_for(name)
             .ok_or("The name needs a letter from a to z or a digit, for its file.")?;
         // As the names of open files are.
         let home = self
             .home
             .canonicalize()
             .unwrap_or_else(|_| self.home.clone());
-        let project = asked.project.as_deref();
         if let Some(project) = project {
             if !project.is_absolute() || !project.is_dir() {
                 return Err("There is no such project folder.".to_owned());
@@ -285,39 +345,16 @@ impl SceneServer {
             arrangement_of: &|tags| core.tag_arrangement(&output, tags),
             memory_of: &memory_of,
         };
-        let (scene, problems) = save::scene_of(&asked.name, &open, show, &now, &making);
+        let (scene, problems) = save::scene_of(name, &open, show, &now, &making);
         if scene.workspaces.is_empty() {
             return Err("Nothing is open that a scene could start.".to_owned());
         }
-        save::write(&self.dir, &id, &scene, asked.replace)?;
-        let mut text = format!("Saved as {id}");
-        for place in &scene.workspaces {
-            let name = |id: &String| {
-                let app = apps.iter().find(|app| &app.id == id);
-                app.map_or_else(|| short(id), |app| short(&app.name))
-            };
-            let mut there: Vec<String> = place.apps.iter().map(name).collect();
-            there.extend(place.open.iter().map(items::called));
-            match place.terminals.len() {
-                0 => {}
-                1 => there.push("a terminal".to_owned()),
-                many => there.push(format!("{many} terminals")),
-            }
-            let line = format!("\n  {}: {}", place.number, there.join(", "));
-            text.push_str(&line);
-        }
-        if !problems.is_empty() {
-            text.extend(["\nLeft out: ", &problems.join(", ")]);
-        }
-        if project.is_some() {
-            text.push_str(
-                "\nFiles that you opened from a program's own menu cannot be seen. Add them with: \
-                 trellis-scene add ",
-            );
-            text.push_str(&id);
-            text.push_str(" FILE");
-        }
-        Ok(text)
+        Ok(Made {
+            id,
+            scene,
+            problems,
+            apps,
+        })
     }
 
     fn set_up(
@@ -439,6 +476,7 @@ impl SceneServer {
                 what,
                 place: here,
                 since: Instant::now(),
+                by_ai: told.approved.is_some(),
             });
         } else {
             match self.launch(server, &app, what, here) {
@@ -450,6 +488,13 @@ impl SceneServer {
 
     /// Starts what waited for the first window of its program.
     fn start_later(&mut self, server: &mut HeadlessWaylandServer) {
+        let hidden = server.state().core.privacy_gate().is_active();
+        if server.state().is_session_locked() {
+            // Nothing starts behind the lock.
+            self.later.clear();
+        } else if hidden {
+            self.later.retain(|one| !one.by_ai);
+        }
         if self.later.is_empty() || server.spawns_frozen() {
             return;
         }

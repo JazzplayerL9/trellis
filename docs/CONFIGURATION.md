@@ -890,6 +890,8 @@ open = [
   when the window does not tell one. A scene that the AI started does not change this.
 - The scene stays with your settings and is never read from the project's folder, so a project from
   somebody else cannot start anything.
+- "Save this as my 3D printing workspace": the AI can ask for a scene of what is open. A card shows everything
+  that would be in it, each time, and only your click writes it. A scene with that file is kept beside the new one.
 - When the AI starts a scene, it opens the files you would not be asked about one by one: plain documents
   and pictures in `~/Projects` and `~/TrellisWorkspace`, folders in the file manager, and `https` pages. Models
   (3MF, STL, STEP) too, if the scene says with which program. The card shows each with its program. If a file
