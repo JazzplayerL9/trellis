@@ -54,6 +54,7 @@ smithay.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 trellis-draw = { workspace = true, features = ["text"] }

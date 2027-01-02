@@ -64,7 +64,7 @@ use crate::runtime_paths::read_capped;
 /// The most programs and terminals one scene starts.
 pub const MAX_SCENE_STARTS: usize = 24;
 /// The largest scene file read.
-const MAX_FILE_BYTES: u64 = 64 * 1024;
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 /// The most scene files listed.
 const MAX_SCENES: usize = 100;
 const MAX_NAME_CHARS: usize = 60;

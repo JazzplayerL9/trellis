@@ -1,7 +1,8 @@
 //! # `trellis-scene` — set the desktop up for a kind of work
 //!
-//! `trellis-scene [list | start NAME | save NAME]` lists the scenes in `~/.config/trellis/scenes`,
-//! or asks the running compositor to start one or to make one of what is open; see [`trellis_comp::scenes`].
+//! `trellis-scene [list | start NAME | save NAME | add NAME FILE]` lists the scenes in
+//! `~/.config/trellis/scenes`, asks the running compositor to start one or to make one of what is
+//! open, or writes a file into one; see [`trellis_comp::scenes`].
 
 use std::io::Write as _;
 use std::process::ExitCode;

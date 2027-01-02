@@ -897,9 +897,10 @@ open = [
 | `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters, the groups, the order and sizes of the tiles and the shape of a tree. Not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`, earlier ones as `3d-printing.toml.old.1` and so on. |
 | `trellis-scene save --project ~/Projects/lamp Lamp` | A scene for that project: also the files and folders in it that programs were started with, for instance from your file manager. What a scene opened is saved in every case. |
+| `trellis-scene add lamp notes.txt https://example.org` | The scene also opens these files, folders and pages, on the workspace it shows. `--workspace 2` is another one, `--with org.kde.kate` another program than usual. The rest of the file, comments included, stays as it is. |
 
-A file that you opened from a program's own menu cannot be seen from outside. Add it to the scene's
-file under `open`; `trellis-scene save` says which file that is. Files outside the project are left
+A file that you opened from a program's own menu cannot be seen from outside. Add it with
+`trellis-scene add`. Files outside the project are left
 out, and no command line is ever saved.
 
 The launcher (`Super+R`) lists them too, as "Scene: 3D printing". A scene can have a shortcut, by the

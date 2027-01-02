@@ -19,6 +19,7 @@
 //! Two files in `$XDG_RUNTIME_DIR/trellis`, as for `trellis-awake`: the command writes
 //! [`REQUEST_FILE`] with a number of its own and waits for that number in [`ANSWER_FILE`].
 
+mod add;
 mod for_ai;
 mod items;
 mod memory;
@@ -288,10 +289,11 @@ impl SceneServer {
         }
         if project.is_some() {
             text.push_str(
-                "\nFiles that you opened from a program's own menu cannot be seen. Add them under \
-                 \"open\" in ",
+                "\nFiles that you opened from a program's own menu cannot be seen. Add them with: \
+                 trellis-scene add ",
             );
-            text.push_str(&self.dir.join(format!("{id}.toml")).to_string_lossy());
+            text.push_str(&id);
+            text.push_str(" FILE");
         }
         Ok(text)
     }
@@ -759,7 +761,8 @@ fn take_request(runtime: &Path) -> Option<Request> {
 /// `trellis-scene --help` text.
 pub const CLI_USAGE: &str = "\
 Usage: trellis-scene [list | start NAME |
-                      save [--replace] [--project FOLDER] NAME]
+                      save [--replace] [--project FOLDER] NAME |
+                      add [--workspace N] [--with APP] NAME FILE...]
 
 Sets the desktop up for a kind of work: programs and terminals, each on its
 workspace. A scene is a file, ~/.config/trellis/scenes/NAME.toml.
@@ -771,6 +774,10 @@ workspace. A scene is a file, ~/.config/trellis/scenes/NAME.toml.
                layouts, masters, groups and sizes. With --replace over the one of
                that name, which is kept as NAME.toml.old. With --project for the
                project in FOLDER: also its files that programs were started with.
+  add NAME FILE...
+               Also open these files, folders or web addresses, on workspace N or
+               the one the scene shows, with APP (the name of its .desktop file)
+               or what usually opens them. Nothing else in the file changes.
 ";
 
 /// Runs `trellis-scene` with `args` (without the program name): what to print, and whether it
@@ -796,6 +803,11 @@ pub fn run_cli(
         ["save", rest @ ..] => {
             let save = save_asked(rest)?;
             ask(None, Some(save), runtime, wait)
+        }
+        ["add", rest @ ..] => {
+            let asked = add::Add::asked(rest).ok_or_else(|| CLI_USAGE.to_owned())?;
+            let home = std::env::home_dir().ok_or("error: no home folder\n")?;
+            add::add(scenes, &home, &asked).map_err(|err| format!("{err}\n"))
         }
         _ => Err(CLI_USAGE.to_owned()),
     }

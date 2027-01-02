@@ -128,17 +128,7 @@ pub(super) struct Making<'a> {
 impl Making<'_> {
     /// `path` as the scene's file has it, or `None` if it cannot be written there.
     fn text_of(&self, path: &Path) -> Option<String> {
-        let inside = self
-            .project
-            .and_then(|project| path.strip_prefix(project).ok());
-        let inside = inside.map(|rest| match rest.to_str() {
-            Some("") => Some("."),
-            // The home folder stands for that.
-            text => text.filter(|text| !text.starts_with('~')),
-        });
-        let text = inside.flatten().map(str::to_owned);
-        text.or_else(|| whole_text(path, self.home))
-            .filter(|text| !text.chars().any(char::is_control))
+        text_in(self.project, self.home, path)
     }
 
     /// The application of a window, and the scene's entries for what is open in it.
@@ -354,6 +344,19 @@ fn app_of<'a>(apps: &'a [InstalledApp], app_id: &str, program: &str) -> Option<&
             let mut all = apps.iter().filter(runs);
             all.next().filter(|_| all.next().is_none())
         })
+}
+
+/// `path` as the file of a scene for `project` has it, or `None` if it cannot be written there.
+pub(super) fn text_in(project: Option<&Path>, home: &Path, path: &Path) -> Option<String> {
+    let inside = project.and_then(|project| path.strip_prefix(project).ok());
+    let inside = inside.map(|rest| match rest.to_str() {
+        Some("") => Some("."),
+        // The home folder stands for that.
+        text => text.filter(|text| !text.starts_with('~')),
+    });
+    let text = inside.flatten().map(str::to_owned);
+    text.or_else(|| whole_text(path, home))
+        .filter(|text| !text.chars().any(char::is_control))
 }
 
 /// `path` from the home folder or from the root.
