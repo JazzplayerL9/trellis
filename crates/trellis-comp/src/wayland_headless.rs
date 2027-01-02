@@ -121,7 +121,7 @@ use crate::screensaver_bus::ScreenSaverBus;
 use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
-use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets, SavedTab};
+use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
 mod activation;
@@ -158,6 +158,7 @@ mod low_battery;
 mod motion_state;
 mod newcomer;
 mod night_light_state;
+mod places;
 mod pointer_constraint;
 mod pointer_drag;
 mod pointer_target;
@@ -361,28 +362,6 @@ struct TrackedToplevel {
     kept_title: Option<kept_title::KeptTitle>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PendingRestore {
-    slot_index: usize,
-    tag_mask: u16,
-    floating: bool,
-    /// Where it floated.
-    place: Option<Rect>,
-    /// Its share of its row or column.
-    share: f32,
-    /// Which tab of a group it was.
-    tab: Option<SavedTab>,
-    focused: bool,
-    has_focused_peer: bool,
-}
-
-#[derive(Debug, Clone)]
-struct PendingAppRestore {
-    app_id_lower: String,
-    restore: PendingRestore,
-    expires_at: Instant,
-}
-
 /// Smithay compositor state bridging real Wayland protocol handlers onto [`CompositorCore`].
 pub struct HeadlessWaylandState {
     /// Pure-Rust `dwl` tiling core.
@@ -511,13 +490,10 @@ pub struct HeadlessWaylandState {
     dmabuf_buffers: HashMap<ObjectId, CommittedDmabuf>,
     /// Superseded `dmabuf` `WlBuffer`s released right after the next GLES frame finishes.
     retired_dmabuf_buffers: Vec<WlBuffer>,
-    /// Reload-restored client PIDs mapped to their saved tiling slot, tags, and focus flag.
-    pending_restores: HashMap<i32, PendingRestore>,
+    /// Where the windows from before a reload were.
+    places: places::Places,
     /// What the terminals that are still to open were called, by process.
     pending_titles: HashMap<i32, kept_title::KeptTitle>,
-    /// Reload-restored GUI apps matched by `app_id` (handles apps like Firefox/Brave that fork
-    /// through wrapper scripts and connect under a child PID).
-    pending_app_restores: Vec<PendingAppRestore>,
     /// Windows of applications the AI started; they never take the keyboard from the user.
     ai_windows: ai_windows::AiWindows,
     scene_windows: scene_windows::SceneWindows,
@@ -642,9 +618,8 @@ impl HeadlessWaylandState {
             next_shm_revision: 0,
             dmabuf_buffers: HashMap::new(),
             retired_dmabuf_buffers: Vec::new(),
-            pending_restores: HashMap::new(),
+            places: places::Places::default(),
             pending_titles: HashMap::new(),
-            pending_app_restores: Vec::new(),
             ai_windows: ai_windows::AiWindows::default(),
             scene_windows: scene_windows::SceneWindows::default(),
             app_asked: None,
@@ -2119,12 +2094,7 @@ impl HeadlessWaylandState {
             .and_then(|kept| kept.instead_of(title.as_deref()))
             .map(str::to_owned)
             .or(title);
-        let pending_by_pid = pid.and_then(|pid| self.pending_restores.remove(&pid));
-        let pending_restore = pending_by_pid.or_else(|| {
-            app_id
-                .as_deref()
-                .and_then(|aid| self.take_pending_app_restore(aid))
-        });
+        let pending_restore = self.places.take(pid, app_id.as_deref().unwrap_or_default());
         let restored_now = pending_restore.is_some();
         let in_scene = (!restored_now)
             .then(|| self.scene_place_on_map(pid, app_id.as_deref().unwrap_or_default()))
@@ -2308,8 +2278,7 @@ impl HeadlessWaylandState {
         real_pid: Option<i32>,
         auto_focus: bool,
     ) -> (u64, bool) {
-        let by_pid = pid.and_then(|p| self.pending_restores.remove(&p));
-        let restore = by_pid.or_else(|| self.take_pending_app_restore(&spec.app_id));
+        let restore = self.places.take(pid, &spec.app_id);
         let restored = restore.is_some();
         let in_scene = (!restored)
             .then(|| self.scene_place_on_map(real_pid, &spec.app_id))
@@ -2336,9 +2305,9 @@ impl HeadlessWaylandState {
     }
 
     /// Puts a window back where it was before the reload.
-    fn restore_placement(&mut self, window_id: u64, restore: &PendingRestore) {
-        if let Some(place) = restore.place {
-            self.core.restore_floating_place(window_id, place);
+    fn restore_placement(&mut self, window_id: u64, restore: &places::Place) {
+        if let Some(rect) = restore.rect {
+            self.core.restore_floating_place(window_id, rect);
         }
         self.core.set_tile_share(window_id, restore.share);
         self.core.apply_restored_window_placement(
@@ -2349,26 +2318,12 @@ impl HeadlessWaylandState {
             restore.focused,
             restore.has_focused_peer,
         );
-        if restore.place.is_none() {
+        if restore.rect.is_none() {
             self.core.place_new_window(window_id);
         }
         if let Some(tab) = restore.tab {
             self.core.rejoin_group(window_id, tab);
         }
-    }
-
-    fn take_pending_app_restore(&mut self, app_id: &str) -> Option<PendingRestore> {
-        let now = Instant::now();
-        self.pending_app_restores.retain(|p| p.expires_at > now);
-        let needle = app_id.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return None;
-        }
-        let pos = self
-            .pending_app_restores
-            .iter()
-            .position(|p| p.app_id_lower == needle)?;
-        Some(self.pending_app_restores.remove(pos).restore)
     }
 
     fn sync_toplevel_metadata(&mut self, surface: &ToplevelSurface) {
@@ -2394,7 +2349,7 @@ impl HeadlessWaylandState {
                 .update_window_metadata(window_id, title, app_id.clone());
         if !already_restored
             && let Some(ref aid) = app_id
-            && let Some(restore) = self.take_pending_app_restore(aid)
+            && let Some(restore) = self.places.take(None, aid)
         {
             if let Some(tracked) = self.toplevels.get_mut(&surf_id) {
                 tracked.restored = true;
@@ -3113,7 +3068,7 @@ pub struct HeadlessWaylandServer {
 struct DeferredLaunch {
     saved: SavedGuiApp,
     old_pid: Option<i32>,
-    restore: PendingRestore,
+    place: places::PlaceId,
     spawn: bool,
     deadline: Instant,
 }
@@ -3767,7 +3722,7 @@ impl HeadlessWaylandServer {
             }
             let restore = i32::try_from(pid)
                 .ok()
-                .and_then(|p| self.state.pending_restores.get(&p).copied());
+                .and_then(|p| self.state.places.of_process(p));
             let title = i32::try_from(pid)
                 .ok()
                 .and_then(|p| self.state.pending_titles.get(&p))
@@ -3780,7 +3735,7 @@ impl HeadlessWaylandServer {
                 slot_index: restore.map_or(next_slot, |r| r.slot_index),
                 session: Some(session.clone()),
                 floating: restore.is_some_and(|r| r.floating),
-                place: restore.and_then(|r| r.place),
+                place: restore.and_then(|r| r.rect),
                 share: restore.map_or(1.0, |r| r.share),
                 tab: restore.and_then(|r| r.tab),
             });
@@ -3865,9 +3820,8 @@ impl HeadlessWaylandServer {
             .core
             .expect_layout_memories(&ckpt.layout_memories);
         self.state.surface_dirty = true;
-        self.state.pending_restores.clear();
+        self.state.places.clear();
         self.state.pending_titles.clear();
-        self.state.pending_app_restores.clear();
         let has_focused_peer =
             ckpt.terminals.iter().any(|t| t.focused) || ckpt.apps.iter().any(|a| a.focused);
 
@@ -3888,19 +3842,17 @@ impl HeadlessWaylandServer {
                 if session.is_some() {
                     self.state.keep_title(pid_i32, saved.title.as_ref());
                 }
-                self.state.pending_restores.insert(
-                    pid_i32,
-                    PendingRestore {
-                        slot_index: saved.slot_index,
-                        tag_mask: saved.tag_mask,
-                        floating: saved.floating,
-                        place: saved.place,
-                        share: saved.share,
-                        tab: saved.tab,
-                        focused: saved.focused,
-                        has_focused_peer,
-                    },
-                );
+                let place = places::Place {
+                    slot_index: saved.slot_index,
+                    tag_mask: saved.tag_mask,
+                    floating: saved.floating,
+                    rect: saved.place,
+                    share: saved.share,
+                    tab: saved.tab,
+                    focused: saved.focused,
+                    has_focused_peer,
+                };
+                self.state.places.keep_for_process(place, pid_i32);
             }
         }
 
@@ -3910,11 +3862,11 @@ impl HeadlessWaylandServer {
         let app_expires = Instant::now() + Duration::from_secs(30);
         let launch_deadline = Instant::now() + RELAUNCH_MAX_WAIT;
         for saved in &ckpt.apps {
-            let restore = PendingRestore {
+            let place = places::Place {
                 slot_index: saved.slot_index,
                 tag_mask: saved.tag_mask,
                 floating: saved.floating,
-                place: saved.place,
+                rect: saved.place,
                 share: saved.share,
                 tab: saved.tab,
                 focused: saved.focused,
@@ -3925,28 +3877,20 @@ impl HeadlessWaylandServer {
                 app_key.as_str(),
                 "firefox" | "firefox-esr" | "brave-browser" | "chromium" | "google-chrome"
             );
-            let should_spawn =
-                !is_single_instance || spawned_single_instance.insert(app_key.clone());
+            let should_spawn = !is_single_instance || spawned_single_instance.insert(app_key);
             let mut relaunch = saved.clone();
             relaunch.argv = crate::persistence::normalize_relaunch_argv(relaunch.argv);
-            if let Some(old_pid) = saved.pid {
-                // If the old instance reconnects instead of dying, put it back in its slot.
-                self.state.pending_restores.insert(old_pid, restore);
-            }
+            // If the old instance reconnects instead of dying, its windows go back to their places.
+            let app_id = &saved.app_id;
+            let places = &mut self.state.places;
+            let place = places.keep_for_app(place, saved.pid, app_id, app_expires);
             self.deferred_launches.push(DeferredLaunch {
                 saved: relaunch,
                 old_pid: saved.pid,
-                restore,
+                place,
                 spawn: should_spawn,
                 deadline: launch_deadline,
             });
-            if !app_key.is_empty() {
-                self.state.pending_app_restores.push(PendingAppRestore {
-                    app_id_lower: app_key,
-                    restore,
-                    expires_at: app_expires,
-                });
-            }
         }
     }
 
@@ -4114,17 +4058,17 @@ impl HeadlessWaylandServer {
                 waiting.push(launch);
                 continue;
             }
-            // Resolved either way: the old PID's restore slot must not linger, or a reused PID
-            // could later be dropped into it.
-            if !survived && let Some(old) = launch.old_pid {
-                let _ = self.state.pending_restores.remove(&old);
+            // Resolved either way: the old PID must not keep a place, or a reused PID could
+            // later be dropped into it.
+            if !survived {
+                self.state.places.is_now(launch.place, None);
             }
             if survived || !launch.spawn {
                 continue;
             }
             if let Some(pid) = self.spawn_gui_app(&launch.saved) {
                 if let Ok(pid_i32) = i32::try_from(pid) {
-                    self.state.pending_restores.insert(pid_i32, launch.restore);
+                    self.state.places.is_now(launch.place, Some(pid_i32));
                 }
                 self.relaunched_apps.insert(pid, launch.saved);
             }
@@ -4678,7 +4622,7 @@ impl HeadlessWaylandServer {
             // A child that exited without mapping must not leave its restore slot behind for
             // a reused PID to fall into.
             if let Ok(pid_i32) = i32::try_from(pid) {
-                let _ = self.state.pending_restores.remove(&pid_i32);
+                self.state.places.process_ended(pid_i32);
                 let _ = self.state.pending_titles.remove(&pid_i32);
             }
             let was_mapped = self.terminal_mapped.remove(&pid);

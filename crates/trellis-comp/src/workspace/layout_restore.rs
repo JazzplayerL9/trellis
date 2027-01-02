@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use tracing::info;
 use trellis_layout::Memory;
 
 use super::{CompositorCore, MemoryPlace};
@@ -32,6 +33,13 @@ pub(super) struct Expected {
     until: Instant,
 }
 
+/// For the log: a tree that came back in another shape could not be explained without it. It
+/// has numbers of windows, no names.
+fn tell(what: &str, (output, tags, layout): &MemoryPlace, memory: &Memory) {
+    let memory = serde_json::to_string(memory).unwrap_or_default();
+    info!(%output, tags, %layout, memory, "what a layout remembers: {what}");
+}
+
 impl CompositorCore {
     /// What the layouts remember, for a [`crate::reload::ReloadCheckpoint`].
     #[must_use]
@@ -51,7 +59,7 @@ impl CompositorCore {
         let host = &self.layouts;
         let places = host.memory.keys().chain(host.expected.keys());
         let places: std::collections::BTreeSet<&MemoryPlace> = places.collect();
-        places
+        let saved: Vec<SavedLayoutMemory> = places
             .into_iter()
             .take(MOST)
             .filter_map(|place| {
@@ -65,7 +73,15 @@ impl CompositorCore {
                     memory,
                 })
             })
-            .collect()
+            .collect();
+        for one in &saved {
+            tell(
+                "saved",
+                &(one.output.clone(), one.tags, one.layout),
+                &one.memory,
+            );
+        }
+        saved
     }
 
     /// Gives the layouts back what they remembered, as soon as their windows are there.
@@ -78,6 +94,7 @@ impl CompositorCore {
             .map(|one| {
                 let place = (one.output.clone(), one.tags, one.layout);
                 let memory = one.memory.clone();
+                tell("expected", &place, &memory);
                 (place, Expected { memory, until })
             })
             .collect();
@@ -110,6 +127,7 @@ impl CompositorCore {
         let missing = memory.is_about(|id| (MISSING..LOST).contains(&id));
         if !missing || Instant::now() >= expected.until {
             self.layouts.expected.remove(place);
+            tell(if missing { "given up" } else { "back" }, place, &memory);
         }
         (memory, true)
     }
@@ -224,6 +242,129 @@ mod tests {
             }
             assert_eq!(places(&core, &ids), before, "{slots:?}");
             assert!(core.layouts.expected.is_empty(), "nothing to wait for");
+        }
+        Ok(())
+    }
+
+    /// Three windows of one program on a workspace that is not in view, one border moved.
+    #[test]
+    fn a_hidden_workspace_has_its_tree_again_when_it_is_shown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let third = TagMask::from_tag(3).unwrap_or(TagMask::TAG_ONE);
+        let mut old = core()?;
+        old.set_layout(LayoutId::TILE);
+        let _ = open(&mut old, "foot");
+        old.view_tags(third);
+        old.set_layout(LayoutId::literal("tree"));
+        for _ in 0..3 {
+            let _ = open(&mut old, "browser");
+        }
+        old.adjust_mfact(0.2);
+        let order = old.windows_with_tabs();
+        let before = places(&old, &order);
+        old.view_tags(TagMask::TAG_ONE);
+        let (tags, layout, mfact, nmaster) = old.primary_output_view();
+        let per_tag = old.primary_output_per_tag_layouts();
+        let saved = old.saved_layout_memories();
+        for shown_early in [false, true] {
+            let mut new = core()?;
+            let tags = TagMask::from_raw(tags);
+            new.restore_output_view(tags, layout, mfact, nmaster, &per_tag);
+            new.expect_layout_memories(&saved);
+            if shown_early {
+                new.view_tags(third);
+            }
+            let mut ids = Vec::new();
+            for (slot, tags) in [TagMask::TAG_ONE, third, third, third]
+                .into_iter()
+                .enumerate()
+            {
+                let id = open(&mut new, "browser");
+                new.apply_restored_window_placement(id, tags, slot, false, false, true);
+                ids.push(id);
+            }
+            new.view_tags(third);
+            assert_eq!(
+                places(&new, &ids).get(1..),
+                before.get(1..),
+                "{shown_early}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The user may look at the workspace, away, and at it again while its windows come, and may
+    /// take one into use.
+    #[test]
+    fn nothing_the_user_looks_at_meanwhile_spoils_the_tree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let third = TagMask::from_tag(3).unwrap_or(TagMask::TAG_ONE);
+        for dragged in [false, true] {
+            let mut old = core()?;
+            old.set_layout(LayoutId::TILE);
+            let _ = open(&mut old, "foot");
+            old.view_tags(third);
+            old.set_layout(LayoutId::literal("tree"));
+            let ids: Vec<u64> = (0..3).map(|_| open(&mut old, "browser")).collect();
+            if dragged && let Some(last) = ids.last() {
+                assert!(old.land_at(*last, (200.0, 1000.0)));
+            }
+            old.adjust_mfact(0.2);
+            let before = places(&old, &old.windows_with_tabs());
+            old.view_tags(TagMask::TAG_ONE);
+            let (tags, layout, mfact, nmaster) = old.primary_output_view();
+            let per_tag = old.primary_output_per_tag_layouts();
+            let saved = old.saved_layout_memories();
+            for (order, steps) in
+                (0..6_usize).flat_map(|order| (0..256_u32).map(move |s| (order, s)))
+            {
+                let mut new = core()?;
+                let tags = TagMask::from_raw(tags);
+                new.restore_output_view(tags, layout, mfact, nmaster, &per_tag);
+                new.expect_layout_memories(&saved);
+                let orders = [
+                    [1, 2, 3],
+                    [1, 3, 2],
+                    [2, 1, 3],
+                    [2, 3, 1],
+                    [3, 1, 2],
+                    [3, 2, 1],
+                ];
+                let slots = orders.get(order).copied().unwrap_or([1, 2, 3]);
+                let mut back = [0; 4];
+                for (at, slot) in slots.into_iter().chain([0]).enumerate() {
+                    let look = (steps >> (2 * at)) & 3;
+                    new.view_tags(if look & 1 == 0 {
+                        TagMask::TAG_ONE
+                    } else {
+                        third
+                    });
+                    let id = open(&mut new, "browser");
+                    let tags = if slot == 0 { TagMask::TAG_ONE } else { third };
+                    new.apply_restored_window_placement(
+                        id,
+                        tags,
+                        slot,
+                        false,
+                        false,
+                        look & 2 != 0,
+                    );
+                    let _ = new.set_frame_limits(id, (300, 200), (0, 0));
+                    if look & 2 != 0 {
+                        new.focus_window(Some(id));
+                    }
+                    if let Some(own) = back.get_mut(slot) {
+                        *own = id;
+                    }
+                }
+                new.view_tags(third);
+                let after = places(&new, &back);
+                assert_eq!(
+                    after.get(1..),
+                    before.get(1..),
+                    "{dragged} {slots:?} {steps:b}"
+                );
+            }
         }
         Ok(())
     }

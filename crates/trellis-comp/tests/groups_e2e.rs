@@ -13,9 +13,10 @@ use scene_support::{BLUE, GREEN, RED, Scene, TestResult, Window, check, expect_f
 use smithay::backend::input::{AxisSource, ButtonState};
 use trellis_comp::reload::{ReloadCheckpoint, SavedGuiApp};
 use trellis_comp::scroll::{Scroll, ScrollStep};
+use trellis_comp::tags::TagMask;
 use trellis_comp::wayland_headless::NodeKind;
 use trellis_comp::{CompositorCore, KeyModifiers, KeySymbol};
-use trellis_proto::{Rect, TrellisConfig};
+use trellis_proto::{LayoutId, Rect, TrellisConfig};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::State;
 
 const YELLOW: u32 = 0xffff_ff00;
@@ -327,30 +328,32 @@ fn a_dialog_of_a_tab_floats_above_it() -> TestResult {
     check(floating("third") == Some(false), "its window is hidden")
 }
 
+/// Window `id` as a program to start again after a reload.
+fn saved_app(core: &CompositorCore, slot_index: usize, id: u64) -> Option<SavedGuiApp> {
+    core.window_summary(id).map(|window| SavedGuiApp {
+        app_id: window.app_id,
+        argv: vec!["true".to_owned()],
+        cwd: None,
+        slot_index,
+        tag_mask: window.tag_mask,
+        floating: false,
+        place: None,
+        share: core.tile_share(id),
+        tab: core.saved_tab(id),
+        focused: core.focused_window_id() == Some(id),
+        pid: None,
+    })
+}
+
 #[test]
 fn a_group_comes_back_after_a_reload() -> TestResult {
     let mut scene = start("group-save")?;
     let (_left, _right, _third, tile) = tabbed(&mut scene)?;
     let ids: Vec<u64> = scene.server()?.state().core.windows_with_tabs();
     check(ids.len() == 3, format!("{ids:?}"))?;
-    let as_app = |core: &CompositorCore, slot_index: usize, id: u64| {
-        core.window_summary(id).map(|window| SavedGuiApp {
-            app_id: window.app_id,
-            argv: vec!["true".to_owned()],
-            cwd: None,
-            slot_index,
-            tag_mask: window.tag_mask,
-            floating: false,
-            place: None,
-            share: core.tile_share(id),
-            tab: core.saved_tab(id),
-            focused: core.focused_window_id() == Some(id),
-            pid: None,
-        })
-    };
     let mut apps = Vec::new();
     for (slot, id) in ids.into_iter().enumerate() {
-        apps.extend(as_app(&scene.server()?.state().core, slot, id));
+        apps.extend(saved_app(&scene.server()?.state().core, slot, id));
     }
     let saved = scene.server()?.build_reload_checkpoint();
     let loaded = ReloadCheckpoint::new(
@@ -533,4 +536,75 @@ fn a_floating_window_let_go_of_on_the_tabs_becomes_one() -> TestResult {
     check(now == ["right", "loose", "third"], format!("{now:?}"))?;
     check(!scene.server()?.state().is_dragging(), "still held")?;
     check(outline(&scene)?.is_none(), "an outline is left")
+}
+
+/// As on a real desktop: a group of terminals in view, and on another workspace a tree of three
+/// windows of one browser, which come back in their order but after the workspace was looked at.
+#[test]
+fn the_tree_of_another_workspace_comes_back_after_a_reload() -> TestResult {
+    for early in [false, true] {
+        let mut scene = start("tree-save")?;
+        let _terms = tabbed(&mut scene)?;
+        let third = TagMask::from_tag(3).ok_or("no tag 3")?;
+        scene.server()?.state_mut().core.view_tags(third);
+        scene
+            .server()?
+            .state_mut()
+            .core
+            .set_layout(LayoutId::literal("tree"));
+        for _ in 0..3 {
+            let win = scene.open("brave-browser")?;
+            scene.answer(&win, RED)?;
+        }
+        scene.server()?.state_mut().core.adjust_mfact(0.2);
+        let places = |scene: &Scene| -> Result<Vec<Rect>, Box<dyn std::error::Error>> {
+            let all = scene.server()?.wm_state().windows;
+            let mine = all.into_iter().filter(|w| w.app_id == "brave-browser");
+            Ok(mine.map(|w| w.geometry).collect())
+        };
+        let before = places(&scene)?;
+        scene.server()?.state_mut().core.view_tags(TagMask::TAG_ONE);
+        let (loaded, ids) = {
+            let server = scene.server()?;
+            let core = &server.state().core;
+            (server.build_reload_checkpoint(), core.windows_with_tabs())
+        };
+        let mut loaded = loaded;
+        loaded.terminals.clear();
+        loaded.apps.clear();
+        for (slot, id) in ids.into_iter().enumerate() {
+            let app = saved_app(&scene.server()?.state().core, slot, id);
+            let first = !loaded.apps.iter().any(|app| app.app_id == "brave-browser");
+            loaded.apps.extend(app.map(|mut app| {
+                if first && app.app_id == "brave-browser" {
+                    // One process has all of them, as with a real browser.
+                    app.pid = i32::try_from(std::process::id()).ok();
+                }
+                app
+            }));
+        }
+        let loaded: ReloadCheckpoint = serde_json::from_str(&serde_json::to_string(&loaded)?)?;
+        drop(scene);
+
+        let mut scene = start("tree-load")?;
+        scene.server()?.apply_reload_checkpoint(&loaded);
+        if early {
+            scene.server()?.state_mut().core.view_tags(third);
+        }
+        for name in [
+            "brave-browser",
+            "brave-browser",
+            "brave-browser",
+            "left",
+            "right",
+            "third",
+        ] {
+            let win = scene.open(name)?;
+            scene.answer(&win, RED)?;
+        }
+        scene.server()?.state_mut().core.view_tags(third);
+        let after = places(&scene)?;
+        check(after == before, format!("{early}: {before:?} {after:?}"))?;
+    }
+    Ok(())
 }
