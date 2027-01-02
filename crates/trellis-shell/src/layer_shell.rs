@@ -41,7 +41,7 @@ use smithay_client_toolkit::seat::pointer::{
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
-    Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+    KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
     LayerSurfaceConfigure,
 };
 use smithay_client_toolkit::shm::slot::SlotPool;
@@ -72,6 +72,7 @@ use crate::tray::{ItemStatus, TrayButton, TrayCommand, TrayHandle, TrayItemView,
 mod awake_menu;
 mod layout_menu;
 pub(crate) mod layout_picture;
+mod place;
 mod popups;
 mod presence;
 mod requests;
@@ -224,6 +225,7 @@ struct LayerBarState {
     /// or the entered output's scale); the buffer is `width·scale × height·scale`.
     scale: u32,
     configured: bool,
+    place: place::Place,
     closed: bool,
     frames_committed: u64,
     /// Whether anybody can see the bar.
@@ -282,7 +284,7 @@ impl LayerBarState {
     }
 
     fn draw(&mut self) {
-        if !self.configured || self.width == 0 || self.height == 0 {
+        if !self.take_place() || self.width == 0 || self.height == 0 {
             return;
         }
         let scale = self.scale.clamp(1, MAX_BUFFER_SCALE);
@@ -1341,24 +1343,16 @@ impl LayerShellClient {
         let shm =
             Shm::bind(&globals, &qh).map_err(|e| LayerShellError::MissingGlobal(e.to_string()))?;
 
-        let (edge, bar_height) = shared.lock().map_or((BarEdge::Top, 28_u32), |g| {
-            (
-                g.snapshot.config.bar.edge,
-                u32::from(g.snapshot.config.bar.height_px),
-            )
-        });
+        let place = shared.lock().map_or_else(
+            |_| place::Place::default(),
+            |g| place::Place::of(&g.snapshot.config.bar),
+        );
 
         let surface = compositor.create_surface(&qh);
         let layer =
             layer_shell.create_layer_surface(&qh, surface, Layer::Top, Some("trellis-bar"), None);
-        let anchor = match edge {
-            BarEdge::Top => Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
-            BarEdge::Bottom => Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        };
-        layer.set_anchor(anchor);
+        place.ask(&layer);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer.set_size(0, bar_height);
-        layer.set_exclusive_zone(i32::try_from(bar_height).unwrap_or(28));
         layer.commit();
 
         let pool = SlotPool::new(1920 * 64 * 4, &shm)
@@ -1377,7 +1371,8 @@ impl LayerShellClient {
             text: text.map_or(TextSource::System, TextSource::Fixed),
             hit_regions: BarHitRegions::default(),
             width: 0,
-            height: bar_height,
+            height: place.height,
+            place,
             scale: 1,
             configured: false,
             closed: false,

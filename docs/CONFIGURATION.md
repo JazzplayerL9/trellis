@@ -135,6 +135,7 @@ Fractional scaling is not supported.
 
 ```toml
 [bar]
+enabled = true                  # false: no bar
 edge = "top"                    # or "bottom"
 height_px = 28                  # 16 to 128
 font_family = "sans-serif"
@@ -145,8 +146,10 @@ clock_format = "%a %b %d  %H:%M"   # chrono/strftime syntax; widgets show 12 or 
 ```
 
 `modules` turns modules on and off; it does not change their order. The tools and the
-stay-awake cup are always there; the battery and the volume are shown when there is one. `enabled = false` does
-not hide the bar of `trellis-shell`.
+stay-awake cup are always there; the battery and the volume are shown when there is one.
+
+`enabled = false` takes the bar away and gives its space to the windows. Notifications, the volume
+display and all shortcuts stay; `Super+S` lists them. This, `edge` and `height_px` count at once.
 
 ## Tiling
 

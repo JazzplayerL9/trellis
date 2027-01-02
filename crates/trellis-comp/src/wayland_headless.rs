@@ -2455,7 +2455,9 @@ impl HeadlessWaylandState {
         // Before the buffers are ingested: a null buffer on a shown toplevel unmaps it, and
         // its last frame must still be there to become the closing snapshot.
         let unmapped_now = self.unmap_toplevel_on_null_buffer(surface);
+        let was_drawn = self.shm_buffers.contains_key(&surf_id);
         self.ingest_surface_tree_buffers(surface);
+        let is_drawn = self.shm_buffers.contains_key(&surf_id);
         self.popups.commit(surface);
         // The commit that unmapped a toplevel is not its next initial commit.
         if !unmapped_now && let Some(toplevel) = self.unmapped_toplevels.remove(&surf_id) {
@@ -2502,9 +2504,13 @@ impl HeadlessWaylandState {
                 s.size = Some(target_size);
                 changed
             });
-            if needs_configure {
+            // The bar was hidden by this commit; the next one without a buffer shows it again,
+            // and waits for an answer.
+            let hidden_now = was_drawn && !is_drawn;
+            if (needs_configure || !is_drawn) && !hidden_now {
                 ls.send_configure();
             }
+            self.surface_dirty |= hidden_now;
             self.recompute_layer_insets();
         }
 

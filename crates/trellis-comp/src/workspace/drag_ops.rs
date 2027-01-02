@@ -85,6 +85,13 @@ impl CompositorCore {
         Some(self.work_area_for(out.geometry, out.insets))
     }
 
+    /// The part of the focused screen that windows are laid out in.
+    #[must_use]
+    pub fn focused_work_area(&self) -> Option<Rect> {
+        let out = self.outputs.get(self.focused_output.as_ref()?)?;
+        Some(self.work_area_for(out.geometry, out.insets))
+    }
+
     /// Whether window `id` is a tile among others on screen that could take its place. The
     /// floating layout has none, and the layouts that show one window at a time neither.
     fn is_shown_tile(&self, id: u64) -> bool {
