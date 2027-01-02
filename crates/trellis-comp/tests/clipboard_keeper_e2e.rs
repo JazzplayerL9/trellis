@@ -833,7 +833,12 @@ fn copy_and_paste_with_the_real_tools(name: &str, fullscreen: bool) -> TestResul
             .server
             .simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('f'))?;
     }
-    // Long enough for the window to be in the layout on screen.
+    // It never draws either, so at first it is waited for itself. Then it is in the layout on
+    // screen, as the terminal is.
+    let settled = desktop.work(&mut app, Duration::from_secs(10), |desktop, _| {
+        !desktop.server.state().layout_transaction_pending()
+    })?;
+    check(settled, "the window is not in the layout")?;
     let _ = desktop.work(&mut app, Duration::from_millis(300), |_, _| false)?;
     let told = app.app.told.clone();
     for tool in [&["wl-paste", "--no-newline"][..], &["wl-copy", "copied"]] {

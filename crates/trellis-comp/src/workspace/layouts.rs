@@ -32,7 +32,7 @@ const LEAST_TILE: (u32, u32) = (75, 50);
 
 /// An output, the tags in view there and the layout: each has a memory of its own, so a layout
 /// that was left for another one finds everything as it was.
-type MemoryPlace = (String, u16, LayoutId);
+pub(super) type MemoryPlace = (String, u16, LayoutId);
 
 /// What a layout is asked about, apart from its memory.
 struct Asked {
@@ -68,7 +68,7 @@ pub(super) struct LayoutHost {
     /// The place of each tile; see [`CompositorCore::place_of`].
     places: BTreeMap<u64, Rect>,
     /// What layouts remember.
-    memory: BTreeMap<MemoryPlace, Memory>,
+    pub(super) memory: BTreeMap<MemoryPlace, Memory>,
     /// What they remembered before a reload, until the windows are back.
     expected: BTreeMap<MemoryPlace, Expected>,
     /// What one remembered when the drag of a border began.
@@ -594,7 +594,7 @@ impl CompositorCore {
             LayoutChange::Next => self.step_layout_on(output, true),
             LayoutChange::Previous => self.step_layout_on(output, false),
             // The frontend opens it.
-            LayoutChange::EditZones => false,
+            LayoutChange::EditZones | LayoutChange::ShowKeys => false,
         }
     }
 

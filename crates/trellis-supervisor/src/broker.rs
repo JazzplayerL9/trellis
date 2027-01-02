@@ -531,6 +531,9 @@ impl SupervisorBroker {
             IpcRequest::StartScene { question, scene } => {
                 IpcResponse::Action(self.start_scene(role, &question, scene).await)
             }
+            IpcRequest::SaveScene { question, name } => {
+                IpcResponse::Action(self.save_scene(role, &question, name).await)
+            }
             IpcRequest::ReportSystem {
                 question,
                 about,
@@ -666,6 +669,7 @@ impl SupervisorBroker {
                 undo: None,
                 document: None,
                 scene: None,
+                saving: None,
             });
         }
         let mut report = self.actions.forward(action.clone()).await?;
@@ -689,6 +693,9 @@ impl SupervisorBroker {
         }
         if let DesktopAction::StartScene { scene } = action {
             return self.start_scene(role, "", scene).await;
+        }
+        if let DesktopAction::SaveScene { name } = action {
+            return self.save_scene(role, "", name).await;
         }
         self.may_act(role).await?;
         self.admit(Some(&action)).await?;

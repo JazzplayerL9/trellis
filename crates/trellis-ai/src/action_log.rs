@@ -148,6 +148,11 @@ fn render_decision(entry: &ConfirmLogEntry) -> String {
             offer.plan.scene,
             offer.plan.places.join("; ")
         ),
+        (_, Some(Proposal::SaveScene(save))) => format!(
+            "save_scene  approved by the user: {} ({})",
+            save.plan.scene,
+            save.plan.places.join("; ")
+        ),
         (ConfirmEvent::Failed(code), None) => format!("approved, but failed: {}", code.describe()),
         (event, None) => format!("{event:?}"),
     };

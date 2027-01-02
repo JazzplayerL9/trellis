@@ -23,7 +23,7 @@ impl HeadlessWaylandServer {
     /// Whether `evdev_code` is the power button and Trellis handles it. If not, the config
     /// leaves the button to logind, or it is a key like any other.
     #[must_use]
-    pub const fn handles_power_key(&self, evdev_code: u32) -> bool {
+    pub fn handles_power_key(&self, evdev_code: u32) -> bool {
         is_power_key(evdev_code) && self.state.core.config().input.power_button_menu
     }
 

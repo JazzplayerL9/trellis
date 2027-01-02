@@ -344,7 +344,7 @@ impl HeadlessWaylandState {
         let member = self.layout_txn.is_pending()
             && self
                 .window_id_for_surface_tree(root)
-                .is_some_and(|id| self.layout_txn.is_member(id));
+                .is_some_and(|id| self.layout_txn.keeps_old_buffers(id));
         for commit in commits {
             if member {
                 self.save_member_buffer(&commit.id);

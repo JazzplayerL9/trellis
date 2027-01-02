@@ -6,9 +6,11 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
 use trellis_proto::ai_actions::{ActionGroup, AiActionsConfig};
+use trellis_proto::desktop_apps::InstalledApp;
 use trellis_proto::scene::{self, Scene, SceneWorkspace};
-use trellis_proto::scene_plan::ScenePlan;
+use trellis_proto::scene_plan::{MAX_PLAN_BYTES, ScenePlan};
 
+use super::items_for_ai::{ForAi, Print, quoted};
 use super::{Approved, Apps, May, SceneServer};
 use crate::wayland_headless::HeadlessWaylandServer;
 use trellis_proto::programs::find_program;
@@ -86,19 +88,48 @@ impl SceneServer {
                 "There is a mistake in the file of {id}. The user can run trellis-scene to see it."
             )
         })?;
+        let planned = self.plan_of(may, id, scene.clone())?;
+        let bytes: usize = planned.plan.places.iter().map(String::len).sum();
+        if may.open_items && bytes > MAX_PLAN_BYTES {
+            // Rather the programs alone than nothing.
+            let may = May {
+                open_items: false,
+                ..may
+            };
+            return self.plan_of(may, id, scene);
+        }
+        Ok(planned)
+    }
+
+    fn plan_of(&self, may: May, id: &str, scene: Scene) -> Result<Planned, String> {
         let wanted = scene.workspaces.iter().flat_map(|place| &place.apps);
         let apps: Apps = wanted
             .filter_map(|id| Some((id.clone(), self.starter.find(id)?)))
             .collect();
-        let mut leaves_out = false;
+        // Settings are for the user to change.
+        let mut leaves_out = scene.while_on.is_some();
         let mut folders = Vec::new();
+        let mut items: Vec<ForAi> = Vec::new();
         let mut places = Vec::new();
         for place in &scene.workspaces {
             let mut there: Vec<String> = place.apps.iter().map(|id| called(id, &apps)).collect();
-            leaves_out |= !place.open.is_empty();
+            for item in &place.open {
+                let found = self.for_ai(&scene, item).filter(|_| may.open_items);
+                let Some((found, line)) =
+                    found.and_then(|one| one.on_card().map(|line| (one, line)))
+                else {
+                    leaves_out = true;
+                    continue;
+                };
+                items.push(found);
+                there.push(line);
+            }
             for folder in self.trusted_terminals(&scene, place, &mut leaves_out) {
-                // What is no UTF-8 gets a mark that no card shows.
-                there.push(format!("a terminal in {}", folder.to_string_lossy()));
+                let Some(name) = folder.to_str().and_then(quoted) else {
+                    leaves_out = true;
+                    continue;
+                };
+                there.push(format!("a terminal in {name}"));
                 folders.push(folder);
             }
             let there = match there.as_slice() {
@@ -111,9 +142,15 @@ impl SceneServer {
             scene: id.to_owned(),
             places,
             leaves_out,
-            stamp: stamp(may, id, &scene, &apps, &folders)?,
+            opens: !items.is_empty(),
+            pinned: items.iter().any(ForAi::is_pinned),
+            stamp: stamp(may, id, &scene, &apps, (&folders, &items))?,
         };
-        let approved = Approved { apps, folders };
+        let approved = Approved {
+            apps,
+            folders,
+            items,
+        };
         Ok(Planned {
             scene,
             approved,
@@ -142,15 +179,44 @@ impl SceneServer {
 
 /// The application `id` on the card: by its name too if that can be shown exactly.
 fn called(id: &str, apps: &Apps) -> String {
-    let Some(app) = apps.get(id) else {
-        return format!("{id} (not installed)");
-    };
+    let app = apps.get(id);
+    app.map_or_else(|| format!("{id} (not installed)"), named)
+}
+
+/// `app` on the card.
+pub(super) fn named(app: &InstalledApp) -> String {
+    let id = &app.id;
     let plain = !app.name.is_empty() && app.name.bytes().all(|b| matches!(b, b' '..=b'~'));
     if plain {
         format!("{} ({id})", app.name)
     } else {
-        id.to_owned()
+        id.clone()
     }
+}
+
+/// What starting an application runs: its command line, which file the program is, whether it needs a
+/// terminal, and how its windows are known.
+pub(super) type Runs<'a> = (
+    &'a str,
+    &'a str,
+    &'a [String],
+    Option<PathBuf>,
+    bool,
+    &'a Option<String>,
+);
+
+pub(super) fn runs(app: &InstalledApp) -> Runs<'_> {
+    let path = std::env::var_os("PATH");
+    let program = app.argv.first();
+    let program = program.and_then(|program| find_program(program, path.as_deref()));
+    (
+        &app.id,
+        &app.name,
+        &app.argv,
+        program,
+        app.terminal,
+        &app.window_class,
+    )
 }
 
 /// How far a scene may go for the AI.
@@ -159,32 +225,29 @@ fn may(allowed: &AiActionsConfig) -> May {
         move_windows: allowed.allows(ActionGroup::Move),
         switch_view: allowed.allows(ActionGroup::Tags),
         arrange: allowed.allows(ActionGroup::Arrange),
-        open_items: false,
+        open_items: allowed.allows(ActionGroup::Open),
         any_folder: false,
     }
 }
 
 /// Changes with anything about the scene, with what its applications and folders are, which file
-/// each program is, and how far the AI may go.
+/// each program is, with the files and pages it opens, and how far the AI may go.
 fn stamp(
     may: May,
     id: &str,
     scene: &Scene,
     apps: &Apps,
-    folders: &[PathBuf],
+    (folders, items): (&[PathBuf], &[ForAi]),
 ) -> Result<String, String> {
-    let path = std::env::var_os("PATH");
-    let apps: Vec<_> = apps
-        .iter()
-        .map(|(id, app)| {
-            let program = app.argv.first();
-            let program = program.and_then(|program| find_program(program, path.as_deref()));
-            let runs = (&app.argv, program, app.terminal);
-            (id, &app.name, runs, &app.window_class)
-        })
-        .collect();
-    let may = (may.move_windows, may.switch_view, may.arrange);
-    let all = serde_json::to_vec(&(may, id, scene, apps, folders))
+    let apps: Vec<_> = apps.iter().map(|(id, app)| (id, runs(app))).collect();
+    let items: Vec<Print<'_>> = items.iter().map(ForAi::print).collect();
+    let may = (
+        may.move_windows,
+        may.switch_view,
+        may.arrange,
+        may.open_items,
+    );
+    let all = serde_json::to_vec(&(may, id, scene, apps, folders, items))
         .map_err(|_| "What is in the scene cannot be compared.".to_owned())?;
     Ok(format!("{:x}", Sha256::digest(&all)))
 }

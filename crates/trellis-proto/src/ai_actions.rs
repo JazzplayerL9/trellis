@@ -369,6 +369,12 @@ pub enum DesktopAction {
         /// Its file's name without `.toml`.
         scene: String,
     },
+    /// Save what is open as a scene, once the user has seen what would be in it
+    /// ([`crate::scene_plan::SavePlan`]).
+    SaveScene {
+        /// What to call it.
+        name: String,
+    },
     /// Open a document in the user's default application for it. The compositor decides whether
     /// it is one, and whether it is in a trusted folder; the user may be asked first. So this is
     /// not handed to the compositor as it is, but as [`crate::documents::DocumentStep`]s.
@@ -424,7 +430,9 @@ impl DesktopAction {
             Self::MoveWindow(_) => ActionGroup::Move,
             Self::SwitchTag(_) => ActionGroup::Tags,
             Self::Arrange(_) => ActionGroup::Arrange,
-            Self::LaunchApp { .. } | Self::StartScene { .. } => ActionGroup::Launch,
+            Self::LaunchApp { .. } | Self::StartScene { .. } | Self::SaveScene { .. } => {
+                ActionGroup::Launch
+            }
             Self::OpenDocument { .. } | Self::OpenWith { .. } => ActionGroup::Open,
             Self::CloseWindow { .. } => ActionGroup::Close,
             Self::SetVolume { .. } => ActionGroup::Volume,
@@ -449,6 +457,10 @@ impl DesktopAction {
             ),
             Self::StartScene { scene } if !crate::scene::is_scene_id(scene) => invalid(
                 "A scene's name is lower-case letters, digits and dashes, as in 3d-printing.",
+            ),
+            Self::SaveScene { name } if !crate::scene_plan::is_shown_name(name) => invalid(
+                "A new scene's name is up to 60 plain letters, digits, spaces and signs, as in \
+                 3D printing.",
             ),
             Self::OpenDocument { path } | Self::OpenWith { path, .. }
                 if !is_document_path(path) =>
@@ -475,6 +487,7 @@ impl DesktopAction {
             | Self::CloseWindow { .. }
             | Self::LaunchApp { .. }
             | Self::StartScene { .. }
+            | Self::SaveScene { .. }
             | Self::OpenDocument { .. }
             | Self::SetVolume { .. }
             | Self::SetBrightness { .. }
@@ -512,6 +525,7 @@ impl DesktopAction {
             Self::OpenDocument { path }
             | Self::OpenWith { path, .. }
             | Self::StartScene { scene: path }
+            | Self::SaveScene { name: path }
                 if !done =>
             {
                 UNKNOWN_NAME.clone_into(path);
@@ -678,6 +692,9 @@ pub struct ActionReport {
     /// The scene it was about, likewise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<Box<crate::scene_plan::ScenePlan>>,
+    /// The scene that would be saved, likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saving: Option<Box<crate::scene_plan::SavePlan>>,
 }
 
 /// How an action ended.

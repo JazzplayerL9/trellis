@@ -32,6 +32,12 @@
 //! ]
 //! ```
 //!
+//! Settings until it ends ([`SceneSettings`]):
+//!
+//! ```toml
+//! while_on = { stay_awake = "screen", do_not_disturb = true }
+//! ```
+//!
 //! What shares one tile, as tabs, is named as in `sizes`:
 //!
 //! ```toml
@@ -60,6 +66,7 @@ use crate::desktop_apps::is_app_id;
 use crate::error::ProtoError;
 use crate::layout_id::LayoutId;
 use crate::runtime_paths::read_capped;
+use crate::stay_awake::StayAwakeLevel;
 
 /// The most programs and terminals one scene starts.
 pub const MAX_SCENE_STARTS: usize = 24;
@@ -83,9 +90,24 @@ pub struct Scene {
     /// scene that begin with neither `/` nor `~` are in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Settings until it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub while_on: Option<SceneSettings>,
     /// What belongs where.
     #[serde(rename = "workspace")]
     pub workspaces: Vec<SceneWorkspace>,
+}
+
+/// What a scene changes until it ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneSettings {
+    /// `on`, `sleep` or `screen`, as for `trellis-awake`; `off` turns it off. Unchanged if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stay_awake: Option<StayAwakeLevel>,
+    /// Notifications wait in the bell, except critical ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub do_not_disturb: bool,
 }
 
 /// One workspace of a [`Scene`].
@@ -786,6 +808,27 @@ open = [
     { page = "https://example.org/lamps?a=b" },
 ]
 "#;
+
+    #[test]
+    fn settings_are_read_written_and_checked() -> TestResult {
+        let with = |settings: &str| {
+            Scene::parse(&format!(
+                "name = \"A\"\nwhile_on = {{ {settings} }}\n[[workspace]]\nnumber = 1\napps = [\"a\"]\n"
+            ))
+        };
+        let scene = with("stay_awake = \"on\", do_not_disturb = true")?;
+        let settings = SceneSettings {
+            stay_awake: Some(StayAwakeLevel::Idle),
+            do_not_disturb: true,
+        };
+        assert_eq!(scene.while_on, Some(settings));
+        assert_eq!(Scene::parse(&toml::to_string(&scene)?)?, scene);
+        assert_eq!(with("")?.while_on, Some(SceneSettings::default()));
+        for wrong in ["stay_awake = \"ever\"", "night_light = true"] {
+            assert!(with(wrong).is_err(), "{wrong}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_project_has_files_folders_and_pages() -> TestResult {

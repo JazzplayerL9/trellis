@@ -1290,7 +1290,10 @@ mod tests {
 
     #[test]
     fn the_largest_scene_can_be_approved() -> Result<(), TextError> {
-        use trellis_proto::scene_plan::{MAX_PLAN_BYTES, STAMP_LEN, SceneOffer, ScenePlan};
+        use trellis_proto::confirm::Proposal;
+        use trellis_proto::scene_plan::{
+            MAX_PLAN_BYTES, STAMP_LEN, SavePlan, SceneOffer, ScenePlan,
+        };
         // Nine workspaces, and lines that fill their last row well or badly.
         for length in 4..=MAX_PLAN_BYTES / 9 {
             let line = |n: usize| {
@@ -1302,17 +1305,27 @@ mod tests {
                 scene: "work".to_owned(),
                 places: (1..=9).map(line).collect(),
                 leaves_out: true,
+                opens: true,
+                pinned: true,
                 stamp: "0".repeat(STAMP_LEN),
             };
             assert_eq!(plan.validate(), Ok(()));
-            let mut rig = Rig::new(1)?;
-            rig.height = 900;
-            rig.card = card_of(trellis_proto::confirm::Proposal::StartScene(SceneOffer {
+            let save = SavePlan {
+                name: "W".repeat(60),
+                plan: plan.clone(),
+                replaces: true,
+            };
+            let start = SceneOffer {
                 plan,
                 standing: true,
-            }));
-            rig.draw();
-            assert!(rig.area(Hit::Run(5)).is_some(), "{length}");
+            };
+            for what in [Proposal::StartScene(start), Proposal::SaveScene(save)] {
+                let mut rig = Rig::new(1)?;
+                rig.height = 900;
+                rig.card = card_of(what);
+                rig.draw();
+                assert!(rig.area(Hit::Run(5)).is_some(), "{length}");
+            }
         }
         Ok(())
     }

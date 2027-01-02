@@ -97,6 +97,9 @@ fn what_one_pass_of_the_loop_costs() -> TestResult {
     time("state for the bar", &mut |s| {
         std::hint::black_box(s.wm_state_for_bar());
     });
+    time("the same, unchanged", &mut |s| {
+        std::hint::black_box(s.bar_state());
+    });
     time("frame callbacks, overdue", &mut |s| {
         let _ = s.send_overdue_frame_callbacks();
     });

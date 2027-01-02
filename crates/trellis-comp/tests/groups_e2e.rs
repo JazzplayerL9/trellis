@@ -9,7 +9,7 @@
 
 mod scene_support;
 
-use scene_support::{BLUE, GREEN, RED, Scene, TestResult, Window, check, expect_fill};
+use scene_support::{BLUE, GREEN, RED, Scene, TestResult, Window, check, expect_fill, expect_same};
 use smithay::backend::input::{AxisSource, ButtonState};
 use trellis_comp::reload::{ReloadCheckpoint, SavedGuiApp};
 use trellis_comp::scroll::{Scroll, ScrollStep};
@@ -170,11 +170,22 @@ fn a_window_that_never_draws_changes_nothing() -> TestResult {
     let (_left, right, tile) = grouped(&mut scene)?;
     let (_, width, height) = scene.latest_configure(&right)?;
     let heard = configures(&scene, &right);
-    // As `wl-copy` does at each copy in a terminal.
+    // As `wl-copy` does at each copy in a terminal. Neither the window nor the tabs above it, nor
+    // anything else, is another picture, however long it takes.
+    let before = scene.frame()?;
+    expect_fill(&before, tile, BLUE, "before it")?;
     let brief = scene.open("brief")?;
-    expect_fill(&scene.frame()?, tile, BLUE, "while it is open")?;
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < end {
+        scene.roundtrip()?;
+        expect_same(&scene.frame()?, &before, "while it is open")?;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     scene.close(&brief)?;
-    expect_fill(&scene.frame()?, tile, BLUE, "after it")?;
+    for _ in 0..3 {
+        scene.roundtrip()?;
+        expect_same(&scene.frame()?, &before, "after it")?;
+    }
     check(is_active(&scene, &right), "the focus is gone")?;
     // On a slow computer it may hear that it was out of use for a moment, but no new size.
     let told = scene.client.configures.get(&right.tag);

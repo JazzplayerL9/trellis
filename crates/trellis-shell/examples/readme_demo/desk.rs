@@ -615,7 +615,7 @@ fn pump(
             if let Ok(mut server) = server.lock() {
                 let _ = server.pump_once();
                 let privacy = server.state().core.privacy_gate().state();
-                bridge.publish_if_changed(&server.wm_state(), &privacy);
+                bridge.publish_if_changed(&server.bar_state(), &privacy);
                 actions.tick(&mut server, &mut bridge);
                 let _ = server.send_frame_callbacks();
             }

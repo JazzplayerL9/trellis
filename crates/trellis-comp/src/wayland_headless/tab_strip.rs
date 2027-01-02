@@ -116,14 +116,26 @@ impl HeadlessWaylandState {
         let theme = self.shown_theme();
         let colors = StripColors::from_theme(&theme);
         let scale = self.output_scale.max(1);
-        let focused = self.core.focused_window_id();
+        let focused = self.focus_to_show(self.core.focused_window_id());
         let mut wanted = BTreeMap::new();
         for (ids, shown) in self.core.groups_on_display() {
             let (Some(first), Some(rect)) = (ids.first(), self.core.tab_strip_of(shown)) else {
                 continue;
             };
+            // One that has not drawn yet, and may never, has no tab: `wl-paste` opens a window at
+            // each paste in a terminal. The tab before it is still the one that is seen.
+            let seen = ids
+                .iter()
+                .take_while(|&&id| id != shown)
+                .filter(|&&id| !self.is_newcomer(id))
+                .last();
+            let shown = match seen {
+                Some(&before) if self.is_newcomer(shown) => before,
+                _ => shown,
+            };
             let tabs = ids
                 .iter()
+                .filter(|&&id| id == shown || !self.is_newcomer(id))
                 .filter_map(|&id| self.core.window_summary(id))
                 .map(|window| Tab {
                     shown: window.id == shown,

@@ -41,6 +41,7 @@ const TOOLS: &[(&str, ActionGroup)] = &[
     ("list_apps", ActionGroup::Launch),
     ("launch_app", ActionGroup::Launch),
     ("start_scene", ActionGroup::Launch),
+    ("save_scene", ActionGroup::Launch),
     ("open_document", ActionGroup::Open),
     ("open_with", ActionGroup::Open),
     ("set_volume", ActionGroup::Volume),
@@ -254,10 +255,21 @@ fn system_spec(name: &str) -> Option<Spec> {
             "Set the desktop up for a kind of work: the programs and terminals the user wrote \
              down for it, each on its tag. What runs already is moved there, nothing is closed. If \
              the name is wrong the answer lists the scenes there are, so just try the likely one. \
-             The user is asked before a scene starts for the first time. You cannot make or change scenes. Start one only when the user asked for it.",
+             The user is asked before a scene starts for the first time. Start one only when the user asked for it.",
             json!({ "scene": { "type": "string", "maxLength": 64,
                 "description": "The scene's name, such as 3d-printing." } }),
             json!(["scene"]),
+        ),
+        "save_scene" => (
+            "Save a scene",
+            "Save what is open now as a scene that can be started later: which programs and \
+             terminals are on which tag, and how they are arranged. The user is asked each time and \
+             sees what is in it; you do not. You cannot choose or change what goes in: what does not \
+             belong is closed before, or taken out of the file by the user. Use it only when the user \
+             asked to save what is open, with the name they gave.",
+            json!({ "name": { "type": "string", "maxLength": 60,
+                "description": "What to call it, such as 3D printing." } }),
+            json!(["name"]),
         ),
         "open_document" => (
             "Open a document",
@@ -390,6 +402,12 @@ struct SceneArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SaveArgs {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PercentArgs {
     percent: u8,
 }
@@ -514,6 +532,10 @@ pub fn action(tool: &str, args: &Value) -> Result<DesktopAction, String> {
         "start_scene" => {
             let SceneArgs { scene } = parse(args)?;
             DesktopAction::StartScene { scene }
+        }
+        "save_scene" => {
+            let SaveArgs { name } = parse(args)?;
+            DesktopAction::SaveScene { name }
         }
         "open_document" => {
             let OpenArgs { path } = parse(args)?;
@@ -649,10 +671,10 @@ mod tests {
         assert_eq!(names(&[]), Vec::<&str>::new());
         assert_eq!(
             names(&[ActionGroup::Launch]),
-            ["list_apps", "launch_app", "start_scene"]
+            ["list_apps", "launch_app", "start_scene", "save_scene"]
         );
         let default = names(&ActionGroup::DEFAULT);
-        assert_eq!(default.len(), 20);
+        assert_eq!(default.len(), 21);
         assert!(!default.contains(&"close_window"));
         assert!(!default.contains(&"run_in_terminal"));
     }
@@ -699,6 +721,7 @@ mod tests {
             ("arrange", json!({ "master_count": 2 })),
             ("launch_app", json!({ "app_id": "foot" })),
             ("start_scene", json!({ "scene": "3d-printing" })),
+            ("save_scene", json!({ "name": "3D printing" })),
             ("open_document", json!({ "path": "~/Projects/a.md" })),
             ("open_with", json!({ "app_id": "foot", "path": "~/a" })),
             ("set_volume", json!({ "percent": 0 })),
@@ -739,6 +762,8 @@ mod tests {
             ("launch_app", json!({ "app_id": "../sh" })),
             ("start_scene", json!({ "scene": "../sh" })),
             ("start_scene", json!({ "scene": "" })),
+            ("save_scene", json!({ "name": "" })),
+            ("save_scene", json!({ "name": "a", "apps": ["foot"] })),
             ("launch_app", json!({ "app_id": "" })),
             (
                 "launch_app",

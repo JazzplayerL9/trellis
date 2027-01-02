@@ -2,7 +2,7 @@
 //! and acted on once. The bar's next commit wakes the compositor to look for it.
 //!
 //! [`take`] is shared with the chat ([`super::chat_panel`]). The other request here is another
-//! layout for one output, or the editor for its zones ([`trellis_proto::layout_request`]): it can
+//! layout for one output, the editor for its zones or the list of shortcuts ([`trellis_proto::layout_request`]): it can
 //! say nothing else, the names in it are checked, and it is thrown away while the session is locked.
 //!
 //! Who can send one: any program of this user that reaches the runtime directory, as with
@@ -65,6 +65,12 @@ impl HeadlessWaylandServer {
         if request.change == LayoutChange::EditZones {
             if !self.zone_editor_open() {
                 self.toggle_zone_editor();
+            }
+            return;
+        }
+        if request.change == LayoutChange::ShowKeys {
+            if !self.key_sheet_open() {
+                self.toggle_key_sheet();
             }
             return;
         }

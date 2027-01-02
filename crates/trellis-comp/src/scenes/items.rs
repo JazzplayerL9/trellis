@@ -1,8 +1,8 @@
 //! The files, folders and web pages of a scene ([`SceneItem`]).
 //!
 //! Each is opened by an installed application, as its desktop entry says: the one the scene
-//! names, or else the user's default for it. No shell reads a name. Without a named application,
-//! only what the AI may open too is opened ([`crate::open_document`]): plain documents, folders
+//! names, or else the user's default for it. No shell reads a name. What of it the AI opens is in
+//! [`super::items_for_ai`]. Without a named application, only what the AI may open too is opened ([`crate::open_document`]): plain documents, folders
 //! and pages, never something that may run by itself.
 //!
 //! # Safe to repeat
@@ -40,13 +40,26 @@ impl SceneServer {
         told: &mut Told,
     ) {
         let text = item.text();
-        let name = called(item);
-        if !told.may.open_items {
+        let (name, found) = if let Some(approved) = &told.approved {
             // For the AI, which is not told what there is.
-            told.left_out = true;
-            return;
-        }
-        let (app, argument) = match self.application_for(scene, item) {
+            let mut all = approved.items.iter();
+            let Some(one) = all
+                .find(|one| one.item == *item)
+                .filter(|_| told.may.open_items)
+            else {
+                told.left_out = true;
+                return;
+            };
+            let found = if one.is_unchanged() {
+                Ok((one.app.clone(), one.argument.clone()))
+            } else {
+                Err("changed just now".to_owned())
+            };
+            (one.sort().to_owned(), found)
+        } else {
+            (called(item), self.application_for(scene, item))
+        };
+        let (app, argument) = match found {
             Ok(found) => found,
             Err(why) => {
                 told.problems.push(format!("{name} {why}"));
@@ -79,7 +92,7 @@ impl SceneServer {
     }
 
     /// The application for `item` with it in its command line, and how it is named there.
-    fn application_for(
+    pub(super) fn application_for(
         &self,
         scene: &Scene,
         item: &SceneItem,

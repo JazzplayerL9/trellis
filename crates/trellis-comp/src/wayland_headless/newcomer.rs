@@ -10,8 +10,9 @@
 //!
 //! Now a newcomer gets its size and the keyboard at once, and its neighbours stay as they are
 //! ([`HeadlessWaylandState::holds_neighbour`]) until its first buffer, or for
-//! [`LONGEST_HOLD`] at most: a program that is slow to start must not leave them too little of
-//! the transaction's time to redraw. If it goes before that, nothing has changed for anybody.
+//! [`LONGEST_HOLD`] at most. What they draw meanwhile is seen, and the time they have to redraw
+//! begins after it ([`crate::transaction::LayoutTransactions::hold`]). If it goes before that,
+//! nothing has changed for anybody. Another workspace in view ends the wait.
 //!
 //! A fullscreen window stays so until then, too, however long it takes: nothing else is seen
 //! (`workspace::fullscreen`).
@@ -32,9 +33,10 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::HeadlessWaylandState;
 
-/// How long neighbours wait for a newcomer that has not drawn. Half of
-/// [`crate::transaction::LAYOUT_TRANSACTION_TIMEOUT`]; the other half is theirs.
-const LONGEST_HOLD: Duration = Duration::from_millis(100);
+/// How long neighbours wait for a newcomer that has not drawn. The others wait without an end;
+/// here other changes of the layout wait with it. 100 ms were too few for `wl-paste` on a busy
+/// computer.
+const LONGEST_HOLD: Duration = Duration::from_secs(1);
 
 /// A tiled window that has not drawn yet.
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +60,12 @@ impl HeadlessWaylandState {
     /// The newcomer that the others wait for.
     pub(super) fn newcomer(&self) -> Option<Newcomer> {
         self.toplevels.values().find_map(|t| t.newcomer)
+    }
+
+    /// Whether the others wait for window `id`.
+    pub(super) fn is_newcomer(&self, id: u64) -> bool {
+        let mut all = self.toplevels.values();
+        all.any(|t| t.window_id == id && t.newcomer.is_some())
     }
 
     /// `focused`, or the window that had the focus before it if it is a newcomer.
@@ -91,6 +99,24 @@ impl HeadlessWaylandState {
         }
     }
 
+    /// Nobody waits for a newcomer out of sight. Called before every relayout, and once per pump.
+    pub(super) fn settle_newcomers(&mut self) {
+        let seen = self.core.shown_tags();
+        for tracked in self.toplevels.values_mut() {
+            let id = tracked.window_id;
+            if tracked.newcomer.is_some()
+                && !self
+                    .core
+                    .spots()
+                    .any(|spot| spot.id == id && !spot.floating && (spot.tag_mask & seen) != 0)
+            {
+                tracked.newcomer = None;
+            }
+        }
+        let held = self.newcomer().is_some();
+        self.layout_txn.hold(Instant::now(), held);
+    }
+
     /// Ends a wait that took too long.
     pub(super) fn tick_newcomers(&mut self, now: Instant) {
         let mut ended = false;
@@ -102,6 +128,9 @@ impl HeadlessWaylandState {
         }
         if ended {
             self.push_all_toplevel_configures();
+        } else {
+            // One that closed is not waited for either.
+            self.settle_newcomers();
         }
     }
 }

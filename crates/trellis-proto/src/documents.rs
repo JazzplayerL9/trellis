@@ -313,7 +313,8 @@ pub struct DocumentOffer {
 }
 
 /// Said unless the application shows more ([`crate::known_apps::KnownApp::shows_more`]).
-const READS: &str = "The AI can read what it opens, and what it reads goes to its provider";
+pub(crate) const READS: &str =
+    "The AI can read what it opens, and what it reads goes to its provider";
 
 impl DocumentOffer {
     /// Checks that it can be shown, and that only a plain document asks for more than itself.

@@ -533,7 +533,7 @@ impl Desktop {
         Ok(String::from_utf8(pasted)?)
     }
 
-    pub const fn masked(&self) -> bool {
+    pub fn masked(&self) -> bool {
         let privacy = self.server.state().core.privacy_gate().state();
         !privacy.active && privacy.clipboard_masked
     }

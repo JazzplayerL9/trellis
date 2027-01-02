@@ -141,6 +141,10 @@ pub struct SceneWindows {
     programs: Vec<Program>,
     /// The scene whose shortcut was pressed, until [`crate::scenes::SceneServer`] takes it.
     pub(super) asked: Option<String>,
+    /// The scene that is on wants do-not-disturb.
+    pub(super) quiet: Option<u64>,
+    /// The name of the scene whose start can be undone.
+    undo: Option<String>,
 }
 
 impl Default for SceneWindows {
@@ -153,6 +157,8 @@ impl Default for SceneWindows {
             groups: Vec::new(),
             programs: Vec::new(),
             asked: None,
+            quiet: None,
+            undo: None,
         }
     }
 }
@@ -218,7 +224,7 @@ impl SceneWindows {
 }
 
 impl SceneWindows {
-    /// The later start of the same application that a window of the process of program `at` is for.
+    /// The later start of the same application, perhaps with another file, that a window of the process of program `at` is for.
     fn handed_over(&self, at: usize, pid: i32, app_id: &String) -> Option<usize> {
         let first = self.programs.get(at)?;
         let begun = first.first_window?;
@@ -227,7 +233,8 @@ impl SceneWindows {
                 return false;
             };
             let age = one.since.elapsed();
-            one.what.id == first.what.id
+            // Also for another file.
+            one.what.names == first.what.names
                 && one.windows.is_empty()
                 && one.since >= begun
                 && age < PLACED_FOR
@@ -370,6 +377,17 @@ impl HeadlessWaylandState {
         })
     }
 
+    /// The scene whose start can be undone, for the launcher.
+    pub(crate) fn set_scene_to_undo(&mut self, name: Option<String>) {
+        self.scene_windows.undo = name;
+    }
+
+    /// The number of the scene that is on if it wants do-not-disturb, for the bar.
+    pub(crate) const fn set_scene_quiet(&mut self, quiet: Option<u64>) {
+        self.scene_windows.quiet = quiet;
+        self.surface_dirty = true;
+    }
+
     /// The window of `what` that a scene for `tags` should take: one there, or else another, but
     /// none of those `taken`.
     pub(crate) fn window_for_scene(
@@ -503,7 +521,17 @@ impl super::HeadlessWaylandServer {
         let config = crate::runtime_config::default_user_config_path()?;
         let scenes = trellis_proto::scene::scenes_dir(config.parent()?);
         let now = std::env::var_os("XDG_DATA_DIRS");
-        crate::scenes::menu_data_dirs(&scenes, self.socket_path().parent()?, now.as_deref())
+        let path = std::env::var_os("PATH");
+        let can_ask =
+            trellis_proto::programs::program_on_path(crate::launcher::BEMENU, path.as_deref());
+        let runtime = self.socket_path().parent()?;
+        crate::scenes::menu_data_dirs(
+            &scenes,
+            runtime,
+            now.as_deref(),
+            can_ask,
+            self.state.scene_windows.undo.as_deref(),
+        )
     }
 }
 
@@ -553,6 +581,8 @@ mod tests {
             scope_of: Box::new(|pid| (pid == 7).then(|| "slicer.scope".to_owned())),
             scope_lives: Box::new(|_, _| false),
             asked: None,
+            quiet: None,
+            undo: None,
             groups: Vec::new(),
             programs: vec![
                 program(app("slicer.scope"), "slicer", ago(PLACED_FOR)?),
@@ -621,6 +651,8 @@ mod tests {
             scope_of: Box::new(|_| None),
             scope_lives: Box::new(|_, _| false),
             asked: None,
+            quiet: None,
+            undo: None,
             groups: Vec::new(),
             programs: vec![program(Started::Terminal(parent), "foot", Instant::now())],
         };

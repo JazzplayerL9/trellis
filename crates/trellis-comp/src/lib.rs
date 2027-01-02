@@ -140,6 +140,7 @@ pub mod supervisor_bridge;
 pub mod tags;
 pub mod terminal_app;
 pub mod touch_gesture;
+pub mod tracked;
 pub mod transaction;
 #[cfg(feature = "drm-libseat")]
 pub mod wayland_drm;

@@ -851,6 +851,17 @@ terminals = ["~", "~/Projects"]            # one terminal in each folder
 groups = [{ tabs = ["~", "~/Projects"], shown = "~/Projects" }]   # share one tile, as tabs; may be left out
 ```
 
+It can also change settings for as long as it is on. This goes above the first `[[workspace]]`:
+
+```toml
+while_on = { stay_awake = "screen", do_not_disturb = true }   # each may be left out
+```
+
+`stay_awake` is `on` (does not lock by itself), `sleep` (stays awake) or `screen` (the screen stays on too).
+A scene is on until `trellis-scene end`, "End scene" in the launcher, the start of another scene, or the end
+of the session. Then each setting is as it was before, unless you changed it meanwhile: your choice stays. The
+cup and the bell in the bar show both. A scene that the AI starts changes no settings.
+
 A scene can also belong to a project and open its files, folders and web pages. `lamp.toml`:
 
 ```toml
@@ -890,12 +901,20 @@ open = [
   when the window does not tell one. A scene that the AI started does not change this.
 - The scene stays with your settings and is never read from the project's folder, so a project from
   somebody else cannot start anything.
-- When the AI starts a scene, the files, folders and pages are left out for now.
+- "Save this as my 3D printing workspace": the AI can ask for a scene of what is open. A card shows everything
+  that would be in it, each time, and only your click writes it. A scene with that file is kept beside the new one.
+- When the AI starts a scene, it opens the files you would not be asked about one by one: plain documents
+  and pictures in `~/Projects` and `~/TrellisWorkspace`, folders in the file manager, and `https` pages. Models
+  (3MF, STL, STEP) too, if the scene says with which program. The card shows each with its program. If a file
+  that has a program in the scene changed, you are asked again. Everything else is left for you; the card says so.
 
 | Command | What it does |
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
+| `trellis-scene save --ask` | Asks for the name in the launcher's menu (`bemenu`), and says in a notification what was saved. |
+| `trellis-scene undo` | Takes the last start back: windows that were open, layouts, the workspace shown, the settings and the current project are as before, except what you changed since. What it opened stays open. Once, and not over a reload; also in the launcher. |
+| `trellis-scene end` | Puts back the settings of the scene that is on. Its windows stay open. |
 | `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters, the groups, the order and sizes of the tiles and the shape of a tree. Not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`, earlier ones as `3d-printing.toml.old.1` and so on. |
 | `trellis-scene save --project ~/Projects/lamp Lamp` | A scene for that project: also the files and folders in it that programs were started with, for instance from your file manager. What a scene opened is saved in every case. |
@@ -905,7 +924,8 @@ A file that you opened from a program's own menu cannot be seen from outside. Ad
 `trellis-scene add`. Files outside the project are left
 out, and no command line is ever saved.
 
-The launcher (`Super+R`) lists them too, as "Scene: 3D printing". A scene can have a shortcut, by the
+The launcher (`Super+R`) lists them too, as "Scene: 3D printing". "Save as a scene" there asks for a name
+and saves what is open; if there is a scene with that name, it asks before it replaces it. A scene can have a shortcut, by the
 name of its file, in `trellis.toml`:
 
 ```toml
@@ -918,8 +938,8 @@ Something is shown only if a part did not work.
 
 You can also ask the AI: "start my 3D printing scene". It needs `"launch"` in `[ai.actions]`;
 without `"move"` it leaves open windows where they are, without `"tags"` it does not switch to
-`show`, and without `"arrange"` it leaves the layouts alone. It cannot make or change scenes, and it
-cannot start one after reading from the web.
+`show`, and without `"arrange"` it leaves the layouts alone. It can save what is open as a scene, with a
+card each time (below), and it cannot start one after reading from the web.
 
 The first time, a card asks you: it lists the programs on each workspace. If you allow it, the AI may
 start that scene without asking until the scene or one of its programs changes. If you say no or do

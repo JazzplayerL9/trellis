@@ -565,6 +565,22 @@ pub fn expect_fill(fb: &Framebuffer, rect: Rect, argb: u32, when: &str) -> TestR
 }
 
 /// No pixel of the whole frame is `argb`.
+/// That `now` is the picture `before`; or else the part of it that is not.
+pub fn expect_same(now: &Framebuffer, before: &Framebuffer, when: &str) -> TestResult {
+    let mut other: Option<[u32; 4]> = None;
+    for y in 0..before.height() {
+        for x in 0..before.width() {
+            if now.get_pixel(x, y) != before.get_pixel(x, y) {
+                let [x0, y0, x1, y1] = other.unwrap_or([x, y, x, y]);
+                other = Some([x0.min(x), y0.min(y), x1.max(x), y1.max(y)]);
+            }
+        }
+    }
+    other.map_or(Ok(()), |place| {
+        Err(format!("{when}: another picture at {place:?}").into())
+    })
+}
+
 pub fn expect_absent(fb: &Framebuffer, argb: u32, when: &str) -> TestResult {
     let full = Rect {
         x: 0,

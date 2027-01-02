@@ -114,7 +114,7 @@ impl Desktop {
                 if let Ok(mut s) = srv_bg.lock() {
                     let _ = s.pump_once();
                     let privacy = s.state().core.privacy_gate().state();
-                    bridge.publish_if_changed(&s.wm_state(), &privacy);
+                    bridge.publish_if_changed(&s.bar_state(), &privacy);
                     actions.tick(&mut s, &mut bridge);
                 }
                 std::thread::sleep(Duration::from_millis(2));

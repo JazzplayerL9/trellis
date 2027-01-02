@@ -164,6 +164,14 @@ pub enum IpcRequest {
         /// The scene's id.
         scene: String,
     },
+    /// Save what is open as a scene ([`ClientRole::AiActions`] only); answered like
+    /// [`Self::OpenDocument`]. The user is asked each time. See [`crate::scene_plan`].
+    SaveScene {
+        /// As for [`Self::OpenDocument`].
+        question: String,
+        /// What to call it.
+        name: String,
+    },
     /// Ask the user about one step of a workshop chat ([`ClientRole::AiActions`] only). Answered
     /// with [`IpcResponse::Decision`] once the user decided or can no longer, or at once with
     /// [`IpcResponse::Action`] and the reason if it cannot be shown. Closing the connection

@@ -22,6 +22,8 @@ use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
 
+mod arrangement;
+pub use arrangement::Arrangement;
 mod drag_ops;
 pub use drag_ops::TileGrip;
 mod floating;
@@ -1251,6 +1253,7 @@ impl CompositorCore {
                 .collect(),
             // The core knows no shortcuts; the server layer fills this in.
             layout_keys: std::collections::BTreeMap::new(),
+            scene_quiet: None,
         }
     }
 

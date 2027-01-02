@@ -29,13 +29,14 @@ use trellis_proto::terminals::{self, Terminal};
 use super::overlay_child::OverlayChild;
 use super::{CapturedShmBuffer, HeadlessWaylandServer};
 use crate::key_table::{KeyTable, SheetNames};
+use crate::tracked::Tracked;
 use crate::workspace::CompositorCore;
 
 /// The keyboard shortcuts in effect.
 #[derive(Debug, Default)]
 pub(super) struct Shortcuts {
     /// What every key is resolved with, and what the window shows.
-    pub(super) table: KeyTable,
+    pub(super) table: Tracked<KeyTable>,
     /// The settings were applied since the window was last compared with the table.
     pub(super) settings_applied: bool,
 }
@@ -55,7 +56,7 @@ impl Shortcuts {
         for problem in problems {
             warn!("[keys] {problem}");
         }
-        self.table = table;
+        *self.table = table;
         self.settings_applied = true;
     }
 }

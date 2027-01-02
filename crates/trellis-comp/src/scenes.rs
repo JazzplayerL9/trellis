@@ -21,10 +21,18 @@
 //! [`REQUEST_FILE`] with a number of its own and waits for that number in [`ANSWER_FILE`].
 
 mod add;
+mod ask_name;
 mod for_ai;
 mod items;
+mod items_for_ai;
 mod memory;
 mod save;
+mod save_for_ai;
+mod undo;
+mod while_on;
+
+pub(crate) use while_on::forget as forget_settings;
+pub use while_on::hand_over as hand_over_settings;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -39,6 +47,7 @@ use trellis_proto::current_project;
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app_for_file, list_apps};
 use trellis_proto::runtime_paths::{verify_private_dir, write_private_atomic};
 use trellis_proto::scene::{self, Scene, SceneTab, SceneWorkspace, TERMINAL};
+use trellis_proto::scene_plan::SavePlan;
 use trellis_proto::trusted_folders::TRUSTED_FOLDERS;
 
 use crate::app_start::{AppStarter, NotStarted};
@@ -49,6 +58,7 @@ use crate::wayland_headless::scene_windows::{
     SCENE_SCOPE_PREFIX, ScenePlace, SceneSlot, Started, Wanted,
 };
 use crate::wayland_headless::{HeadlessWaylandServer, HeadlessWaylandState};
+use undo::Undo;
 
 /// Installed applications by their ids.
 type Apps = BTreeMap<String, InstalledApp>;
@@ -59,6 +69,8 @@ struct Approved {
     apps: Apps,
     /// Where links led to for the folders of its terminals.
     folders: Vec<PathBuf>,
+    /// Its files, folders and pages that the AI may open.
+    items: Vec<items_for_ai::ForAi>,
 }
 
 /// Name of the request file in `$XDG_RUNTIME_DIR/trellis`.
@@ -73,7 +85,7 @@ const REQUEST_GOOD_FOR: Duration = Duration::from_secs(10);
 const MAX_ANSWER_BYTES: u64 = 16 * 1024;
 
 /// What `trellis-scene` asks for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     number: u64,
@@ -83,6 +95,12 @@ struct Request {
     /// Save what is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     save: Option<Save>,
+    /// End the one that is on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    end: bool,
+    /// Undo the last start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    undo: bool,
 }
 
 /// What to save as a scene.
@@ -118,6 +136,25 @@ pub struct SceneServer {
     by_ai: Option<Instant>,
     /// Further windows of programs whose first is still to come.
     later: Vec<Later>,
+    /// What the user was last asked about saving for the AI.
+    to_save: Option<(SavePlan, Scene)>,
+    /// The scene whose settings are in effect.
+    on: Option<while_on::On>,
+    /// What was on before a reload was looked for.
+    looked: bool,
+    /// The start that can be undone.
+    undo: Option<Undo>,
+    /// How many there were.
+    starts: u64,
+}
+
+/// A scene made of what is open.
+struct Made {
+    id: String,
+    scene: Scene,
+    /// What could not be saved, in words.
+    problems: Vec<String>,
+    apps: Vec<InstalledApp>,
 }
 
 /// An application that is started again when its first window is there. Two at the same moment would
@@ -128,6 +165,10 @@ struct Later {
     what: Wanted,
     place: ScenePlace,
     since: Instant,
+    /// For the AI, which starts nothing during a privacy blackout.
+    by_ai: bool,
+    /// Which start it belongs to.
+    start: u64,
 }
 
 /// It is started after this time in any case.
@@ -147,6 +188,11 @@ impl SceneServer {
             home,
             by_ai: None,
             later: Vec::new(),
+            to_save: None,
+            on: None,
+            looked: false,
+            undo: None,
+            starts: 0,
         })
     }
 
@@ -160,6 +206,11 @@ impl SceneServer {
             home,
             by_ai: None,
             later: Vec::new(),
+            to_save: None,
+            on: None,
+            looked: false,
+            undo: None,
+            starts: 0,
         }
     }
 
@@ -167,6 +218,7 @@ impl SceneServer {
     pub fn tick(&mut self, server: &mut HeadlessWaylandServer) {
         self.starter.reap();
         self.start_later(server);
+        self.take_up(server);
         if let Some(id) = server.take_scene_asked() {
             self.start_by_shortcut(server, &id);
         }
@@ -176,9 +228,11 @@ impl SceneServer {
         let Some(request) = take_request(&runtime) else {
             return;
         };
-        let done = match (&request.start, &request.save) {
-            (Some(id), None) => self.start(server, id, May::ALL),
-            (None, Some(save)) => self.save(server, save),
+        let done = match (&request.start, &request.save, (request.end, request.undo)) {
+            (Some(id), None, (false, false)) => self.start(server, id, May::ALL),
+            (None, Some(save), (false, false)) => self.save(server, save),
+            (None, None, (true, false)) => self.end(server),
+            (None, None, (false, true)) => self.undo(server),
             _ => return,
         };
         let (ok, text) = match done {
@@ -229,7 +283,9 @@ impl SceneServer {
         may: May,
     ) -> Result<String, String> {
         let scene = scene::load(&self.dir, id).map_err(|err| err.to_string())?;
-        let told = self.set_up(server, &scene, may, None)?;
+        let mut told = self.set_up(server, &scene, may, None)?;
+        let before = self.chosen(server);
+        told.push_str(&self.begin(server, &scene.name, scene.while_on));
         let project = scene
             .project
             .as_deref()
@@ -239,7 +295,17 @@ impl SceneServer {
         {
             warn!(error = %err, "the project of the scene could not be noted");
         }
+        let after = self.chosen(server);
+        if let Some(undo) = &mut self.undo {
+            undo.chosen = Some([before, after]);
+        }
         Ok(told)
+    }
+
+    /// The project of the scene that is called `name` now: one that replaces it keeps it.
+    fn project_of(&self, name: &str) -> Option<PathBuf> {
+        let old = scene::load(&self.dir, &save::id_for(name)?).ok()?.project?;
+        scene::folder_path(&old, &self.home).canonicalize().ok()
     }
 
     /// Saves what is open as a scene, and says what is in it.
@@ -247,17 +313,64 @@ impl SceneServer {
     /// # Errors
     /// Why there is no such scene now, in words for the user.
     fn save(&self, server: &HeadlessWaylandServer, asked: &Save) -> Result<String, String> {
+        let project = asked.project.clone().or_else(|| {
+            let replaced = asked.replace.then_some(&asked.name)?;
+            self.project_of(replaced)
+        });
+        let Made {
+            id,
+            scene,
+            problems,
+            apps,
+        } = self.scene_of_open(server, &asked.name, project.as_deref())?;
+        save::write(&self.dir, &id, &scene, asked.replace)?;
+        let mut text = format!("Saved as {id}");
+        for place in &scene.workspaces {
+            let name = |id: &String| {
+                let app = apps.iter().find(|app| &app.id == id);
+                app.map_or_else(|| short(id), |app| short(&app.name))
+            };
+            let mut there: Vec<String> = place.apps.iter().map(name).collect();
+            there.extend(place.open.iter().map(items::called));
+            match place.terminals.len() {
+                0 => {}
+                1 => there.push("a terminal".to_owned()),
+                many => there.push(format!("{many} terminals")),
+            }
+            let line = format!("\n  {}: {}", place.number, there.join(", "));
+            text.push_str(&line);
+        }
+        if !problems.is_empty() {
+            text.extend(["\nLeft out: ", &problems.join(", ")]);
+        }
+        if asked.project.is_some() {
+            text.push_str(
+                "\nFiles that you opened from a program's own menu cannot be seen. Add them with: \
+                 trellis-scene add ",
+            );
+            text.push_str(&id);
+            text.push_str(" FILE");
+        }
+        Ok(text)
+    }
+
+    /// A scene called `name` of what is open now.
+    fn scene_of_open(
+        &self,
+        server: &HeadlessWaylandServer,
+        name: &str,
+        project: Option<&Path>,
+    ) -> Result<Made, String> {
         if server.state().is_session_locked() {
             return Err("The screen is locked.".to_owned());
         }
-        let id = save::id_for(&asked.name)
+        let id = save::id_for(name)
             .ok_or("The name needs a letter from a to z or a digit, for its file.")?;
         // As the names of open files are.
         let home = self
             .home
             .canonicalize()
             .unwrap_or_else(|_| self.home.clone());
-        let project = asked.project.as_deref();
         if let Some(project) = project {
             if !project.is_absolute() || !project.is_dir() {
                 return Err("There is no such project folder.".to_owned());
@@ -282,39 +395,20 @@ impl SceneServer {
             arrangement_of: &|tags| core.tag_arrangement(&output, tags),
             memory_of: &memory_of,
         };
-        let (scene, problems) = save::scene_of(&asked.name, &open, show, &now, &making);
+        let (mut scene, problems) = save::scene_of(name, &open, show, &now, &making);
         if scene.workspaces.is_empty() {
             return Err("Nothing is open that a scene could start.".to_owned());
         }
-        save::write(&self.dir, &id, &scene, asked.replace)?;
-        let mut text = format!("Saved as {id}");
-        for place in &scene.workspaces {
-            let name = |id: &String| {
-                let app = apps.iter().find(|app| &app.id == id);
-                app.map_or_else(|| short(id), |app| short(&app.name))
-            };
-            let mut there: Vec<String> = place.apps.iter().map(name).collect();
-            there.extend(place.open.iter().map(items::called));
-            match place.terminals.len() {
-                0 => {}
-                1 => there.push("a terminal".to_owned()),
-                many => there.push(format!("{many} terminals")),
-            }
-            let line = format!("\n  {}: {}", place.number, there.join(", "));
-            text.push_str(&line);
-        }
-        if !problems.is_empty() {
-            text.extend(["\nLeft out: ", &problems.join(", ")]);
-        }
-        if project.is_some() {
-            text.push_str(
-                "\nFiles that you opened from a program's own menu cannot be seen. Add them with: \
-                 trellis-scene add ",
-            );
-            text.push_str(&id);
-            text.push_str(" FILE");
-        }
-        Ok(text)
+        // The user wrote those, and nothing that is open tells them.
+        scene.while_on = scene::load(&self.dir, &id)
+            .ok()
+            .and_then(|old| old.while_on);
+        Ok(Made {
+            id,
+            scene,
+            problems,
+            apps,
+        })
     }
 
     fn set_up(
@@ -340,6 +434,8 @@ impl SceneServer {
             approved,
             ..Told::default()
         };
+        self.starts = self.starts.saturating_add(1);
+        let before = server.state().core.arrangement();
         for place in &scene.workspaces {
             let Some(tags) = TagMask::from_tag(place.number) else {
                 continue;
@@ -377,6 +473,15 @@ impl SceneServer {
             server.state_mut().core.view_tags_on(&output, tags);
         }
         server.state_mut().after_core_change();
+        self.undo = Some(Undo {
+            name: scene.name.clone(),
+            start: self.starts,
+            windows: Box::new([before, server.state().core.arrangement()]),
+            chosen: None,
+        });
+        server
+            .state_mut()
+            .set_scene_to_undo(Some(short(&scene.name)));
         if let Err(err) = server.flush_clients() {
             warn!(error = %err, "flushing clients after a scene started failed");
         }
@@ -436,6 +541,8 @@ impl SceneServer {
                 what,
                 place: here,
                 since: Instant::now(),
+                by_ai: told.approved.is_some(),
+                start: self.starts,
             });
         } else {
             match self.launch(server, &app, what, here) {
@@ -447,6 +554,13 @@ impl SceneServer {
 
     /// Starts what waited for the first window of its program.
     fn start_later(&mut self, server: &mut HeadlessWaylandServer) {
+        let hidden = server.state().core.privacy_gate().is_active();
+        if server.state().is_session_locked() {
+            // Nothing starts behind the lock.
+            self.later.clear();
+        } else if hidden {
+            self.later.retain(|one| !one.by_ai);
+        }
         if self.later.is_empty() || server.spawns_frozen() {
             return;
         }
@@ -667,9 +781,11 @@ fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
     open.into_iter().map(|(_, open)| open).collect()
 }
 
-/// Writes a menu entry for each usable scene in `scenes` below `runtime` and returns the
-/// `XDG_DATA_DIRS` with which a launcher finds them, or `None` if there are none. `data_dirs` is
-/// the value so far.
+/// Writes a menu entry for each usable scene in `scenes` below `runtime`.
+///
+/// Returns the `XDG_DATA_DIRS` with which a launcher finds them, or `None` if there are none.
+/// `data_dirs` is the value so far. With `can_ask` there is one for saving a scene
+/// too, and with `undo` one for undoing the start of the scene with that name.
 ///
 /// They are for Trellis's own launcher only. In the user's applications folder they would show
 /// up on other desktops, where they cannot work, and stay behind when a scene is deleted.
@@ -678,25 +794,41 @@ pub fn menu_data_dirs(
     scenes: &Path,
     runtime: &Path,
     data_dirs: Option<&OsStr>,
+    can_ask: bool,
+    undo: Option<&str>,
 ) -> Option<OsString> {
     let base = runtime.join("trellis").join("menu");
     let folder = base.join("applications");
     let mut written = Vec::new();
-    for id in scene::list(scenes) {
-        let Ok(scene) = scene::load(scenes, &id) else {
-            continue;
-        };
+    let mut add = |id: &str, name: &str, command: &str| {
         // The one character with a meaning of its own in such a file.
-        let name = short(&scene.name).replace('\\', "");
+        let name = name.replace('\\', "");
         let entry = format!(
-            "[Desktop Entry]\nType=Application\nName=Scene: {name}\n\
-             Exec=trellis-scene start {id}\nIcon=preferences-desktop\n"
+            "[Desktop Entry]\nType=Application\nName={name}\n\
+             Exec=trellis-scene {command}\nIcon=preferences-desktop\n"
         );
         let file = format!("trellis-scene-{id}.desktop");
         match write_private_atomic(&folder.join(&file), entry.as_bytes()) {
             Ok(()) => written.push(OsString::from(file)),
             Err(err) => warn!(error = %err, "a scene is missing from the launcher"),
         }
+    };
+    for id in scene::list(scenes) {
+        let Ok(scene) = scene::load(scenes, &id) else {
+            continue;
+        };
+        let name = format!("Scene: {}", short(&scene.name));
+        add(&id, &name, &format!("start {id}"));
+    }
+    // No scene's file is called like these: an id has no upper-case letters.
+    if let Some(on) = while_on::noted(runtime) {
+        add("END", &format!("End scene: {}", short(&on.name)), "end");
+    }
+    if let Some(name) = undo {
+        add("UNDO", &format!("Undo start of scene: {name}"), "undo");
+    }
+    if can_ask {
+        add("SAVE", "Save as a scene", "save --ask");
     }
     for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
         if !written.contains(&old.file_name()) {
@@ -728,8 +860,7 @@ pub struct May {
     pub switch_view: bool,
     /// Set layouts.
     pub arrange: bool,
-    /// Open the scene's files, folders and pages. Not for the AI: it could have changed a file
-    /// that the user would be asked about otherwise ([`crate::open_document`]).
+    /// Open the scene's files, folders and pages. For the AI only some of them (`items_for_ai`).
     pub open_items: bool,
     /// Open terminals in any folder, not only at home and where projects are: a shell can run
     /// what a folder brings along, such as the settings of a git repository. Not for the AI.
@@ -785,7 +916,7 @@ impl Told {
             }
         }
         if self.left_out {
-            text.push_str("\nIts files and pages are left for the user to open.");
+            text.push_str("\nSome of its files, folders or pages are left for the user to open.");
         }
         text
     }
@@ -820,7 +951,7 @@ fn take_request(runtime: &Path) -> Option<Request> {
 /// `trellis-scene --help` text.
 pub const CLI_USAGE: &str = "\
 Usage: trellis-scene [list | start NAME |
-                      save [--replace] [--project FOLDER] NAME |
+                      save [--replace] [--project FOLDER] NAME | save --ask | undo | end |
                       add [--workspace N] [--with APP] NAME FILE...]
 
 Sets the desktop up for a kind of work: programs and terminals, each on its
@@ -833,6 +964,11 @@ workspace. A scene is a file, ~/.config/trellis/scenes/NAME.toml.
                layouts, masters, groups and sizes. With --replace over the one of
                that name, which is kept as NAME.toml.old. With --project for the
                project in FOLDER: also its files that programs were started with.
+  save --ask   Ask for the name in the launcher's menu (its entry: Save as a scene).
+  undo         Take the last start back: windows that were open, layouts and settings are
+               as before. What the scene opened stays open.
+  end          Put the settings back that the scene has only while it is on. Its
+               windows stay open.
   add NAME FILE...
                Also open these files, folders or web addresses, on workspace N or
                the one the scene shows, with APP (the name of its .desktop file)
@@ -857,11 +993,43 @@ pub fn run_cli(
         ["start", id] => {
             // A mistake in the file is told at once, also without a running session.
             scene::load(scenes, id).map_err(|err| format!("{err}\n"))?;
-            ask(Some((*id).to_owned()), None, runtime, wait)
+            let request = Request {
+                start: Some((*id).to_owned()),
+                ..Request::default()
+            };
+            ask(request, runtime, wait)
+        }
+        ["save", "--ask"] => {
+            let config = crate::runtime_config::default_user_config_path();
+            let config = crate::runtime_config::load_config_or_default(config.as_deref());
+            ask_name::save_asking(
+                &config,
+                scenes,
+                runtime,
+                wait,
+                ask_name::Programs::default(),
+            )
         }
         ["save", rest @ ..] => {
-            let save = save_asked(rest)?;
-            ask(None, Some(save), runtime, wait)
+            let request = Request {
+                save: Some(save_asked(rest)?),
+                ..Request::default()
+            };
+            ask(request, runtime, wait)
+        }
+        ["undo"] => {
+            let request = Request {
+                undo: true,
+                ..Request::default()
+            };
+            ask(request, runtime, wait)
+        }
+        ["end"] => {
+            let request = Request {
+                end: true,
+                ..Request::default()
+            };
+            ask(request, runtime, wait)
         }
         ["add", rest @ ..] => {
             let asked = add::Add::asked(rest).ok_or_else(|| CLI_USAGE.to_owned())?;
@@ -915,21 +1083,12 @@ fn list_text(scenes: &Path) -> String {
         .collect()
 }
 
-fn ask(
-    start: Option<String>,
-    save: Option<Save>,
-    runtime: &Path,
-    wait: Duration,
-) -> Result<String, String> {
+fn ask(mut request: Request, runtime: &Path, wait: Duration) -> Result<String, String> {
     let since_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     let number = u64::from(std::process::id()) << 32 | u64::from(since_epoch.subsec_nanos());
-    let request = Request {
-        number,
-        start,
-        save,
-    };
+    request.number = number;
     let path = file(runtime, REQUEST_FILE);
     serde_json::to_vec(&request)
         .map_err(io::Error::other)
@@ -965,12 +1124,12 @@ mod tests {
         let dir = ScratchDir::new("scene-menu")?;
         let (scenes, runtime) = (dir.join("scenes"), dir.join("run"));
         std::fs::create_dir_all(&scenes)?;
-        assert_eq!(menu_data_dirs(&scenes, &runtime, None), None);
+        assert_eq!(menu_data_dirs(&scenes, &runtime, None, false, None), None);
         let scene = "name = \"3D \\\\ printing\"\n[[workspace]]\nnumber = 1\napps = [\"a\"]\n";
         std::fs::write(scenes.join("print.toml"), scene)?;
         std::fs::write(scenes.join("broken.toml"), "x")?;
 
-        let dirs = menu_data_dirs(&scenes, &runtime, Some(OsStr::new("/a:/b")));
+        let dirs = menu_data_dirs(&scenes, &runtime, Some(OsStr::new("/a:/b")), false, None);
         let base = runtime.join("trellis/menu");
         let expected = format!("/a:/b:{}", base.display());
         assert_eq!(dirs, Some(OsString::from(expected)));
@@ -985,8 +1144,14 @@ mod tests {
         assert_eq!(std::fs::read_dir(&folder)?.count(), 1);
 
         std::fs::remove_file(scenes.join("print.toml"))?;
-        assert_eq!(menu_data_dirs(&scenes, &runtime, None), None);
+        assert_eq!(menu_data_dirs(&scenes, &runtime, None, false, None), None);
         assert_eq!(std::fs::read_dir(&folder)?.count(), 0);
+        assert!(menu_data_dirs(&scenes, &runtime, None, true, Some("Lamp")).is_some());
+        let apps = std::slice::from_ref(&folder);
+        let app = trellis_proto::desktop_apps::find_app(apps, "trellis-scene-SAVE")
+            .ok_or_else(|| io::Error::other("no entry"))?;
+        assert_eq!(app.argv, ["trellis-scene", "save", "--ask"]);
+        assert!(trellis_proto::desktop_apps::find_app(apps, "trellis-scene-UNDO").is_some());
         Ok(())
     }
 

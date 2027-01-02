@@ -211,6 +211,9 @@ fn a_saved_frame_is_never_written() -> TestResult {
     let (left, mut pool) = shown(&mut rig, "left", (64, 48), A)?;
     // A second tiled window resizes `left`: a transaction waits for its answer.
     let right = rig.open("right")?;
+    let right_pool = rig.pool((32, 32), 1, 0, wl_shm::Format::Argb8888)?;
+    rig.ack(&right);
+    rig.commit(&right, Some((&right_pool, 0)), &[])?;
     check(
         rig.server()?.state().layout_transaction_pending(),
         "no transaction is pending",
@@ -233,12 +236,9 @@ fn a_saved_frame_is_never_written() -> TestResult {
         "the saved frame was written to",
     )?;
 
-    // Both windows answer; the transaction ends and the live frame appears. It is everything
+    // It answers; the transaction ends and the live frame appears. It is everything
     // the client drew, also what lay outside its damage: the first commit after the save
     // was a full copy.
-    let right_pool = rig.pool((32, 32), 1, 0, wl_shm::Format::Argb8888)?;
-    rig.ack(&right);
-    rig.commit(&right, Some((&right_pool, 0)), &[])?;
     pool.fill(0, (1, 1, 2, 2), C)?;
     rig.ack(&left);
     rig.commit(&left, Some((&pool, 0)), &[Damage::Buffer(1, 1, 2, 2)])?;

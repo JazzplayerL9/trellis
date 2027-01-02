@@ -29,6 +29,9 @@ fn every_action() -> Vec<DesktopAction> {
         DesktopAction::StartScene {
             scene: "3d-printing".to_owned(),
         },
+        DesktopAction::SaveScene {
+            name: "3D printing".to_owned(),
+        },
         DesktopAction::OpenDocument {
             path: "~/Projects/report.pdf".to_owned(),
         },
@@ -81,6 +84,7 @@ fn every_message_survives_the_wire() -> Result<(), ProtoError> {
             undo: Some(action.clone()),
             document: None,
             scene: None,
+            saving: None,
         };
         for outcome in [Ok(report), Err(ActionError::blackout())] {
             let answer = IpcRequest::AnswerAction {
@@ -297,6 +301,9 @@ fn the_log_names_only_what_exists() {
         },
         DesktopAction::OpenDocument {
             path: format!("~/{secret}"),
+        },
+        DesktopAction::SaveScene {
+            name: secret.to_owned(),
         },
         DesktopAction::SwitchTag(view.clone()),
         DesktopAction::Arrange(Arrangement {

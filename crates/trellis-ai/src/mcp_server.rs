@@ -563,6 +563,7 @@ mod tests {
                     undo: None,
                     document: None,
                     scene: None,
+                    saving: None,
                 }),
             }
         }
@@ -582,6 +583,7 @@ mod tests {
                 undo: None,
                 document: None,
                 scene: None,
+                saving: None,
             })
         }
 
@@ -838,7 +840,8 @@ mod tests {
                 "switch_tag",
                 "list_apps",
                 "launch_app",
-                "start_scene"
+                "start_scene",
+                "save_scene"
             ]
         );
         let mut tool = |desk: &mut Fake, name: &str, args: Value| {
