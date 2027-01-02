@@ -22,6 +22,7 @@ mod confirm;
 mod documents;
 mod web;
 
+mod ending;
 pub mod presence;
 mod report;
 mod scenes;
@@ -482,29 +483,7 @@ impl SupervisorBroker {
                 }
             }
             IpcRequest::PublishWmState(wm) => self.publish_wm_state(role, wm).await,
-            IpcRequest::SetPrivacyState(new_privacy) => {
-                if !role.may_control_privacy() {
-                    let _ = self
-                        .record_health(
-                            "privacy",
-                            HealthSeverity::Warning,
-                            format!("blocked unauthorized privacy toggle attempt from `{role:?}`"),
-                        )
-                        .await;
-                    return denied("only the compositor may change Privacy Blackout state");
-                }
-                // Phase check, sleep-lock transition and privacy write all happen under ONE write
-                // guard, so a PrepareForSleep landing in between can never be overwritten by a
-                // stale compositor update.
-                let mut guard = self.inner.write().await;
-                let new_privacy = lock_notice_during_sleep(&guard, new_privacy);
-                if let Err(resp) = self.reconcile_sleep_lock_locked(&mut guard, &new_privacy) {
-                    return resp;
-                }
-                self.apply_and_broadcast_privacy_locked(&mut guard, new_privacy);
-                drop(guard);
-                IpcResponse::Ok
-            }
+            IpcRequest::SetPrivacyState(privacy) => self.set_privacy(role, privacy).await,
             IpcRequest::AnswerAction { id, outcome } if role == ClientRole::Compositor => {
                 self.actions.answer(id, outcome);
                 IpcResponse::Ok
@@ -531,6 +510,11 @@ impl SupervisorBroker {
             IpcRequest::ReportSystem { question, about } => {
                 IpcResponse::Action(self.system_report(role, &question, about).await)
             }
+            IpcRequest::EndProgram {
+                question,
+                process,
+                name,
+            } => IpcResponse::Action(self.end_program(role, &question, process, name).await),
             IpcRequest::WebLookup { question } => {
                 IpcResponse::Action(self.web_lookup(role, &question).await)
             }
@@ -544,6 +528,30 @@ impl SupervisorBroker {
             // The server itself takes this one: it ends with the connection.
             IpcRequest::PublishChatPresence(_) => denied("only the chat may say what it does"),
         }
+    }
+
+    async fn set_privacy(&self, role: ClientRole, new_privacy: PrivacyState) -> IpcResponse {
+        if !role.may_control_privacy() {
+            let _ = self
+                .record_health(
+                    "privacy",
+                    HealthSeverity::Warning,
+                    format!("blocked unauthorized privacy toggle attempt from `{role:?}`"),
+                )
+                .await;
+            return denied("only the compositor may change Privacy Blackout state");
+        }
+        // Phase check, sleep-lock transition and privacy write all happen under ONE write
+        // guard, so a PrepareForSleep landing in between can never be overwritten by a
+        // stale compositor update.
+        let mut guard = self.inner.write().await;
+        let new_privacy = lock_notice_during_sleep(&guard, new_privacy);
+        if let Err(resp) = self.reconcile_sleep_lock_locked(&mut guard, &new_privacy) {
+            return resp;
+        }
+        self.apply_and_broadcast_privacy_locked(&mut guard, new_privacy);
+        drop(guard);
+        IpcResponse::Ok
     }
 
     async fn publish_wm_state(&self, role: ClientRole, wm: WmState) -> IpcResponse {
@@ -721,8 +729,8 @@ impl SupervisorBroker {
 
     /// Keeps the [`SleepLockMachine`] consistent with a compositor privacy update.
     ///
-    /// Nothing in production sends [`SleepLockEvent::UnlockSucceeded`] yet (there is no
-    /// PAM/`fprintd` unlock path), so after a suspend/resume the machine stays `Locked` and
+    /// `trellis-lock` checks the password or the finger and tells the compositor, not this
+    /// machine, so after a suspend/resume it stays `Locked` and
     /// the `ScreenLock` blackout stays engaged (fail-closed). The only way out is an explicit
     /// `SetPrivacyState { active: false }` from the (role-verified) compositor, e.g. the user
     /// toggling the privacy hotkey. When that happens while `Locked`, the machine is unlocked

@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use trellis_machine::processes::Identity;
 use trellis_proto::confirm::Proposal;
 use trellis_proto::system_report::{ReportKind, SystemReport};
 use trellis_proto::{
@@ -12,6 +13,7 @@ use trellis_proto::{
 use super::SupervisorBroker;
 use super::confirm::user_can_decide;
 use crate::confirm::Asking;
+use crate::report::Reading;
 
 const DECLINED: &str = "The user did not agree, so you are told nothing. Do not ask again for \
                         this question; go on without it.";
@@ -29,7 +31,8 @@ impl SupervisorBroker {
         self.admit(None).await?;
         let shown = self.show_report(question, kind).await;
         self.record_refusal(&shown);
-        let text = match shown? {
+        let (shown, listed) = shown?;
+        let text = match shown {
             Shown::Allowed(report) => report.text(),
             // A blackout, a lock or a closed panel ends the wait, too.
             Shown::Asked(mut asking) => match asking.decision().await {
@@ -39,6 +42,9 @@ impl SupervisorBroker {
         };
         // Time has passed since the decision or the reading.
         self.may_report().await?;
+        if kind == ReportKind::Programs {
+            self.actions.confirm().note_listed(listed);
+        }
         Ok(ActionReport {
             summary: format!("{text}\n\n{}", SystemReport::NOTE),
             ..ActionReport::default()
@@ -46,14 +52,19 @@ impl SupervisorBroker {
     }
 
     /// Whether the user is there and lets the AI ask. Returns the programs never to be named.
-    async fn may_report(&self) -> Result<Vec<String>, ActionError> {
+    pub(super) async fn may_report(&self) -> Result<Vec<String>, ActionError> {
         let guard = self.inner.read().await;
         user_can_decide(&guard.privacy)?;
         guard.config.ai.actions.require(ActionGroup::System)?;
         Ok(guard.config.privacy.private_windows.clone())
     }
 
-    async fn show_report(&self, question: &str, kind: ReportKind) -> Result<Shown, ActionError> {
+    /// Also returns the processes whose numbers are in the report.
+    async fn show_report(
+        &self,
+        question: &str,
+        kind: ReportKind,
+    ) -> Result<(Shown, Vec<Identity>), ActionError> {
         // Not while an action is still under way: it would happen beside the card.
         let _turn = self.actions.take_turn().await;
         let private = self.may_report().await?;
@@ -62,7 +73,7 @@ impl SupervisorBroker {
         let read = tokio::task::spawn_blocking(move || {
             crate::report::read(Path::new("/proc"), kind, &private)
         });
-        let lines = read.await.map_err(|_| {
+        let Reading { lines, listed } = read.await.map_err(|_| {
             ActionError::new(ActionErrorCode::Failed, "The machine could not be read.")
         })?;
         // Held until the card is waiting, as for a command.
@@ -80,7 +91,7 @@ impl SupervisorBroker {
                 .map(Shown::Asked)
         };
         drop(guard);
-        shown
+        shown.map(|shown| (shown, listed))
     }
 }
 

@@ -94,6 +94,30 @@ pub async fn system_report(socket: &Path, question: String, about: ReportKind) -
     request_for(socket, request, DECISION_TIMEOUT).await
 }
 
+/// Has the supervisor at `socket` ask the user about ending process `process`, called `name`, while
+/// answering `question`, and waits until it has ended or was left alone. See
+/// [`trellis_proto::end_program`].
+///
+/// # Errors
+/// As for [`act`], also if they did not agree.
+pub async fn end_program(
+    socket: &Path,
+    question: String,
+    process: u32,
+    name: String,
+) -> ActionResult {
+    let request = IpcRequest::EndProgram {
+        question,
+        process,
+        name,
+    };
+    // There may be two cards, and each yes takes a few seconds to carry out.
+    let time = DECISION_TIMEOUT
+        .saturating_add(ACT_TIMEOUT)
+        .saturating_mul(2);
+    request_for(socket, request, time).await
+}
+
 /// Asks the user, through the supervisor at `socket`, about `call`, a step of the workshop chat
 /// that answers `question`, and waits.
 ///

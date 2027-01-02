@@ -6,9 +6,9 @@
 //! (`pidfd_open(2)`) before that is compared: from then on the kernel itself makes sure that a
 //! signal reaches this process or none.
 //!
-//! Whether a process *may* be ended is for the caller to decide. Here those that do not belong to
-//! the user are refused. In `/proc` that includes processes of theirs that let nobody look into
-//! them, such as `ssh-agent`.
+//! Whether a process *may* be ended is for the caller to decide. Here those that are not wholly
+//! the user's are refused: also one of the system that works as them for a while
+//! (`seteuid(2)`).
 //!
 //! A process can become another program and stay the same process (`execve(2)`), so a caller that
 //! showed its name compares that again.
@@ -23,6 +23,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal, getuid, pidfd_open, pidfd_send_signal};
 
 use crate::processes::{self, Identity};
@@ -32,7 +33,7 @@ use crate::processes::{self, Identity};
 pub enum Gone {
     /// It has ended.
     Ended,
-    /// It belongs to somebody else, or lets nobody look into it.
+    /// It belongs to somebody else, or cannot be told to belong to the user.
     NotYours,
 }
 
@@ -56,23 +57,34 @@ impl Held {
         if process.identity() != who {
             return Err(Gone::Ended);
         }
-        if process.user != getuid().as_raw() {
+        if !is_ours(proc, who.id) {
             return Err(Gone::NotYours);
         }
         Ok(Self { fd })
     }
 
-    /// Asks it to end, which lets it save and tidy up. Returns whether that could be
-    /// sent, which is also so for one that has ended and is still listed.
-    #[must_use]
-    pub fn ask(&self) -> bool {
-        pidfd_send_signal(&self.fd, Signal::TERM).is_ok()
+    /// Asks it to end, which lets it save and tidy up. Can also be sent to one that has ended
+    /// and is still listed.
+    ///
+    /// # Errors
+    /// [`Gone`], if the signal was not sent.
+    pub fn ask(&self) -> Result<(), Gone> {
+        self.send(Signal::TERM)
     }
 
-    /// Ends it at once; what it had not saved is lost. Returns whether it was still there.
-    #[must_use]
-    pub fn force(&self) -> bool {
-        pidfd_send_signal(&self.fd, Signal::KILL).is_ok()
+    /// Ends it at once; what it had not saved is lost.
+    ///
+    /// # Errors
+    /// [`Gone`], if the signal was not sent.
+    pub fn force(&self) -> Result<(), Gone> {
+        self.send(Signal::KILL)
+    }
+
+    fn send(&self, signal: Signal) -> Result<(), Gone> {
+        pidfd_send_signal(&self.fd, signal).map_err(|error| match error {
+            Errno::SRCH => Gone::Ended,
+            _ => Gone::NotYours,
+        })
     }
 
     /// Waits until it has ended, but at most `time`. Returns whether it has.
@@ -85,6 +97,18 @@ impl Held {
         let mut fds = [PollFd::new(&self.fd, PollFlags::IN)];
         poll(&mut fds, Some(&time)).is_ok_and(|ready| ready > 0)
     }
+}
+
+/// Whether process `id` has no other user than this one: real, effective, saved and for files.
+fn is_ours(proc: &Path, id: u32) -> bool {
+    let status = std::fs::read(proc.join(id.to_string()).join("status")).unwrap_or_default();
+    let status = String::from_utf8_lossy(&status);
+    let Some(users) = status.lines().find_map(|line| line.strip_prefix("Uid:")) else {
+        return false;
+    };
+    let me = getuid().as_raw().to_string();
+    let mut users = users.split_whitespace().peekable();
+    users.peek().is_some() && users.all(|user| user == me)
 }
 
 #[cfg(test)]
@@ -124,7 +148,7 @@ mod tests {
         let who = own.identity().ok_or("not running")?;
         let held = Held::open(Path::new(PROC), who).map_err(|e| format!("{e:?}"))?;
         assert!(!held.wait(Duration::from_millis(20)), "nobody asked it");
-        assert!(held.ask());
+        assert_eq!(held.ask(), Ok(()));
         assert!(held.wait(SOON));
         Ok(())
     }
@@ -135,11 +159,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         let who = own.identity().ok_or("not running")?;
         let held = Held::open(Path::new(PROC), who).map_err(|e| format!("{e:?}"))?;
-        assert!(held.ask());
+        assert_eq!(held.ask(), Ok(()));
         assert!(!held.wait(Duration::from_millis(300)), "it ignores that");
-        assert!(held.force() && held.wait(SOON));
+        assert!(held.force().is_ok() && held.wait(SOON));
         own.0.wait()?;
-        assert!(!held.ask(), "it is gone, and so is its number");
+        assert_eq!(held.ask(), Err(Gone::Ended), "and so is its number");
         Ok(())
     }
 
@@ -153,6 +177,23 @@ mod tests {
         };
         let held = Held::open(Path::new(PROC), before);
         assert_eq!(held.map(|_| ()), Err(Gone::Ended));
+        Ok(())
+    }
+
+    #[test]
+    fn one_that_only_works_as_the_user_is_not_theirs() -> TestResult {
+        let dir = trellis_test_support::scratch::ScratchDir::new("users")?;
+        std::fs::create_dir(dir.join("5"))?;
+        let me = getuid().as_raw();
+        for (users, ours) in [
+            (format!("{me}\t{me}\t{me}\t{me}"), true),
+            (format!("4242\t{me}\t4242\t{me}"), false),
+            (String::new(), false),
+        ] {
+            std::fs::write(dir.join("5/status"), format!("Name:\tx\nUid:\t{users}\n"))?;
+            assert_eq!(is_ours(&dir, 5), ours, "{users}");
+        }
+        assert!(!is_ours(&dir, 6));
         Ok(())
     }
 

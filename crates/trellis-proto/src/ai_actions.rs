@@ -80,7 +80,8 @@ pub enum ActionGroup {
     /// Conjure desktop widgets, change them and take them off the screen (`trellis-conjure`).
     Conjure,
     /// Ask to be told how busy the machine is ([`crate::system_report`]). The user reads each
-    /// answer first; no [`DesktopAction`] belongs here.
+    /// answer first. Also to end a program ([`crate::end_program`]), which the user is asked
+    /// about each time. No [`DesktopAction`] belongs here.
     System,
     /// Ask a window to close (off by default: an app may discard unsaved work).
     #[serde(alias = "close_window")]

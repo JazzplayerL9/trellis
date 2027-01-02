@@ -64,6 +64,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::warn;
+use trellis_machine::processes::Identity;
 use trellis_proto::clock::Clock;
 use trellis_proto::confirm::{
     ConfirmEvent, ConfirmLogEntry, Decision, OFFER_LIFETIME, Offer, Origin, Proposal,
@@ -114,6 +115,13 @@ struct Pending {
     since: Clock,
     /// Who waits for the decision. Dropped without an answer, it means no.
     asker: Option<oneshot::Sender<Proposal>>,
+}
+
+/// Whether an offer counts against [`MAX_OFFERS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    First,
+    Next,
 }
 
 /// Someone waiting for the user's decision. Dropping it withdraws what was asked.
@@ -204,6 +212,8 @@ struct State {
     web_read: WebRead,
     /// What the AI did on the desktop for the newest question.
     actions: u32,
+    /// The processes the AI was last told of, and the conversation that was in.
+    listed: Option<(u64, Vec<Identity>)>,
 }
 
 /// Holds what is pending; see the [module docs](self).
@@ -310,6 +320,9 @@ const WITHDRAWN: &str = "The last proposal was withdrawn before the user decided
 const WIDGET_CHANGED: &str = "Nothing can be proposed after a widget was changed in answer to \
                               the same question. Tell the user instead; they can ask again.";
 
+const NOT_ENDED: &str = "The user did not want that program ended. Do not propose more for this \
+                         question; they can ask again.";
+
 fn gone() -> ActionError {
     ActionError::new(
         ActionErrorCode::NotFound,
@@ -363,6 +376,11 @@ impl ConfirmDesk {
             Proposal::StartScene(offer) if offer.standing => {
                 let stamp = offer.plan.stamp.clone();
                 self.state().declined_scenes.insert(stamp);
+            }
+            Proposal::EndProgram(_) => {
+                if let Some(question) = self.state().question.as_mut() {
+                    question.shut = Some(NOT_ENDED);
+                }
             }
             _ => {}
         }
@@ -472,12 +490,29 @@ impl ConfirmDesk {
     /// Ends the question and forgets what was allowed for its conversation.
     pub fn end_all(&self) {
         self.forget_chat();
+        self.state().listed = None;
         self.end(None);
     }
 
     /// Forgets what was allowed for the conversation.
     pub fn forget_chat(&self) {
         self.state().chat = None;
+    }
+
+    /// The AI is told of `listed` now, and of none before.
+    pub fn note_listed(&self, listed: Vec<Identity>) {
+        let conversation = self.conversation();
+        self.state().listed = conversation.map(|number| (number, listed));
+    }
+
+    /// Whether the AI was told of `process` last, in the conversation under way.
+    #[must_use]
+    pub fn was_listed(&self, process: Identity) -> bool {
+        let conversation = self.conversation();
+        let state = self.state();
+        state.listed.as_ref().is_some_and(|(number, listed)| {
+            Some(*number) == conversation && listed.contains(&process)
+        })
     }
 
     /// Whether the user allowed opening `document` for the conversation that question `token`,
@@ -533,7 +568,9 @@ impl ConfirmDesk {
 
     /// Forgets which reports were allowed for the conversation.
     pub fn forget_reports(&self) {
-        if let Some(chat) = self.state().chat.as_mut() {
+        let mut state = self.state();
+        state.listed = None;
+        if let Some(chat) = state.chat.as_mut() {
             chat.reports.clear();
         }
     }
@@ -597,7 +634,7 @@ impl ConfirmDesk {
     /// # Errors
     /// Why not, as a sentence for the model.
     pub fn offer(&self, token: &str, what: Proposal) -> Result<(), ActionError> {
-        self.show(token, what, None).map(|_| ())
+        self.show(token, what, None, Step::First).map(|_| ())
     }
 
     /// Like [`Self::offer`], for one who waits for the decision.
@@ -605,8 +642,21 @@ impl ConfirmDesk {
     /// # Errors
     /// As for [`Self::offer`].
     pub fn ask(&self, token: &str, what: Proposal) -> Result<Asking, ActionError> {
+        self.ask_at(token, what, Step::First)
+    }
+
+    /// [`Self::ask`] for the next step of something the user has just agreed to. It is asked
+    /// even if [`MAX_OFFERS`] is reached, as the first step would otherwise end half-way.
+    ///
+    /// # Errors
+    /// As for [`Self::offer`].
+    pub fn ask_next(&self, token: &str, what: Proposal) -> Result<Asking, ActionError> {
+        self.ask_at(token, what, Step::Next)
+    }
+
+    fn ask_at(&self, token: &str, what: Proposal, step: Step) -> Result<Asking, ActionError> {
         let (asker, answer) = oneshot::channel();
-        let id = self.show(token, what, Some(asker))?;
+        let id = self.show(token, what, Some(asker), step)?;
         Ok(Asking {
             desk: self.clone(),
             id,
@@ -637,10 +687,14 @@ impl ConfirmDesk {
     /// # Errors
     /// Why not, as a sentence for the model.
     pub fn check_offer(&self, token: &str) -> Result<(), ActionError> {
-        Self::may_offer(&mut self.state(), token).map(|_| ())
+        Self::may_offer(&mut self.state(), token, Step::First).map(|_| ())
     }
 
-    fn may_offer<'a>(state: &'a mut State, token: &str) -> Result<&'a mut Question, ActionError> {
+    fn may_offer<'a>(
+        state: &'a mut State,
+        token: &str,
+        step: Step,
+    ) -> Result<&'a mut Question, ActionError> {
         let Some(question) = state.question.as_mut().filter(|q| q.token == token) else {
             return Err(ActionError::new(
                 ActionErrorCode::Unsupported,
@@ -665,7 +719,7 @@ impl ConfirmDesk {
                 "Wait for the web lookup to end first.",
             ));
         }
-        if question.offers >= MAX_OFFERS {
+        if step == Step::First && question.offers >= MAX_OFFERS {
             return Err(ActionError::new(
                 ActionErrorCode::RateLimited,
                 "Enough was proposed for this question. Finish your reply; the user \
@@ -681,13 +735,14 @@ impl ConfirmDesk {
         token: &str,
         what: Proposal,
         asker: Option<oneshot::Sender<Proposal>>,
+        step: Step,
     ) -> Result<u64, ActionError> {
         // Not in the log or anywhere else before the user has decided.
         let id = random_id().map_err(|e| {
             ActionError::new(ActionErrorCode::Failed, format!("No random numbers: {e}"))
         })?;
         let mut state = self.state();
-        let question = Self::may_offer(&mut state, token)?;
+        let question = Self::may_offer(&mut state, token, step)?;
         let offer = Offer {
             id,
             what,

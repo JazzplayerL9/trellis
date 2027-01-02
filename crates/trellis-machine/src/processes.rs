@@ -140,17 +140,24 @@ pub struct Program {
     pub memory: u64,
     /// The numbers of its processes.
     pub ids: Vec<u32>,
+    /// The one of them that takes most of what the list is about: memory or processor time.
+    pub main: u32,
 }
 
 /// The programs of `all`, listed in `proc`, by the memory they take, the largest first.
 #[must_use]
 pub fn largest(proc: &Path, all: &[Process]) -> Vec<Program> {
     let mut programs: BTreeMap<&str, Program> = BTreeMap::new();
+    let mut most: HashMap<&str, u64> = HashMap::new();
     for process in all {
         let program = programs.entry(&process.name).or_default();
         let memory = own_memory(proc, process.id).unwrap_or_default();
         program.memory = program.memory.saturating_add(memory);
         program.ids.push(process.id);
+        let most = most.entry(&process.name).or_default();
+        if program.main == 0 || memory > *most {
+            (program.main, *most) = (process.id, memory);
+        }
     }
     let named = programs.into_iter().map(|(name, program)| Program {
         name: name.to_owned(),
@@ -173,24 +180,29 @@ impl Watch {
         self.ticks.clear();
     }
 
-    /// The at most `most` programs in `proc`, of those `wanted` by name, that used the processor most since the last look,
+    /// The at most `count` programs in `proc`, of those `wanted` by name, that used the processor most since the last look,
     /// the busiest first. `None` the first time: there is nothing to compare with.
     pub fn busiest(
         &mut self,
         proc: &Path,
-        most: usize,
+        count: usize,
         wanted: impl Fn(&str) -> bool,
     ) -> Option<Vec<Program>> {
         let mut programs: BTreeMap<String, Program> = BTreeMap::new();
         let mut now = HashMap::new();
+        let mut most: HashMap<String, u64> = HashMap::new();
         for process in all(proc) {
             // One that is new did all its work since the last look.
             let before = self.ticks.get(&process.identity()).copied().unwrap_or(0);
             now.insert(process.identity(), process.ticks);
             let used = process.ticks.saturating_sub(before);
+            let most = most.entry(process.name.clone()).or_default();
             let program = programs.entry(process.name).or_default();
             program.ticks = program.ticks.saturating_add(used);
             program.ids.push(process.id);
+            if program.main == 0 || used > *most {
+                (program.main, *most) = (process.id, used);
+            }
         }
         let first = self.ticks.is_empty();
         self.ticks = now;
@@ -202,7 +214,7 @@ impl Watch {
             .filter(|(name, p)| p.ticks > 0 && wanted(name));
         let mut busy: Vec<_> = named.map(|(name, p)| Program { name, ..p }).collect();
         busy.sort_by_key(|program| std::cmp::Reverse(program.ticks));
-        busy.truncate(most);
+        busy.truncate(count);
         for program in &mut busy {
             let sizes = program.ids.iter().filter_map(|id| own_memory(proc, *id));
             program.memory = sizes.fold(0, u64::saturating_add);
@@ -242,12 +254,13 @@ mod tests {
             "nothing to compare with"
         );
         process(&dir, 10, "browser", 5, 1010)?;
-        process(&dir, 11, "browser", 6, 2010)?;
+        process(&dir, 11, "browser", 6, 2020)?;
         // The number of a process that ended, used again.
         process(&dir, 12, "odd) (name", 99, 30)?;
         let busy = watch.busiest(&dir, 5, |_| true).unwrap_or_default();
         let shown: Vec<_> = busy.iter().map(|p| (p.name.as_str(), p.ticks)).collect();
-        assert_eq!(shown, [("odd) (name", 30), ("browser", 20)]);
+        assert_eq!(shown, [("odd) (name", 30), ("browser", 30)]);
+        assert_eq!(busy.iter().map(|p| p.main).collect::<Vec<_>>(), [12, 11]);
         let pages: Vec<_> = busy.iter().map(|p| p.memory / 200).collect();
         let page = u64::try_from(rustix::param::page_size()).unwrap_or(4096);
         assert_eq!(pages, [page, 2 * page]);

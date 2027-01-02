@@ -131,6 +131,13 @@ fn render_decision(entry: &ConfirmLogEntry) -> String {
             },
             report.kind
         ),
+        (_, Some(Proposal::EndProgram(offer))) => format!(
+            "end_program  approved by the user, {}: {} ({}), {}",
+            if offer.force { "by force" } else { "once" },
+            offer.name,
+            offer.process,
+            offer.file.as_deref().unwrap_or("?")
+        ),
         (_, Some(Proposal::StartScene(offer))) => format!(
             "start_scene  approved by the user{}: {} ({})",
             if offer.standing {

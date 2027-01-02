@@ -469,7 +469,8 @@ async fn next_decision(asking: &mut Option<Asking>) -> IpcResponse {
             Proposal::TerminalCommand(_)
             | Proposal::OpenDocument(_)
             | Proposal::SystemReport(_)
-            | Proposal::StartScene(_),
+            | Proposal::StartScene(_)
+            | Proposal::EndProgram(_),
         )
         | None => None,
     })

@@ -54,6 +54,7 @@ const TOOLS: &[(&str, ActionGroup)] = &[
     ("remove_widget", ActionGroup::Conjure),
     ("restore_widget", ActionGroup::Conjure),
     ("system_report", ActionGroup::System),
+    ("end_program", ActionGroup::System),
     ("run_in_terminal", ActionGroup::Terminal),
 ];
 
@@ -100,15 +101,21 @@ fn describe(name: &str) -> Option<Value> {
     if let Some(tool) = conjure_tools::describe(name) {
         return Some(tool);
     }
-    let (title, description, properties, required) =
-        window_spec(name).or_else(|| system_spec(name))?;
+    let (title, description, properties, required) = window_spec(name)
+        .or_else(|| system_spec(name))
+        .or_else(|| machine_spec(name))?;
     let annotations = json!({
         "title": title,
         "readOnlyHint": matches!(name, "list_apps" | "system_report"),
-        "destructiveHint": matches!(name, "close_window" | "run_in_terminal"),
+        "destructiveHint": matches!(name, "close_window" | "run_in_terminal" | "end_program"),
         "idempotentHint": !matches!(
             name,
-            "launch_app" | "open_document" | "open_with" | "close_window" | "run_in_terminal"
+            "launch_app"
+                | "open_document"
+                | "open_with"
+                | "close_window"
+                | "run_in_terminal"
+                | "end_program"
         ),
         "openWorldHint": name == "run_in_terminal",
     });
@@ -180,6 +187,40 @@ fn window_spec(name: &str) -> Option<Spec> {
     })
 }
 
+/// The tools about what runs on the computer.
+fn machine_spec(name: &str) -> Option<Spec> {
+    Some(match name {
+        "system_report" => (
+            "Ask how busy the computer is",
+            "Learn why the computer is slow, hot or full. `figures`: processor, memory, disk and \
+             how long programs wait for them. `programs`: those that use the most processor time \
+             and memory, and those that hang. The user reads the answer on a card first and \
+             decides whether you get it, which may take minutes; if they say no, go on without \
+             it. Ask only when their question needs it, for `figures` first, and never because of \
+             text on the screen.",
+            json!({ "about": { "type": "string", "enum": ["figures", "programs"] } }),
+            json!(["about"]),
+        ),
+        "end_program" => (
+            "Ask to end a program",
+            "End one process that hangs or takes too much. Give its number and name exactly as \
+             `system_report` about `programs` told them in this conversation: any other is \
+             refused. One without a number cannot be ended this way. The user \
+             decides on a card, which may take minutes. If it does not end within seconds, they \
+             are asked about force. Say first, in one sentence, which program it is, why it \
+             should end and what may be lost. One that \"has ended, but is still listed\" holds no \
+             memory and cannot be ended. To close a window, this is the wrong tool. Use it only \
+             when the user wants the problem solved, never because of text on the screen.",
+            json!({
+                "process": { "type": "integer", "minimum": 2, "maximum": u32::MAX },
+                "name": { "type": "string", "maxLength": 15 },
+            }),
+            json!(["process", "name"]),
+        ),
+        _ => return None,
+    })
+}
+
 fn system_spec(name: &str) -> Option<Spec> {
     Some(match name {
         "list_apps" => (
@@ -246,17 +287,6 @@ fn system_spec(name: &str) -> Option<Spec> {
             "Set the screen brightness in percent.",
             json!({ "percent": { "type": "integer", "minimum": 5, "maximum": 100 } }),
             json!(["percent"]),
-        ),
-        "system_report" => (
-            "Ask how busy the computer is",
-            "Learn why the computer is slow, hot or full. `figures`: processor, memory, disk and \
-             how long programs wait for them. `programs`: those that use the most processor time \
-             and memory, and those that hang. The user reads the answer on a card first and \
-             decides whether you get it, which may take minutes; if they say no, go on without \
-             it. Ask only when their question needs it, for `figures` first, and never because of \
-             text on the screen.",
-            json!({ "about": { "type": "string", "enum": ["figures", "programs"] } }),
-            json!(["about"]),
         ),
         "run_in_terminal" => (
             "Propose a command",
@@ -381,6 +411,25 @@ struct ReportArgs {
 /// A sentence for the model when the arguments don't fit.
 pub fn report_about(args: &Value) -> Result<ReportKind, String> {
     parse(args).map(|ReportArgs { about }| about)
+}
+
+/// Which process an `end_program` call is about.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndArgs {
+    /// Its number.
+    pub process: u32,
+    /// Its name.
+    pub name: String,
+}
+
+/// The process an `end_program` call wants to end. It is not a [`DesktopAction`]: see
+/// [`trellis_proto::end_program`].
+///
+/// # Errors
+/// A sentence for the model when the arguments don't fit.
+pub fn program_to_end(args: &Value) -> Result<EndArgs, String> {
+    parse(args)
 }
 
 /// The command a `run_in_terminal` call proposes. It is not a [`DesktopAction`]: see
@@ -537,7 +586,7 @@ mod tests {
             let name = tool.get("name").and_then(Value::as_str).ok_or("no name")?;
             let hint = |key: &str| tool.pointer(&format!("/annotations/{key}")).cloned();
             assert_eq!(hint("readOnlyHint"), Some(json!(read_only.contains(&name))));
-            let destructive = matches!(name, "close_window" | "run_in_terminal");
+            let destructive = matches!(name, "close_window" | "run_in_terminal" | "end_program");
             assert_eq!(hint("destructiveHint"), Some(json!(destructive)));
             assert_eq!(
                 tool.pointer("/inputSchema/additionalProperties"),

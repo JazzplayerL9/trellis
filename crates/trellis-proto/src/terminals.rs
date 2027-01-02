@@ -1,11 +1,11 @@
 //! The terminals Trellis knows how to start, and which one it uses.
 //!
-//! The user's `$TERMINAL` comes first, then the first one of [`KNOWN`] that is installed. Not
+//! The user's `$TERMINAL` comes first, then the first known one that is installed. Not
 //! every system has every terminal: Red Hat Enterprise Linux has no `foot`.
 //!
 //! # Research (Rule #0)
 //! There is no standard yet: `xdg-terminal-exec` is a proposal. i3's `i3-sensible-terminal`
-//! (BSD-3-Clause, behaviour only) goes by `$TERMINAL` and then by a list, as here. KDE has a
+//! (public domain, behaviour only) goes by `$TERMINAL` and then by a list, as here. KDE has a
 //! setting, sway a variable in its configuration.
 
 use crate::programs::is_installed;

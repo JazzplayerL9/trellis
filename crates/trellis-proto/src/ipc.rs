@@ -210,6 +210,17 @@ pub enum IpcRequest {
         /// What about.
         about: crate::system_report::ReportKind,
     },
+    /// End one process, once the user has agreed, and by force only after they agreed to that as
+    /// well ([`crate::end_program`]). From [`ClientRole::AiActions`]; the answer,
+    /// [`IpcResponse::Action`], comes when it has ended or was left alone.
+    EndProgram {
+        /// The token of the question being answered.
+        question: String,
+        /// Its number.
+        process: u32,
+        /// Its name, which has to fit.
+        name: String,
+    },
     /// The user's decision about a [`SupervisorEvent::Offer`], on the connection it was
     /// sent to; answered with [`IpcResponse::Action`].
     AnswerOffer {

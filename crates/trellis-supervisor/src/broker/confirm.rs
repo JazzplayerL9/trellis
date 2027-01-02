@@ -150,7 +150,9 @@ impl SupervisorBroker {
             Proposal::TerminalCommand(what) => self.run_command(what.clone()).await,
             Proposal::OpenDocument(offer) => self.open_approved(offer.clone(), approved.chat).await,
             Proposal::StartScene(offer) => self.start_approved(offer.clone()).await,
-            Proposal::WorkshopCall(_) | Proposal::SystemReport(_) => self.hand_back(approved).await,
+            Proposal::WorkshopCall(_) | Proposal::SystemReport(_) | Proposal::EndProgram(_) => {
+                self.hand_back(approved).await
+            }
         };
         if let Err(error) = &result {
             self.actions

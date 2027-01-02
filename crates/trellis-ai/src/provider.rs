@@ -377,6 +377,7 @@ pub fn describe_tool(name: &str, input: &Value) -> String {
         ("open_with", _) => "trying to open something in an app".to_owned(),
         ("set_volume", _) => "setting the volume".to_owned(),
         ("system_report", _) => "asking to see how busy the computer is".to_owned(),
+        ("end_program", _) => "asking to end a program".to_owned(),
         ("run_in_terminal", _) => "proposing a command".to_owned(),
         ("set_brightness", _) => "setting the brightness".to_owned(),
         _ => short.to_owned(),

@@ -250,7 +250,7 @@ impl ConfirmDesk {
     }
 
     /// The number of the conversation under way, if it can be told.
-    fn conversation(&self) -> Option<u64> {
+    pub(super) fn conversation(&self) -> Option<u64> {
         self.conversations
             .as_ref()
             .map_or(Some(0), |dir| ai_conversation::id(dir))

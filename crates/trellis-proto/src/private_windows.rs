@@ -65,7 +65,7 @@ pub fn is_private(app_id: &str, more: &[String]) -> bool {
 }
 
 /// Starts of the process names of such programs and their helpers, in lower case.
-const PASSWORD_PROCESSES: [&str; 22] = [
+const PASSWORD_PROCESSES: [&str; 26] = [
     "1password",
     "authenticator",
     "bitwarden",
@@ -74,6 +74,7 @@ const PASSWORD_PROCESSES: [&str; 22] = [
     "ente_auth",
     "gcr-",
     "gnome-keyring",
+    "gopass-",
     "gpg-agent",
     "keepass",
     "keeper",
@@ -82,9 +83,12 @@ const PASSWORD_PROCESSES: [&str; 22] = [
     "kwallet",
     "lastpass",
     "nordpass",
+    "oo7-",
     "pass",
+    "proton pass",
     "proton-pass",
     "qtpass",
+    "rbw-",
     "seahorse",
     "secret",
     "ssh-",
@@ -149,6 +153,10 @@ mod tests {
             "ssh-agent",
             "op",
             "gpg",
+            "rbw-agent",
+            "Proton Pass",
+            "gopass-jsonapi",
+            "oo7-daemon",
             "gnucash",
             "my-very-long-di",
         ] {

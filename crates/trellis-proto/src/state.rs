@@ -267,7 +267,7 @@ impl PrivacyState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AiProviderMode {
-    /// No AI provider configured yet (Phase 1 baseline).
+    /// No AI provider is set up.
     #[default]
     Offline,
     /// Local model endpoint (`ollama` / `llama.cpp`).

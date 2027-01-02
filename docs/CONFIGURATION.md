@@ -888,7 +888,14 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
   the list each time, to the figures once or for the rest of the chat. What a cloud provider's AI
   is told leaves your computer. The list has the programs' names and no command lines, folders or
   window titles. It leaves out password managers, and programs in `[privacy] private_windows`
-  whose process is named like the last part of the `app_id`. The AI cannot end a program.
+  whose process is named like the last part of the `app_id`.
+- **Ending a program that hangs.** With `system` the AI may also ask to end one process, if it was
+  in the last list of programs you let it have in this conversation. A card shows its name,
+  number, file, age and memory, every time, and only a click or a key answers it. Trellis asks the
+  program to end; if it is still there after five seconds, a second card asks about force. Never
+  ended are programs of other users, password managers, parts of Trellis, what the session needs
+  (systemd's `session.slice`, sound, the display), what holds your terminals, the AI itself, and
+  programs that let nobody look into them, such as the sandboxed tabs of a browser.
 - **Widgets that show running programs** are left out of every screenshot and recording, yours
   too, and have no picture in the drawer. The AI is not told whether such a widget works.
 - **Documents and folders.** `open` lets the AI open a document of yours in its default

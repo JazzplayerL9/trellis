@@ -21,6 +21,7 @@ use trellis_proto::system_report::ReportKind;
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
 use trellis_proto::{ActionError, ActionErrorCode, ActionGroup, ActionResult, DesktopAction};
 
+use crate::action_tools::EndArgs;
 use crate::conjure_tools;
 use crate::image::Rgba;
 use crate::mcp_server::{Desktop, ShotTarget};
@@ -227,6 +228,16 @@ impl Desktop for LiveDesktop {
             &self.supervisor_socket,
             question,
             about,
+        ))
+    }
+
+    fn end_program(&mut self, what: EndArgs) -> ActionResult {
+        let question = self.question.clone().unwrap_or_default();
+        self.runtime.block_on(trellis_client::end_program(
+            &self.supervisor_socket,
+            question,
+            what.process,
+            what.name,
         ))
     }
 

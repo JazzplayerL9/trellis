@@ -82,6 +82,7 @@ pub mod daylight;
 pub mod desktop_apps;
 pub mod desktop_exec;
 pub mod documents;
+pub mod end_program;
 pub mod error;
 pub mod file_change;
 pub mod ipc;

@@ -29,7 +29,7 @@ use trellis_proto::{
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::action_limits::LAUNCHES_WINDOW;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
-use trellis_supervisor::confirm::{MAX_OFFERS, WEB_READ_FILE};
+use trellis_supervisor::confirm::{ConfirmDesk, MAX_OFFERS, WEB_READ_FILE};
 use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::RoleVerifier;
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
@@ -41,6 +41,8 @@ mod workshop_calls;
 #[path = "commands/system_reports.rs"]
 mod system_reports;
 
+#[path = "commands/ending.rs"]
+mod ending;
 #[path = "commands/scenes.rs"]
 mod scenes;
 #[path = "commands/web_lookup.rs"]
@@ -118,6 +120,7 @@ struct Session {
     dir: PathBuf,
     socket: PathBuf,
     broker: SupervisorBroker,
+    desk: ConfirmDesk,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -174,6 +177,7 @@ impl Session {
         let _ = std::fs::remove_dir_all(&dir);
         in_conversation(&dir, 1)?;
         let socket = dir.join("run/supervisor.sock");
+        let mut kept = None;
         let mut broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(config)?)
             .with_actions(
                 ActionDesk::with_log(ActionLog::new(dir.join("audit")))
@@ -181,13 +185,16 @@ impl Session {
                     .with_app_dirs(vec![dir.join("home/apps"), dir.join("system")])
                     .with_home(Some(dir.join("home")))
                     .with_confirm(|desk| {
-                        desk.with_dir(Some("/home/me".to_owned()))
+                        let desk = desk
+                            .with_dir(Some("/home/me".to_owned()))
                             .with_consent(Consent::new(dir.join("consent")))
                             .with_web_mark(
                                 Some(dir.join("consent").join(WEB_READ_FILE)),
                                 Some(dir.join("ai")),
                             )
-                            .with_lifetime(lifetime)
+                            .with_lifetime(lifetime);
+                        kept = Some(desk.clone());
+                        desk
                     }),
             );
         if let Some(web) = web {
@@ -208,6 +215,7 @@ impl Session {
             dir,
             socket,
             broker,
+            desk: kept.ok_or("no desk")?,
             task,
         })
     }
