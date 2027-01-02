@@ -14,6 +14,7 @@ use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
 use crate::documents::{DocumentRequest, OpenRequest};
 use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
+use crate::scene_plan::SceneRequest;
 use crate::state::{PrivacyState, StateDelta, StateSnapshot, VoiceState, WmState};
 use crate::terminal_command::CommandRequest;
 use crate::web::WebEvent;
@@ -155,6 +156,14 @@ pub enum IpcRequest {
         /// What to open, and with what.
         what: OpenRequest,
     },
+    /// Start a scene ([`ClientRole::AiActions`] only); answered like [`Self::OpenDocument`]. See
+    /// [`crate::scene_plan`].
+    StartScene {
+        /// As for [`Self::OpenDocument`].
+        question: String,
+        /// The scene's id.
+        scene: String,
+    },
     /// Ask the user about one step of a workshop chat ([`ClientRole::AiActions`] only). Answered
     /// with [`IpcResponse::Decision`] once the user decided or can no longer, or at once with
     /// [`IpcResponse::Action`] and the reason if it cannot be shown. Closing the connection
@@ -265,6 +274,8 @@ pub enum SupervisorEvent {
     RunCommand(CommandRequest),
     /// Look at a document or open it. Sent and answered like [`Self::Action`].
     Document(DocumentRequest),
+    /// Look at a scene or start it. Sent and answered like [`Self::Action`].
+    Scene(SceneRequest),
     /// Something for the user to decide. Sent only to a connection that sent
     /// [`IpcRequest::ShowOffers`].
     Offer(Offer),

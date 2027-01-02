@@ -42,9 +42,8 @@ impl SceneServer {
         let text = item.text();
         let name = called(item);
         if !told.may.open_items {
-            told.problems.push(format!(
-                "{name} is opened only if the user starts the scene"
-            ));
+            // For the AI, which is not told what there is.
+            told.left_out = true;
             return;
         }
         let (app, argument) = match self.application_for(scene, item) {

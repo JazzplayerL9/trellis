@@ -266,6 +266,28 @@ fn check_groups(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResul
     check(groups("tabs")? == groups("tabs-again")?, saved)
 }
 
+/// The AI starts only what was looked at, opens no files, and names none.
+fn check_by_ai(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let plan = scenes.plan_for_ai(&TrellisConfig::default().ai.actions, "lamp")?;
+    check(
+        plan.leaves_out && plan.validate().is_ok(),
+        "nothing about the files",
+    )?;
+    let file = dir.join("scenes/lamp.toml");
+    let text = std::fs::read_to_string(&file)?;
+    std::fs::write(&file, text.replace("number = 6", "number = 7"))?;
+    let changed = scenes.start_for_ai(&mut *desk.server()?, &plan);
+    check(changed.is_err(), "another scene than the user saw")?;
+    std::fs::write(&file, text)?;
+    let by_ai = scenes.start_for_ai(&mut *desk.server()?, &plan)?;
+    check(!by_ai.contains("Starting"), &by_ai)?;
+    let named = ["lamp", "Lamp", "example.org", "todo"];
+    check(!named.iter().any(|name| by_ai.contains(name)), &by_ai)?;
+    let again = scenes.start_for_ai(&mut *desk.server()?, &plan);
+    check(again.is_err(), "the AI starts one after the other")?;
+    Ok(())
+}
+
 fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
     let project = dir.join("home/Projects/lamp");
     std::fs::create_dir_all(&project)?;
@@ -305,10 +327,8 @@ fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Test
          { path = \"lamp.3mf\", with = \"pages\" },\n{ page = \"https://a.b/\", with = \"parts\" },\n]\n",
     )?;
     // Not for the AI yet.
-    let by_ai = scenes.start_or_list(&mut *desk.server()?, "lamp")?;
-    check(!by_ai.contains("Starting") && opened().is_empty(), by_ai)?;
-    let again = scenes.start_or_list(&mut *desk.server()?, "lamp");
-    check(again.is_err(), "the AI starts one after the other")?;
+    check_by_ai(desk, scenes, dir)?;
+    check(opened().is_empty(), "the AI opened files")?;
     let runtime = desk.server()?.socket_path().parent().map(PathBuf::from);
     let runtime = runtime.ok_or("no runtime folder")?;
     let current = || trellis_proto::current_project::get(&runtime);

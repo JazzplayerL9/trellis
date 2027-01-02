@@ -41,6 +41,8 @@ mod workshop_calls;
 #[path = "commands/system_reports.rs"]
 mod system_reports;
 
+#[path = "commands/scenes.rs"]
+mod scenes;
 #[path = "commands/web_lookup.rs"]
 mod web_lookup;
 
@@ -290,9 +292,7 @@ fn answer(offer: &Offer, approve: bool) -> IpcRequest {
 fn text(offer: &mut Offer) -> std::io::Result<&mut TerminalCommand> {
     match &mut offer.what {
         Proposal::TerminalCommand(what) => Ok(what),
-        Proposal::OpenDocument(_) | Proposal::WorkshopCall(_) | Proposal::SystemReport(_) => {
-            Err(std::io::Error::other("not a command"))
-        }
+        _ => Err(std::io::Error::other("not a command")),
     }
 }
 
@@ -360,6 +360,7 @@ async fn an_approved_command_runs_once_and_is_logged() -> TestResult {
             summary: "Running.".to_owned(),
             undo: None,
             document: None,
+            scene: None,
         }),
     })
     .await?;
@@ -728,6 +729,7 @@ async fn nothing_else_is_done_while_a_command_waits() -> TestResult {
             summary: "Set.".to_owned(),
             undo: Some(DesktopAction::SetVolume { percent: 50 }),
             document: None,
+            scene: None,
         }),
     })
     .await?;
@@ -856,6 +858,7 @@ impl Client {
                 summary: "Opened it.".to_owned(),
                 undo: None,
                 document: Some(Box::new(document)),
+                scene: None,
             }),
         })
         .await?;

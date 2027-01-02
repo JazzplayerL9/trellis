@@ -308,20 +308,25 @@ pub fn shell_quote(word: &str) -> Option<String> {
 /// contains a `/`, otherwise in one of the directories of `path_var` (a `PATH` value).
 #[must_use]
 pub fn program_on_path(program: &str, path_var: Option<&OsStr>) -> bool {
+    find_program(program, path_var).is_some()
+}
+
+/// Where the program is that [`program_on_path`] says can be run.
+#[must_use]
+pub fn find_program(program: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
     let executable = |p: &Path| {
         std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     };
     if program.is_empty() {
-        return false;
+        return None;
     }
     if program.contains('/') {
-        return executable(Path::new(program));
+        return Some(PathBuf::from(program)).filter(|program| executable(program));
     }
-    path_var.is_some_and(|paths| {
-        std::env::split_paths(paths)
-            .filter(|dir| dir.is_absolute())
-            .any(|dir| executable(&dir.join(program)))
-    })
+    std::env::split_paths(path_var?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(program))
+        .find(|program| executable(program))
 }
 
 /// Where `j4-dmenu-desktop` keeps its usage counts.

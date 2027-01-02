@@ -19,9 +19,11 @@
 //! Two files in `$XDG_RUNTIME_DIR/trellis`, as for `trellis-awake`: the command writes
 //! [`REQUEST_FILE`] with a number of its own and waits for that number in [`ANSWER_FILE`].
 
+mod for_ai;
 mod items;
 mod save;
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,7 +31,6 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
-use trellis_proto::ai_actions::ActionGroup;
 use trellis_proto::clean_text::clean_line;
 use trellis_proto::current_project;
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app_for_file, list_apps};
@@ -44,6 +45,17 @@ use crate::tags::TagMask;
 use crate::wayland_headless::scene_windows::{SCENE_SCOPE_PREFIX, ScenePlace, Started, Wanted};
 use crate::wayland_headless::{HeadlessWaylandServer, HeadlessWaylandState};
 
+/// Installed applications by their ids.
+type Apps = BTreeMap<String, InstalledApp>;
+
+/// What a scene starts for the AI: as it was when it was compared with what the user saw.
+#[derive(Debug)]
+struct Approved {
+    apps: Apps,
+    /// Where links led to for the folders of its terminals.
+    folders: Vec<PathBuf>,
+}
+
 /// Name of the request file in `$XDG_RUNTIME_DIR/trellis`.
 pub const REQUEST_FILE: &str = "scene.request";
 /// Name of the answer file in `$XDG_RUNTIME_DIR/trellis`.
@@ -51,8 +63,6 @@ pub const ANSWER_FILE: &str = "scene.answer";
 const MAX_REQUEST_BYTES: u64 = 8 * 1024;
 const DID_NOT_WORK: &str = "Did not work";
 const MAX_NAME_CHARS: usize = 60;
-/// The AI waits this long between two scenes: each can start two dozen programs.
-const AI_GAP: Duration = Duration::from_secs(30);
 /// A request that waited longer is not carried out.
 const REQUEST_GOOD_FOR: Duration = Duration::from_secs(10);
 const MAX_ANSWER_BYTES: u64 = 16 * 1024;
@@ -184,49 +194,6 @@ impl SceneServer {
         }
     }
 
-    /// [`Self::start`] for the AI, as far as `[ai.actions]` allows each part. Names the scenes
-    /// there are if there is none called `id`.
-    ///
-    /// # Errors
-    /// As for [`Self::start`].
-    pub fn start_or_list(
-        &mut self,
-        server: &mut HeadlessWaylandServer,
-        id: &str,
-    ) -> Result<String, String> {
-        let ids = scene::list(&self.dir);
-        if ids.iter().any(|known| known == id) {
-            let allowed = &server.state().core.config().ai.actions;
-            let may = May {
-                move_windows: allowed.allows(ActionGroup::Move),
-                switch_view: allowed.allows(ActionGroup::Tags),
-                arrange: allowed.allows(ActionGroup::Arrange),
-                open_items: false,
-                any_folder: false,
-            };
-            // What is wrong may quote the file.
-            let scene = scene::load(&self.dir, id).map_err(|_| {
-                format!(
-                    "There is a mistake in the file of {id}. The user can run trellis-scene to \
-                     see it."
-                )
-            })?;
-            // Only what would start something has to wait.
-            let now = Instant::now();
-            let lately = |at| now.saturating_duration_since(at) < AI_GAP;
-            if self.by_ai.is_some_and(lately) {
-                return Err("A scene was started just now. Wait half a minute.".to_owned());
-            }
-            self.by_ai = Some(now);
-            return self.set_up(server, &scene, may);
-        }
-        Err(if ids.is_empty() {
-            "The user has not made any scenes yet.".to_owned()
-        } else {
-            format!("There is no such scene. There are: {}.", ids.join(", "))
-        })
-    }
-
     /// Starts the scene `id` for the user, as far as it `may`, and says what was done. Its
     /// project is the current one then ([`current_project`]).
     ///
@@ -239,7 +206,7 @@ impl SceneServer {
         may: May,
     ) -> Result<String, String> {
         let scene = scene::load(&self.dir, id).map_err(|err| err.to_string())?;
-        let told = self.set_up(server, &scene, may)?;
+        let told = self.set_up(server, &scene, may, None)?;
         let project = scene
             .project
             .as_deref()
@@ -327,6 +294,7 @@ impl SceneServer {
         server: &mut HeadlessWaylandServer,
         scene: &Scene,
         may: May,
+        approved: Option<Approved>,
     ) -> Result<String, String> {
         if server.state().is_session_locked() {
             return Err("The screen is locked.".to_owned());
@@ -341,6 +309,7 @@ impl SceneServer {
             .ok_or("There is no screen.")?;
         let mut told = Told {
             may,
+            approved,
             ..Told::default()
         };
         for place in &scene.workspaces {
@@ -390,7 +359,11 @@ impl SceneServer {
         tags: TagMask,
         told: &mut Told,
     ) {
-        let Some(app) = self.starter.find(id) else {
+        let app = match &told.approved {
+            Some(approved) => approved.apps.get(id).cloned(),
+            None => self.starter.find(id),
+        };
+        let Some(app) = app else {
             told.problems
                 .push(format!("{} is not installed", short(id)));
             return;
@@ -493,13 +466,22 @@ impl SceneServer {
                     .push(format!("a folder for {} is missing", place.number));
                 continue;
             }
-            if !told.may.any_folder && !self.is_trusted(&folder) {
+            let folder = match &told.approved {
+                Some(approved) => folder
+                    .canonicalize()
+                    .ok()
+                    .filter(|real| approved.folders.contains(real)),
+                None => Some(folder),
+            };
+            let Some(folder) =
+                folder.filter(|folder| told.may.any_folder || self.is_trusted(folder))
+            else {
                 told.problems.push(format!(
                     "only the user can open the folder of a terminal on {}",
                     place.number
                 ));
                 continue;
-            }
+            };
             let Some(pid) = server.spawn_terminal_in_dir(Some(&folder)) else {
                 told.problems
                     .push("no terminal program was found".to_owned());
@@ -690,6 +672,10 @@ fn short(text: &str) -> String {
 #[derive(Debug, Default)]
 struct Told {
     may: May,
+    /// What the user was asked about, if they were.
+    approved: Option<Approved>,
+    /// The scene has files or pages that were not opened.
+    left_out: bool,
     started: Vec<String>,
     there: Vec<String>,
     problems: Vec<String>,
@@ -697,7 +683,12 @@ struct Told {
 
 impl Told {
     fn in_words(&self, scene: &Scene) -> String {
-        let mut text = short(&scene.name);
+        // The AI knows it by its id.
+        let mut text = if self.approved.is_some() {
+            "The scene".to_owned()
+        } else {
+            short(&scene.name)
+        };
         for (what, list) in [
             ("Starting", &self.started),
             ("Already there", &self.there),
@@ -706,6 +697,9 @@ impl Told {
             if !list.is_empty() {
                 text.extend(["\n", what, ": ", &list.join(", ")]);
             }
+        }
+        if self.left_out {
+            text.push_str("\nIts files and pages are left for the user to open.");
         }
         text
     }

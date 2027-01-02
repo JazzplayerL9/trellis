@@ -57,6 +57,7 @@ use std::time::{Duration, Instant};
 use trellis_proto::ai_actions::{Arrangement, TagView, WindowMove};
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs};
 use trellis_proto::documents::DocumentStep;
+use trellis_proto::scene_plan::{ScenePlan, SceneStep};
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, DesktopAction, LayoutId,
@@ -201,6 +202,10 @@ impl ActionServer {
                     answers.push((request.id, self.document(server, &request.step)));
                     continue;
                 }
+                SupervisorEvent::Scene(request) => {
+                    answers.push((request.id, self.scene(server, &request.step)));
+                    continue;
+                }
                 SupervisorEvent::RunCommand(request) => {
                     answers.push((request.id, run_command(server, &request.what)));
                     continue;
@@ -251,7 +256,11 @@ impl ActionServer {
         }
         match action {
             DesktopAction::LaunchApp { app_id } => Step::Done(self.launch(server, app_id)),
-            DesktopAction::StartScene { scene } => Step::Done(self.start_scene(server, scene)),
+            // Only as a `SceneStep`, which the user has agreed to.
+            DesktopAction::StartScene { .. } => Step::Done(Err(ActionError::new(
+                ActionErrorCode::Unsupported,
+                "A scene cannot be started like this.",
+            ))),
             DesktopAction::CloseWindow { window_id }
                 if server.state().core.has_window(*window_id)
                     && !server.state().core.is_on_display(*window_id) =>
@@ -307,15 +316,29 @@ impl ActionServer {
         }
     }
 
-    fn start_scene(&mut self, server: &mut HeadlessWaylandServer, id: &str) -> ActionResult {
-        let started = self
+    /// Looks at a scene or starts it; see [`trellis_proto::scene_plan`].
+    fn scene(&mut self, server: &mut HeadlessWaylandServer, step: &SceneStep) -> ActionResult {
+        let (SceneStep::Inspect(id) | SceneStep::Start(ScenePlan { scene: id, .. })) = step;
+        may_act(server, &DesktopAction::StartScene { scene: id.clone() })?;
+        let not_found = |text| ActionError::new(ActionErrorCode::NotFound, text);
+        let scenes = self
             .scenes
             .as_mut()
-            .ok_or_else(|| "There are no scenes here.".to_owned())
-            .and_then(|scenes| scenes.start_or_list(server, id));
-        started
-            .map(|text| done(text, None))
-            .map_err(|text| ActionError::new(ActionErrorCode::NotFound, text))
+            .ok_or_else(|| not_found("There are no scenes here.".to_owned()))?;
+        match step {
+            SceneStep::Inspect(id) => {
+                let allowed = &server.state().core.config().ai.actions;
+                let plan = scenes.plan_for_ai(allowed, id).map_err(not_found)?;
+                Ok(ActionReport {
+                    scene: Some(Box::new(plan)),
+                    ..done("Found it.".to_owned(), None)
+                })
+            }
+            SceneStep::Start(plan) => scenes
+                .start_for_ai(server, plan)
+                .map(|text| done(text, None))
+                .map_err(not_found),
+        }
     }
 
     fn launch(&mut self, server: &mut HeadlessWaylandServer, app_id: &str) -> ActionResult {
@@ -513,6 +536,7 @@ const fn done(summary: String, undo: Option<DesktopAction>) -> ActionReport {
         summary,
         undo,
         document: None,
+        scene: None,
     }
 }
 

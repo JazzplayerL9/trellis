@@ -24,6 +24,7 @@ mod web;
 
 pub mod presence;
 mod report;
+mod scenes;
 
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
 const BROADCAST_CAPACITY: usize = 256;
@@ -90,6 +91,14 @@ fn lock_notice_during_sleep(guard: &BrokerInner, update: PrivacyState) -> Privac
         };
     }
     update
+}
+
+/// The answer to whoever is not served during Privacy Blackout.
+fn blacked_out() -> IpcResponse {
+    IpcResponse::Error {
+        code: "privacy_blackout".to_owned(),
+        message: "request blocked: Privacy Blackout Mode is active".to_owned(),
+    }
 }
 
 /// The answer to [`IpcRequest::GetConfigSchema`].
@@ -432,10 +441,7 @@ impl SupervisorBroker {
     /// Blackout policy.
     pub async fn handle_request(&self, role: ClientRole, request: IpcRequest) -> IpcResponse {
         if role.blocked_in_privacy_mode() && self.is_privacy_active().await {
-            return IpcResponse::Error {
-                code: "privacy_blackout".to_owned(),
-                message: "request blocked: Privacy Blackout Mode is active".to_owned(),
-            };
+            return blacked_out();
         }
 
         match request {
@@ -459,10 +465,7 @@ impl SupervisorBroker {
                 // engages after the entry check must not leak state to a blocked role.
                 let guard = self.inner.read().await;
                 if role.blocked_in_privacy_mode() && guard.privacy.active {
-                    return IpcResponse::Error {
-                        code: "privacy_blackout".to_owned(),
-                        message: "request blocked: Privacy Blackout Mode is active".to_owned(),
-                    };
+                    return blacked_out();
                 }
                 let snapshot = Self::snapshot_from(&guard).for_role(role);
                 drop(guard);
@@ -521,6 +524,9 @@ impl SupervisorBroker {
             | IpcRequest::AnswerOffer { .. } => denied("only the chat panel may confirm proposals"),
             IpcRequest::OpenDocument { question, what } => {
                 IpcResponse::Action(self.open_document(role, &question, what).await)
+            }
+            IpcRequest::StartScene { question, scene } => {
+                IpcResponse::Action(self.start_scene(role, &question, scene).await)
             }
             IpcRequest::ReportSystem { question, about } => {
                 IpcResponse::Action(self.system_report(role, &question, about).await)
@@ -622,6 +628,7 @@ impl SupervisorBroker {
                 summary: step.admitted().to_owned(),
                 undo: None,
                 document: None,
+                scene: None,
             });
         }
         let mut report = self.actions.forward(action.clone()).await?;
@@ -642,6 +649,9 @@ impl SupervisorBroker {
         if let Some(what) = OpenRequest::from_action(&action) {
             // Without a question the user cannot be asked, but may have agreed before.
             return self.open_document(role, "", what).await;
+        }
+        if let DesktopAction::StartScene { scene } = action {
+            return self.start_scene(role, "", scene).await;
         }
         self.may_act(role).await?;
         self.admit(Some(&action)).await?;

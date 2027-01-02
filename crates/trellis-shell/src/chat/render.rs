@@ -1288,6 +1288,35 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn the_largest_scene_can_be_approved() -> Result<(), TextError> {
+        use trellis_proto::scene_plan::{MAX_PLAN_BYTES, STAMP_LEN, SceneOffer, ScenePlan};
+        // Nine workspaces, and lines that fill their last row well or badly.
+        for length in 4..=MAX_PLAN_BYTES / 9 {
+            let line = |n: usize| {
+                let mut line = format!("{n}: {}", "Editor (ed), ".repeat(8));
+                line.truncate(length);
+                line
+            };
+            let plan = ScenePlan {
+                scene: "work".to_owned(),
+                places: (1..=9).map(line).collect(),
+                leaves_out: true,
+                stamp: "0".repeat(STAMP_LEN),
+            };
+            assert_eq!(plan.validate(), Ok(()));
+            let mut rig = Rig::new(1)?;
+            rig.height = 900;
+            rig.card = card_of(trellis_proto::confirm::Proposal::StartScene(SceneOffer {
+                plan,
+                standing: true,
+            }));
+            rig.draw();
+            assert!(rig.area(Hit::Run(5)).is_some(), "{length}");
+        }
+        Ok(())
+    }
+
     /// Opening a folder with the longest texts a card for one can have, but `path`.
     fn folder_card(place: trellis_proto::documents::DocumentPlace, path: &str) -> Option<Card> {
         use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk, OpenAs};

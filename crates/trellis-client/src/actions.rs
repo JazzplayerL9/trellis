@@ -65,6 +65,15 @@ pub async fn open_document(socket: &Path, question: String, what: OpenRequest) -
     request(socket, IpcRequest::OpenDocument { question, what }).await
 }
 
+/// Asks the supervisor at `socket` to start `scene` while answering `question` (empty: none).
+/// Success means started, or that the user is asked; the summary says which.
+///
+/// # Errors
+/// As for [`act`].
+pub async fn start_scene(socket: &Path, question: String, scene: String) -> ActionResult {
+    request(socket, IpcRequest::StartScene { question, scene }).await
+}
+
 /// Asks the supervisor at `socket` to look up on the web what the user typed for `question`, and
 /// waits. The summary is what was found, marked as text from strangers. See
 /// [`trellis_proto::web`].

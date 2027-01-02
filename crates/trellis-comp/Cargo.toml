@@ -40,6 +40,7 @@ drm-libseat = [
 ]
 
 [dependencies]
+sha2.workspace = true
 rustix.workspace = true
 libc.workspace = true
 chrono.workspace = true

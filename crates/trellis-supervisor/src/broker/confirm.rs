@@ -51,6 +51,7 @@ impl SupervisorBroker {
                 .to_owned(),
             undo: None,
             document: None,
+            scene: None,
         })
     }
 
@@ -142,11 +143,13 @@ impl SupervisorBroker {
                 summary: "Cancelled.".to_owned(),
                 undo: None,
                 document: None,
+                scene: None,
             });
         };
         let result = match &approved.what {
             Proposal::TerminalCommand(what) => self.run_command(what.clone()).await,
             Proposal::OpenDocument(offer) => self.open_approved(offer.clone(), approved.chat).await,
+            Proposal::StartScene(offer) => self.start_approved(offer.clone()).await,
             Proposal::WorkshopCall(_) | Proposal::SystemReport(_) => self.hand_back(approved).await,
         };
         if let Err(error) = &result {
@@ -179,6 +182,7 @@ impl SupervisorBroker {
             summary: summary.to_owned(),
             undo: None,
             document: None,
+            scene: None,
         })
     }
 

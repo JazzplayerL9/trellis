@@ -162,6 +162,14 @@ impl Desktop for LiveDesktop {
     }
 
     fn act(&mut self, action: DesktopAction) -> ActionResult {
+        if let DesktopAction::StartScene { scene } = action {
+            let question = self.question.clone().unwrap_or_default();
+            return self.runtime.block_on(trellis_client::start_scene(
+                &self.supervisor_socket,
+                question,
+                scene,
+            ));
+        }
         self.runtime
             .block_on(trellis_client::act(&self.supervisor_socket, action))
     }

@@ -549,6 +549,7 @@ mod tests {
                     summary: "Done.".to_owned(),
                     undo: None,
                     document: None,
+                    scene: None,
                 }),
             }
         }
@@ -567,6 +568,7 @@ mod tests {
                 summary: "Shown.".to_owned(),
                 undo: None,
                 document: None,
+                scene: None,
             })
         }
 

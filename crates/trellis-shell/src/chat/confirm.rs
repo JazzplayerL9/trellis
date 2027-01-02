@@ -549,6 +549,7 @@ mod tests {
             summary: "Running.".to_owned(),
             undo: None,
             document: None,
+            scene: None,
         });
         say(&SupervisorEvent::Response(IpcResponse::Action(
             done.clone(),

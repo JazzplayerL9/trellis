@@ -813,6 +813,11 @@ without `"move"` it leaves open windows where they are, without `"tags"` it does
 `show`, and without `"arrange"` it leaves the layouts alone. It cannot make or change scenes, and it
 cannot start one after reading from the web.
 
+The first time, a card asks you: it lists the programs on each workspace. If you allow it, the AI may
+start that scene without asking until the scene or one of its programs changes. If you say no or do
+not answer, the next card is for a single start. A scene that is too long for the card, or has
+accents or symbols in its names, only you can start.
+
 - Programs are named by their desktop-file id, the file's name in `/usr/share/applications` without
   `.desktop`. Commands are not accepted.
 - What is open already is moved to its workspace, not opened again. Nothing is closed.

@@ -57,6 +57,7 @@
 //! # Audit log
 //! [`ConfirmEvent`] for every step, but the content only once a person has approved it.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -197,6 +198,8 @@ struct State {
     last_chat: u64,
     /// The user did not agree to have documents opened without asking.
     standing_declined: bool,
+    /// Stamps of the scenes that the AI may not start without asking, as the user said.
+    declined_scenes: BTreeSet<String>,
     /// The conversations that hold text from the web.
     web_read: WebRead,
     /// What the AI did on the desktop for the newest question.
@@ -353,9 +356,22 @@ impl ConfirmDesk {
     }
 
     fn note_declined(&self, what: &Proposal) {
-        if matches!(what, Proposal::OpenDocument(offer) if offer.standing) {
-            self.state().standing_declined = true;
+        match what {
+            Proposal::OpenDocument(offer) if offer.standing => {
+                self.state().standing_declined = true;
+            }
+            Proposal::StartScene(offer) if offer.standing => {
+                let stamp = offer.plan.stamp.clone();
+                self.state().declined_scenes.insert(stamp);
+            }
+            _ => {}
         }
+    }
+
+    /// The same as [`Self::standing_declined`] for the scene with this stamp.
+    #[must_use]
+    pub fn scene_declined(&self, stamp: &str) -> bool {
+        self.state().declined_scenes.contains(stamp)
     }
 
     /// What the user agreed to for good.
@@ -566,7 +582,7 @@ impl ConfirmDesk {
         Ok(())
     }
 
-    /// Tells the panel, if it shows a question, that a document was opened. The token does not
+    /// Tells the panel, if it shows a question, that a document was opened or a scene started. The token does not
     /// matter: the user should know whichever AI did it.
     pub fn tell_opened(&self, name: &str) {
         if let Some(question) = &self.state().question {

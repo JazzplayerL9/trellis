@@ -180,6 +180,7 @@ fn report(summary: &str, undo: Option<DesktopAction>) -> ActionReport {
         summary: summary.to_owned(),
         undo,
         document: None,
+        scene: None,
     }
 }
 

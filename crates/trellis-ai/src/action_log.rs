@@ -131,6 +131,16 @@ fn render_decision(entry: &ConfirmLogEntry) -> String {
             },
             report.kind
         ),
+        (_, Some(Proposal::StartScene(offer))) => format!(
+            "start_scene  approved by the user{}: {} ({})",
+            if offer.standing {
+                ", and later without asking if it started"
+            } else {
+                ", once"
+            },
+            offer.plan.scene,
+            offer.plan.places.join("; ")
+        ),
         (ConfirmEvent::Failed(code), None) => format!("approved, but failed: {}", code.describe()),
         (event, None) => format!("{event:?}"),
     };

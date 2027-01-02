@@ -205,7 +205,7 @@ fn system_spec(name: &str) -> Option<Spec> {
             "Set the desktop up for a kind of work: the programs and terminals the user wrote \
              down for it, each on its tag. What runs already is moved there, nothing is closed. If \
              the name is wrong the answer lists the scenes there are, so just try the likely one. \
-             You cannot make or change scenes. Start one only when the user asked for it.",
+             The user is asked before a scene starts for the first time. You cannot make or change scenes. Start one only when the user asked for it.",
             json!({ "scene": { "type": "string", "maxLength": 64,
                 "description": "The scene's name, such as 3d-printing." } }),
             json!(["scene"]),

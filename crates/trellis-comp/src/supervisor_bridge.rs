@@ -102,7 +102,8 @@ impl SupervisorBridge {
     }
 
     /// The AI's actions and documents and approved commands ([`SupervisorEvent::Action`],
-    /// [`SupervisorEvent::Document`], [`SupervisorEvent::RunCommand`], nothing else) that arrived since the last call. Never
+    /// [`SupervisorEvent::Document`], [`SupervisorEvent::Scene`],
+    /// [`SupervisorEvent::RunCommand`], nothing else) that arrived since the last call. Never
     /// blocks.
     #[must_use]
     pub fn take_actions(&self) -> Vec<SupervisorEvent> {
@@ -168,7 +169,8 @@ fn read_supervisor(stream: UnixStream, actions: &ActionInbox) {
             && let Ok(
                 request @ (SupervisorEvent::Action(_)
                 | SupervisorEvent::RunCommand(_)
-                | SupervisorEvent::Document(_)),
+                | SupervisorEvent::Document(_)
+                | SupervisorEvent::Scene(_)),
             ) = decode_frame(text)
         {
             actions.deliver(request);
@@ -426,6 +428,7 @@ mod tests {
                 summary: summary.to_owned(),
                 undo: None,
                 document: None,
+                scene: None,
             })
         };
         bridge.answer(1, report("old"));

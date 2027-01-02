@@ -674,6 +674,9 @@ pub struct ActionReport {
     /// The document it was about. Like [`Self::undo`], from the compositor to the supervisor only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<Box<Document>>,
+    /// The scene it was about, likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<Box<crate::scene_plan::ScenePlan>>,
 }
 
 /// How an action ended.
