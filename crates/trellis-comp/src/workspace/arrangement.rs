@@ -25,6 +25,8 @@ pub struct Arrangement {
     order: Vec<u64>,
     memory: BTreeMap<MemoryPlace, Memory>,
     focused: Option<u64>,
+    /// The screen in use.
+    screen: Option<String>,
 }
 
 /// Where one window is.
@@ -39,6 +41,10 @@ struct Place {
 }
 
 impl Arrangement {
+    fn tabs_of(&self, id: u64) -> Option<&(Vec<u64>, u64)> {
+        self.windows.get(&id)?.tabs.as_ref()
+    }
+
     fn tags_of(&self, id: u64) -> Option<TagMask> {
         Some(self.windows.get(&id)?.tags)
     }
@@ -78,6 +84,7 @@ impl CompositorCore {
             order: self.window_order.clone(),
             memory: self.layouts.memory.clone(),
             focused: self.focused_window,
+            screen: self.focused_output.clone(),
         }
     }
 
@@ -106,15 +113,37 @@ impl CompositorCore {
             }
         }
         for &(id, was) in &moved {
-            self.put_back_window(id, was);
+            let same_tabs = now.tabs_of(id) == after.tabs_of(id);
+            self.put_back_window(id, was, same_tabs);
         }
         for &(id, was) in &moved {
             let Some((tabs, shown)) = &was.tabs else {
                 continue;
             };
+            // One of them may be with others since.
+            if tabs
+                .iter()
+                .any(|&tab| now.tabs_of(tab) != after.tabs_of(tab))
+            {
+                continue;
+            }
             let all: Vec<(u64, usize)> = tabs.iter().copied().zip(0..).collect();
             if let Some(index) = tabs.iter().position(|&tab| tab == id) {
                 self.gather_tab(id, index, *shown == id, &all);
+            }
+        }
+        // Last: a tile that gets its tabs back takes over the slot of one of them.
+        for &(id, was) in &moved {
+            let (Some(then), Some(is)) = (after.windows.get(&id), now.windows.get(&id)) else {
+                continue;
+            };
+            if let Some(win) = self.windows.get_mut(&id) {
+                if is.weight.to_bits() == then.weight.to_bits() {
+                    win.weight = was.weight;
+                }
+                if is.slot == then.slot {
+                    win.slot = was.slot;
+                }
             }
         }
         self.put_back_order(&before.order, &workspaces);
@@ -126,6 +155,18 @@ impl CompositorCore {
             if then != Some(&was) && now.shown.get(output) == then {
                 let _ = self.view_tags_on(output, was);
             }
+        }
+        // To look at another workspace is to use its screen; here that is not meant.
+        let screen = if now.screen == after.screen {
+            &before.screen
+        } else {
+            &now.screen
+        };
+        if screen
+            .as_ref()
+            .is_some_and(|name| self.outputs.contains_key(name))
+        {
+            self.focused_output.clone_from(screen);
         }
         let seen = |id: &u64| {
             self.windows
@@ -139,9 +180,9 @@ impl CompositorCore {
         self.relayout_all();
     }
 
-    fn put_back_window(&mut self, id: u64, was: &Place) {
+    fn put_back_window(&mut self, id: u64, was: &Place, same_tabs: bool) {
         let tabs = self.tabs_of(id).map(|(tabs, shown)| (tabs.to_vec(), shown));
-        if tabs != was.tabs {
+        if same_tabs && tabs != was.tabs {
             let _ = self.take_out(id, true);
             let _ = self.leave_group(id);
         }
@@ -155,10 +196,6 @@ impl CompositorCore {
                 tag_mask: Some(was.tags.bits()),
                 ..WindowMove::default()
             });
-        }
-        if let Some(win) = self.windows.get_mut(&id) {
-            win.weight = was.weight;
-            win.slot = was.slot;
         }
     }
 
@@ -206,6 +243,8 @@ impl CompositorCore {
         was: &BTreeMap<MemoryPlace, Memory>,
     ) {
         let own = |place: &MemoryPlace| place.0 == *output && place.1 == *bits;
+        // Nor is anything of the scene still to come there.
+        self.expect_scene(output, TagMask::from_raw(*bits), None);
         let memory = &mut self.layouts.memory;
         memory.retain(|place, _| !own(place));
         let before = was.iter().filter(|(place, _)| own(place));
@@ -296,6 +335,22 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_group_of_the_user_stays() -> Result<(), ProtoError> {
+        let (mut core, [_, b, c]) = desk(LayoutId::TILE, true)?;
+        let (before, after) = start(&mut core, b);
+        core.view_tags_on(OUTPUT, TagMask::TAG_ONE);
+        let new = open(&mut core, "new");
+        core.gather_tab(new, 1, true, &[(c, 0)]);
+        let group = core.tabs_of(c).map(|(tabs, shown)| (tabs.to_vec(), shown));
+        assert!(group.as_ref().is_some_and(|group| group.0.len() == 2));
+        core.undo_arrangement(&before, &after);
+        let now = core.tabs_of(c).map(|(tabs, shown)| (tabs.to_vec(), shown));
+        assert_eq!(now, group);
+        assert!(core.tabs_of(b).is_none_or(|(tabs, _)| tabs.len() == 1));
         Ok(())
     }
 

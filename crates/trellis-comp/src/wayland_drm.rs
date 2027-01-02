@@ -1681,7 +1681,7 @@ pub fn run_drm_session(
 
     let main_device = resolve_main_render_device(&gpu_path, &drm);
 
-    let (server, xwayland) = initialize_wayland_for_drm(
+    let (mut server, xwayland) = initialize_wayland_for_drm(
         DrmSocket {
             runtime_dir,
             wayland_display,
@@ -1722,13 +1722,13 @@ pub fn run_drm_session(
         scale_override,
         renderer,
         libinput,
+        ai_actions: crate::ai_actions::ActionServer::live(&mut server),
         server,
         xwayland,
         supervisor: SupervisorBridge::spawn_with_waker(
             runtime_dir.join("trellis").join("supervisor.sock"),
             move || waker.ping(),
         ),
-        ai_actions: crate::ai_actions::ActionServer::live(),
         runtime_dir: runtime_dir.to_path_buf(),
         config: config.clone(),
         config_poller: ConfigFilePoller::for_user_config(),

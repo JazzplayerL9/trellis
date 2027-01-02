@@ -678,11 +678,17 @@ fn a_scene_has_do_not_disturb_only_while_it_is_on() -> TestResult {
     let status = trellis_proto::stay_awake::status_path(&desk.dir);
     desk.bar.set_stay_awake_status(&status);
     desk.settle()?;
-    let scene = |d: &mut Desk, quiet: bool| -> TestResult {
-        d.with_state(|s| s.snapshot.wm.scene_quiet = quiet)?;
+    let mut number = 0;
+    let mut scene = |d: &mut Desk, quiet: bool| -> TestResult {
+        number += 1;
+        d.with_state(|s| {
+            s.snapshot.wm.focused_output = Some("one".to_owned());
+            s.snapshot.wm.scene_quiet = quiet.then_some(number);
+        })?;
         d.settle()
     };
     let is_on = |d: &Desk| d.notify.read(|c| c.badge().dnd) == Some(true);
+    scene(&mut desk, false)?;
     scene(&mut desk, true)?;
     assert!(is_on(&desk));
     // The shell starts again while it is on.
@@ -705,12 +711,21 @@ fn a_scene_has_do_not_disturb_only_while_it_is_on() -> TestResult {
     desk.settle()?;
     assert!(!is_on(&desk));
     // That stays over a start of the shell, which hears of the scene a moment later.
-    desk.with_state(|s| s.snapshot.wm.scene_quiet = false)?;
+    let wm = desk.shared.lock().map_err(|_| "state")?.snapshot.wm.clone();
+    desk.with_state(|s| s.snapshot.wm = trellis_proto::WmState::default())?;
     desk.bar.set_notifications(Some(desk.notify.clone()));
     desk.settle()?;
-    scene(&mut desk, true)?;
+    desk.with_state(|s| s.snapshot.wm = wm)?;
+    desk.settle()?;
     assert!(!is_on(&desk));
-    scene(&mut desk, false)?;
+    // Started once more, or another one in its place, it has it again.
+    scene(&mut desk, true)?;
+    assert!(is_on(&desk));
+    // It ends while the shell is away.
+    desk.with_state(|s| s.snapshot.wm.scene_quiet = None)?;
+    desk.bar.set_notifications(Some(desk.notify.clone()));
+    desk.settle()?;
+    assert!(!is_on(&desk));
     // The next scene has it again.
     scene(&mut desk, true)?;
     assert!(is_on(&desk));

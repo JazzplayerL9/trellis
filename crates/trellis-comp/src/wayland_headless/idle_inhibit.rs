@@ -222,10 +222,14 @@ impl HeadlessWaylandServer {
         self.state.stay_awake.set_battery_reader(read);
     }
 
-    /// Leaves the stay-awake level to the next compositor, right before a reload exit. Returns
+    /// Leaves the stay-awake level, and the scene that changed it, to the next compositor, right
+    /// before a reload exit. Returns
     /// a second descriptor for the held sleep inhibitor, to be kept open until the next
     /// compositor has its own ([`crate::awake_reload`]).
     pub fn hand_over_stay_awake(&mut self) -> Option<OwnedFd> {
+        if let Some(runtime) = self.socket_path().parent() {
+            crate::scenes::hand_over_settings(runtime);
+        }
         self.state.stay_awake.hand_over()
     }
 

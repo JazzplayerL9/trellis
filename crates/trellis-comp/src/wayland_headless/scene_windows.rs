@@ -142,7 +142,7 @@ pub struct SceneWindows {
     /// The scene whose shortcut was pressed, until [`crate::scenes::SceneServer`] takes it.
     pub(super) asked: Option<String>,
     /// The scene that is on wants do-not-disturb.
-    pub(super) quiet: bool,
+    pub(super) quiet: Option<u64>,
     /// The name of the scene whose start can be undone.
     undo: Option<String>,
 }
@@ -157,7 +157,7 @@ impl Default for SceneWindows {
             groups: Vec::new(),
             programs: Vec::new(),
             asked: None,
-            quiet: false,
+            quiet: None,
             undo: None,
         }
     }
@@ -382,8 +382,8 @@ impl HeadlessWaylandState {
         self.scene_windows.undo = name;
     }
 
-    /// Whether the scene that is on wants do-not-disturb, for the bar.
-    pub(crate) const fn set_scene_quiet(&mut self, quiet: bool) {
+    /// The number of the scene that is on if it wants do-not-disturb, for the bar.
+    pub(crate) const fn set_scene_quiet(&mut self, quiet: Option<u64>) {
         self.scene_windows.quiet = quiet;
         self.surface_dirty = true;
     }
@@ -581,7 +581,7 @@ mod tests {
             scope_of: Box::new(|pid| (pid == 7).then(|| "slicer.scope".to_owned())),
             scope_lives: Box::new(|_, _| false),
             asked: None,
-            quiet: false,
+            quiet: None,
             undo: None,
             groups: Vec::new(),
             programs: vec![
@@ -651,7 +651,7 @@ mod tests {
             scope_of: Box::new(|_| None),
             scope_lives: Box::new(|_, _| false),
             asked: None,
-            quiet: false,
+            quiet: None,
             undo: None,
             groups: Vec::new(),
             programs: vec![program(Started::Terminal(parent), "foot", Instant::now())],

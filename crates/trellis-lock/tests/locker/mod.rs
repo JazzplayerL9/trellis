@@ -80,13 +80,13 @@ impl Desk {
 }
 
 /// Locked, with nothing of the desktop to be captured.
-const fn is_locked(comp: &HeadlessWaylandServer) -> bool {
+fn is_locked(comp: &HeadlessWaylandServer) -> bool {
     let state = comp.state();
     state.is_session_locked() && state.core.privacy_gate().state().active
 }
 
 /// Locked, and a locker's surface is on the screen.
-const fn is_covered(comp: &HeadlessWaylandServer) -> bool {
+fn is_covered(comp: &HeadlessWaylandServer) -> bool {
     is_locked(comp)
         && comp.state().lock_surface_count() >= 1
         && comp.state().is_lock_surface_committed()

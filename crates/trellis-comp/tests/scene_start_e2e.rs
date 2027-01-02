@@ -147,7 +147,7 @@ fn check_while_on(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Tes
     let now = || -> Result<_, String> {
         let server = desk.server()?;
         let level = server.state().stay_awake_status().level;
-        Ok((level, server.wm_state().scene_quiet))
+        Ok((level, server.wm_state().scene_quiet.is_some()))
     };
     let (off, film) = ((StayAwakeLevel::Off, false), (StayAwakeLevel::Screen, true));
     check(now()? == off, "not off at first")?;
@@ -178,14 +178,46 @@ fn check_while_on(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Tes
     command(desk, scenes, dir, &["start", "film"])??;
     command(desk, scenes, dir, &["start", "plain"])??;
     check(now()? == off, "not put back by another scene")?;
+    let fresh = || {
+        SceneServer::isolated(
+            dir.join("scenes"),
+            vec![dir.join("applications")],
+            dir.join("home"),
+        )
+    };
     command(desk, scenes, dir, &["start", "film"])??;
-    *scenes = SceneServer::isolated(
-        dir.join("scenes"),
-        vec![dir.join("applications")],
-        dir.join("home"),
-    );
+    trellis_comp::scenes::hand_over_settings(&runtime);
+    *scenes = fresh();
     command(desk, scenes, dir, &["end"])??;
     check(now()? == off, "not put back after a reload")?;
+    // After a crash it is not on, and the user's choice is not taken for the scene's.
+    command(desk, scenes, dir, &["start", "film"])??;
+    *scenes = fresh();
+    check(
+        command(desk, scenes, dir, &["end"])?.is_err(),
+        "on after a crash",
+    )?;
+    check(now()? == (StayAwakeLevel::Screen, false), "after a crash")?;
+    desk.server()?
+        .state_mut()
+        .apply_stay_awake(AwakeCommand::Set(StayAwakeLevel::Off));
+
+    // To undo the start of another one brings its settings and the project back.
+    let project = || trellis_proto::current_project::get(&runtime);
+    command(desk, scenes, dir, &["start", "film"])??;
+    trellis_proto::current_project::set(&runtime, Some(dir))?;
+    command(desk, scenes, dir, &["start", "plain"])??;
+    check(now()? == off && project().is_none(), "plain")?;
+    command(desk, scenes, dir, &["undo"])??;
+    check(now()? == film && in_menu(), "film is not on again")?;
+    check(project().as_deref() == Some(dir), "the project")?;
+    // Started twice, the second start is undone: it is still on.
+    command(desk, scenes, dir, &["start", "film"])??;
+    command(desk, scenes, dir, &["undo"])??;
+    check(now()? == film, "the first start was undone too")?;
+    command(desk, scenes, dir, &["end"])??;
+    check(now()? == off, "not put back after an undo")?;
+    trellis_proto::current_project::set(&runtime, None)?;
 
     // The user's own choice stays.
     let set = |cmd| -> Result<_, String> { Ok(desk.server()?.state_mut().apply_stay_awake(cmd)) };

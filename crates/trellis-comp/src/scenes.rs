@@ -28,9 +28,11 @@ mod items_for_ai;
 mod memory;
 mod save;
 mod save_for_ai;
+mod undo;
 mod while_on;
 
 pub(crate) use while_on::forget as forget_settings;
+pub use while_on::hand_over as hand_over_settings;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -56,7 +58,7 @@ use crate::wayland_headless::scene_windows::{
     SCENE_SCOPE_PREFIX, ScenePlace, SceneSlot, Started, Wanted,
 };
 use crate::wayland_headless::{HeadlessWaylandServer, HeadlessWaylandState};
-use crate::workspace::Arrangement;
+use undo::Undo;
 
 /// Installed applications by their ids.
 type Apps = BTreeMap<String, InstalledApp>;
@@ -140,8 +142,10 @@ pub struct SceneServer {
     on: Option<while_on::On>,
     /// What was on before a reload was looked for.
     looked: bool,
-    /// The start that can be undone: its scene, and the windows before and after it.
-    undo: Option<(String, Box<[Arrangement; 2]>)>,
+    /// The start that can be undone.
+    undo: Option<Undo>,
+    /// How many there were.
+    starts: u64,
 }
 
 /// A scene made of what is open.
@@ -163,6 +167,8 @@ struct Later {
     since: Instant,
     /// For the AI, which starts nothing during a privacy blackout.
     by_ai: bool,
+    /// Which start it belongs to.
+    start: u64,
 }
 
 /// It is started after this time in any case.
@@ -186,6 +192,7 @@ impl SceneServer {
             on: None,
             looked: false,
             undo: None,
+            starts: 0,
         })
     }
 
@@ -203,6 +210,7 @@ impl SceneServer {
             on: None,
             looked: false,
             undo: None,
+            starts: 0,
         }
     }
 
@@ -276,6 +284,7 @@ impl SceneServer {
     ) -> Result<String, String> {
         let scene = scene::load(&self.dir, id).map_err(|err| err.to_string())?;
         let mut told = self.set_up(server, &scene, may, None)?;
+        let before = self.chosen(server);
         told.push_str(&self.begin(server, &scene.name, scene.while_on));
         let project = scene
             .project
@@ -286,7 +295,17 @@ impl SceneServer {
         {
             warn!(error = %err, "the project of the scene could not be noted");
         }
+        let after = self.chosen(server);
+        if let Some(undo) = &mut self.undo {
+            undo.chosen = Some([before, after]);
+        }
         Ok(told)
+    }
+
+    /// The project of the scene that is called `name` now: one that replaces it keeps it.
+    fn project_of(&self, name: &str) -> Option<PathBuf> {
+        let old = scene::load(&self.dir, &save::id_for(name)?).ok()?.project?;
+        scene::folder_path(&old, &self.home).canonicalize().ok()
     }
 
     /// Saves what is open as a scene, and says what is in it.
@@ -294,11 +313,9 @@ impl SceneServer {
     /// # Errors
     /// Why there is no such scene now, in words for the user.
     fn save(&self, server: &HeadlessWaylandServer, asked: &Save) -> Result<String, String> {
-        // One that is replaced stays with its project.
         let project = asked.project.clone().or_else(|| {
-            let id = save::id_for(&asked.name).filter(|_| asked.replace)?;
-            let old = scene::load(&self.dir, &id).ok()?.project?;
-            scene::folder_path(&old, &self.home).canonicalize().ok()
+            let replaced = asked.replace.then_some(&asked.name)?;
+            self.project_of(replaced)
         });
         let Made {
             id,
@@ -417,6 +434,7 @@ impl SceneServer {
             approved,
             ..Told::default()
         };
+        self.starts = self.starts.saturating_add(1);
         let before = server.state().core.arrangement();
         for place in &scene.workspaces {
             let Some(tags) = TagMask::from_tag(place.number) else {
@@ -455,8 +473,12 @@ impl SceneServer {
             server.state_mut().core.view_tags_on(&output, tags);
         }
         server.state_mut().after_core_change();
-        let both = [before, server.state().core.arrangement()];
-        self.undo = Some((scene.name.clone(), Box::new(both)));
+        self.undo = Some(Undo {
+            name: scene.name.clone(),
+            start: self.starts,
+            windows: Box::new([before, server.state().core.arrangement()]),
+            chosen: None,
+        });
         server
             .state_mut()
             .set_scene_to_undo(Some(short(&scene.name)));
@@ -464,32 +486,6 @@ impl SceneServer {
             warn!(error = %err, "flushing clients after a scene started failed");
         }
         Ok(told.in_words(scene))
-    }
-
-    /// Takes the last start back: windows that were open, layouts, the workspace shown, and the
-    /// scene's settings. What it opened stays open.
-    ///
-    /// # Errors
-    /// In words for the user if there is nothing to take back.
-    fn undo(&mut self, server: &mut HeadlessWaylandServer) -> Result<String, String> {
-        if server.state().is_session_locked() {
-            return Err("The screen is locked.".to_owned());
-        }
-        let (name, both) = self.undo.take().ok_or("No start of a scene to undo.")?;
-        let [before, after] = *both;
-        // Nothing of it should start now.
-        self.later.clear();
-        if self.on.as_ref().is_some_and(|on| on.name == name) {
-            let _ = self.end(server);
-        }
-        let state = server.state_mut();
-        state.set_scene_to_undo(None);
-        state.core.undo_arrangement(&before, &after);
-        state.after_core_change();
-        Ok(format!(
-            "The start of {} is undone. The windows it opened stay open.",
-            short(&name)
-        ))
     }
 
     fn app(
@@ -546,6 +542,7 @@ impl SceneServer {
                 place: here,
                 since: Instant::now(),
                 by_ai: told.approved.is_some(),
+                start: self.starts,
             });
         } else {
             match self.launch(server, &app, what, here) {

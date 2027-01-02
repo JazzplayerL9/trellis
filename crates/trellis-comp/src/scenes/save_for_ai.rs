@@ -30,7 +30,7 @@ impl SceneServer {
             scene,
             problems,
             apps,
-        } = self.scene_of_open(server, name, None)?;
+        } = self.scene_of_open(server, name, self.project_of(name).as_deref())?;
         // Also one that is broken, or a link to nowhere.
         let replaces = self
             .dir
@@ -39,10 +39,18 @@ impl SceneServer {
             .is_ok();
         let text = serde_json::to_vec(&(&id, replaces, &scene))
             .map_err(|_| "What is open cannot be written down.".to_owned())?;
+        let mut lines = places(&scene, &apps);
+        // It is the user's, and stays as it was in the scene that is replaced.
+        if scene.project.is_some() {
+            lines.push("Its project stays; files without a folder are in there.".to_owned());
+        }
+        if scene.while_on.is_some() {
+            lines.push("Its settings while it is on stay.".to_owned());
+        }
         let plan = SavePlan {
             name: name.to_owned(),
             plan: ScenePlan {
-                places: places(&scene, &apps),
+                places: lines,
                 leaves_out: !problems.is_empty(),
                 opens: scene.workspaces.iter().any(|place| !place.open.is_empty()),
                 pinned: false,

@@ -1253,7 +1253,7 @@ impl CompositorCore {
                 .collect(),
             // The core knows no shortcuts; the server layer fills this in.
             layout_keys: std::collections::BTreeMap::new(),
-            scene_quiet: false,
+            scene_quiet: None,
         }
     }
 

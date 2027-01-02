@@ -127,9 +127,14 @@ impl ActionServer {
     }
 
     /// The real session: installed applications in `systemd --user` scopes, `wpctl` and
-    /// `brightnessctl` from `$PATH`.
+    /// `brightnessctl` from `$PATH`. A scene that was on before a reload is taken up at once, so
+    /// that the bar never hears that there is none.
     #[must_use]
-    pub fn live() -> Self {
+    pub fn live(server: &mut HeadlessWaylandServer) -> Self {
+        let mut scenes = SceneServer::live();
+        if let Some(scenes) = &mut scenes {
+            scenes.take_up(server);
+        }
         Self {
             starter: AppStarter::live(),
             volume_tool: Some("wpctl".into()),
@@ -139,7 +144,7 @@ impl ActionServer {
                 .map(PathBuf::from)
                 .filter(|home| home.is_absolute())
                 .map(|home| (home, Handlers::live(application_dirs()))),
-            scenes: SceneServer::live(),
+            scenes,
             app_keys: Some(AppKeys::live()),
         }
     }

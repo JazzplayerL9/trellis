@@ -176,7 +176,7 @@ impl Desk {
             while !stopping.load(Ordering::Acquire) {
                 if let Ok(mut srv) = srv.lock() {
                     let privacy = srv.state().core.privacy_gate().state();
-                    bridge.publish_if_changed(&srv.wm_state(), &privacy);
+                    bridge.publish_if_changed(&srv.bar_state(), &privacy);
                     actions.tick(&mut srv, &mut bridge);
                 }
                 thread::sleep(Duration::from_millis(3));

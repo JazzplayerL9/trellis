@@ -89,9 +89,9 @@ mod tests {
             server.pump_once()?;
             assert!(Arc::ptr_eq(&first, &server.bar_state()), "nothing happened");
         }
-        server.state_mut().scene_windows.quiet = true;
+        server.state_mut().scene_windows.quiet = Some(1);
         let second = server.bar_state();
-        assert!(second.scene_quiet && !Arc::ptr_eq(&first, &second));
+        assert!(second.scene_quiet == Some(1) && !Arc::ptr_eq(&first, &second));
         // The shortcuts in it are called by another key.
         server.state_mut().use_alt_as_super(true);
         let third = server.bar_state();

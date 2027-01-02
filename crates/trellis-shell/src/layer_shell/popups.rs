@@ -137,8 +137,10 @@ pub(super) struct Popups {
     told: Option<(bool, bool, NotificationsConfig)>,
     /// Whether the center has do-not-disturb as it was before a reload.
     dnd_restored: bool,
-    /// Whether the scene that is on wants do-not-disturb, as last heard.
-    scene_quiet: Option<bool>,
+    /// The number of the scene that is on, if it wants do-not-disturb, as last heard.
+    scene_quiet: Option<u64>,
+    /// Whether the compositor has said that.
+    scene_known: bool,
     /// Center generation, style and output height last drawn.
     drawn: Option<(u64, Style, u32)>,
     badge: Option<Badge>,
@@ -162,6 +164,7 @@ impl Popups {
             told: None,
             dnd_restored: false,
             scene_quiet: None,
+            scene_known: false,
             drawn: None,
             badge: None,
             cards: None,
@@ -183,6 +186,7 @@ impl Popups {
         self.told = None;
         self.dnd_restored = false;
         self.scene_quiet = None;
+        self.scene_known = false;
         self.drawn = None;
     }
 
@@ -279,8 +283,7 @@ impl Popups {
 
 /// What is in the file if a scene, and not the user, turned it on.
 const BY_SCENE: &[u8] = b"scene\n";
-/// What is in the file if the user turned it off while a scene wants it: a bar that starts again
-/// may hear of the scene as if it had just begun.
+/// What is in the file if the user turned it off while a scene wants it.
 const OFF_IN_SCENE: &[u8] = b"off\n";
 
 /// The file that is there while do-not-disturb is on.
@@ -310,13 +313,17 @@ impl LayerBarState {
                 scale: self.scale.clamp(1, MAX_BUFFER_SCALE),
             };
             let locked = g.snapshot.privacy.session_locked;
-            let quiet = g.snapshot.wm.scene_quiet;
+            // Before the compositor has said anything there is no screen.
+            let wm = &g.snapshot.wm;
+            let quiet = wm.focused_output.is_some().then_some(wm.scene_quiet);
             (style, locked, g.snapshot.audio.clone(), quiet)
         }) else {
             return;
         };
         self.restore_dnd();
-        self.follow_scene(quiet);
+        if let Some(quiet) = quiet {
+            self.follow_scene(quiet);
+        }
         self.sync_cards(&style, locked);
         let now = (self.popups.clock)();
         self.popups.osd.observe_audio(now, &audio);
@@ -378,25 +385,26 @@ impl LayerBarState {
     }
 
     /// Do-not-disturb on with a scene that wants it, and off with its end, unless the user had it on
-    /// before or switched it since.
-    fn follow_scene(&mut self, quiet: bool) {
+    /// before or switched it since. `quiet` is the number of its start.
+    fn follow_scene(&mut self, quiet: Option<u64>) {
         let (Some(notify), Some(runtime)) = (&self.popups.notify, &self.runtime_dir) else {
             return;
         };
-        let before = self.popups.scene_quiet.replace(quiet);
-        if before.is_none_or(|before| before == quiet) {
-            // At first it is as it was before a reload.
+        let before = std::mem::replace(&mut self.popups.scene_quiet, quiet);
+        let known = std::mem::replace(&mut self.popups.scene_known, true);
+        // At first it is as it was before a reload; but a scene may have ended meanwhile.
+        if (known && before == quiet) || (!known && quiet.is_some()) {
             return;
         }
         let is_on = notify.read(|center| center.badge().dnd) == Some(true);
         let path = dnd_path(runtime);
         let noted = std::fs::read(&path).unwrap_or_default();
-        if quiet && !is_on && noted != OFF_IN_SCENE {
+        if quiet.is_some() && !is_on {
             let _ = notify.with(|center, now| center.set_dnd(now, true));
             if let Err(error) = write_private_atomic(&path, BY_SCENE) {
                 tracing::warn!(%error, "do-not-disturb will stay on when the scene ends");
             }
-        } else if !quiet {
+        } else if quiet.is_none() {
             if is_on && noted == BY_SCENE {
                 let _ = notify.with(|center, now| center.set_dnd(now, false));
             }
@@ -413,7 +421,7 @@ impl LayerBarState {
         let path = dnd_path(runtime);
         let done = if notify.read(|center| center.badge().dnd) == Some(true) {
             write_private_atomic(&path, b"on\n")
-        } else if self.popups.scene_quiet == Some(true) {
+        } else if self.popups.scene_quiet.is_some() {
             write_private_atomic(&path, OFF_IN_SCENE)
         } else {
             std::fs::remove_file(&path)
