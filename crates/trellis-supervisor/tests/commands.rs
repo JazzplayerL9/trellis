@@ -143,9 +143,14 @@ impl Session {
 
     /// For documents: only a few may be opened in half a minute, so each request comes one later.
     fn documents(name: &str, lifetime: Duration) -> Result<Self, AnyError> {
+        Self::unhurried(name, OPEN, lifetime)
+    }
+
+    /// Each request comes so much later that none is too soon after the last.
+    fn unhurried(name: &str, config: &str, lifetime: Duration) -> Result<Self, AnyError> {
         let (start, requests) = (Instant::now(), AtomicU32::new(0));
         let clock = move || start + LAUNCHES_WINDOW * requests.fetch_add(1, Ordering::Relaxed);
-        Self::start_at(name, OPEN, lifetime, clock)
+        Self::start_at(name, config, lifetime, clock)
     }
 
     fn start_at(
@@ -805,6 +810,7 @@ async fn an_expired_command_is_the_last_one_for_its_question() -> TestResult {
 }
 
 const OPEN: &str = "[ai.actions]\nallow = [\"open\"]\n";
+const LAUNCH: &str = "[ai.actions]\nallow = [\"launch\"]\n";
 
 fn document(name: &str, risk: DocumentRisk) -> Document {
     Document {

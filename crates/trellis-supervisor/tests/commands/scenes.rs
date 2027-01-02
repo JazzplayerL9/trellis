@@ -45,7 +45,7 @@ impl Client {
 
 #[tokio::test]
 async fn each_scene_asks_once_until_it_changes() -> TestResult {
-    let session = Session::documents("scene", LONG)?;
+    let session = Session::unhurried("scene", LAUNCH, LONG)?;
     let mut comp = session.compositor().await?;
     let mut panel = session.panel(ONE).await?;
     let mut ai = session.connect(ClientRole::AiActions).await?;
