@@ -499,6 +499,10 @@ fn run_headless(
         socket = %server.socket_path().display(),
         "running headless Smithay Wayland server (Ctrl-C to stop)"
     );
-    server.run_until(Duration::from_millis(16), |_| false)?;
-    Ok(ExitCode::SUCCESS)
+    // Nothing is drawn, but programs draw their next picture only once they are told to.
+    loop {
+        server.pump_once()?;
+        server.send_frame_callbacks()?;
+        std::thread::sleep(Duration::from_millis(16));
+    }
 }

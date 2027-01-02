@@ -18,7 +18,7 @@
 
 use std::collections::HashSet;
 
-use trellis_proto::secrets::secret_in_message;
+use trellis_proto::secrets::looks_like_secret;
 use trellis_proto::web::MAX_LANE_TURNS;
 
 /// Most numbers remembered, and most characters of one. When there are more, no message with a
@@ -63,7 +63,7 @@ impl TypedTurns {
         let repeats =
             !numbers.is_empty() && (self.full || numbers.iter().any(|n| self.shown.contains(n)));
         // Nor does a secret that the user lets the AI have: a search goes elsewhere.
-        let counts = typed && !repeats && secret_in_message(message).is_none();
+        let counts = typed && !repeats && looks_like_secret(message).is_none();
         if counts && self.own.len() + numbers.len() <= MAX_TOKENS {
             self.own.extend(numbers);
         }

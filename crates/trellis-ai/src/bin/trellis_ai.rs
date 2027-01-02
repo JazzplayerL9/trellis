@@ -516,7 +516,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 store = workshop_store(&store, &project, which)?;
                 let server = workshop_server(&project, &supervisor, in_session)?;
                 providers.claude.workshop = Some(server);
-                providers.claude.relay = std::env::current_exe().map_err(|e| e.to_string())?;
+                providers.claude.relay = outside::own_program().map_err(|e| e.to_string())?;
                 in_workshop = Some(project);
                 chain = vec![AiProvider::Claude];
             }

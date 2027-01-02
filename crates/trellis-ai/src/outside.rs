@@ -22,19 +22,19 @@
 //!   one outside over a single socket that was made for it.
 //! - **`shutdown(2)` on a listening socket** wakes `accept(2)` on Linux, with `EINVAL`.
 
-use std::io;
+use std::io::{self, BufRead as _, BufReader, Read as _};
 use std::net::Shutdown;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use trellis_proto::confirm::{QUESTION_ENV, random_question_token};
 use trellis_proto::runtime_paths::{ensure_private_dir, runtime_base_dir};
 
@@ -48,6 +48,67 @@ const PATIENCE: Duration = Duration::from_secs(2);
 
 /// How often a server is looked at.
 const POLL: Duration = Duration::from_millis(50);
+
+/// How long to wait after a connection that could not be taken.
+const AFTER_ERROR: Duration = Duration::from_millis(200);
+
+/// How much of what one server reports as errors goes into the log, in bytes.
+const MAX_LOGGED: u64 = 16 * 1024;
+
+/// What the name of a socket begins and ends with; the process that made it is between them.
+const PREFIX: &str = "ai-";
+const SUFFIX: &str = ".sock";
+
+/// The program that runs now, to start it again as the relay. After an update the kernel names the
+/// old file, which is gone; the new one is in its place.
+///
+/// # Errors
+/// The I/O error if the system does not tell.
+pub fn own_program() -> io::Result<PathBuf> {
+    let program = std::env::current_exe()?;
+    let replaced = program
+        .to_str()
+        .and_then(|at| at.strip_suffix(" (deleted)"));
+    let replaced = replaced.map(PathBuf::from).filter(|at| at.exists());
+    Ok(replaced.unwrap_or(program))
+}
+
+/// Removes the sockets in `dir` of processes that no longer run: one that was told to stop, or that
+/// crashed, does not get to do it.
+fn remove_stale(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let owner = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX))
+            .and_then(|name| name.split_once('-')?.0.parse::<u32>().ok());
+        if owner.is_some_and(|pid| !Path::new("/proc").join(pid.to_string()).exists()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether this process started the one at the other end of `client`, directly or not. Where the
+/// kernel cannot keep others of the user's programs from the socket, this does.
+fn is_ours(client: &UnixStream) -> bool {
+    /// Further up than any program that Claude Code starts its servers through.
+    const MOST_PARENTS: usize = 16;
+    let Ok(peer) = rustix::net::sockopt::socket_peercred(client) else {
+        return false;
+    };
+    let own = i32::try_from(std::process::id()).ok();
+    std::iter::successors(Some(peer.pid.as_raw_nonzero().get()), |pid| parent_of(*pid))
+        .take(MOST_PARENTS)
+        .any(|pid| Some(pid) == own)
+}
+
+/// The process that `pid` belongs to.
+fn parent_of(pid: i32) -> Option<i32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // "12 (a name) S 11 …": the name can have anything in it.
+    let after = stat.rsplit_once(')')?.1;
+    after.split_whitespace().nth(1)?.parse().ok()
+}
 
 /// The socket of one server, for one run of the program that uses it.
 #[derive(Debug)]
@@ -68,10 +129,11 @@ impl Outside {
 
     fn in_dir(server: ServerEntry, dir: &Path) -> io::Result<Self> {
         ensure_private_dir(dir)?;
+        remove_stale(dir);
         // Nobody else's, and short: the path of a socket has little room.
         let name = random_question_token().map_err(io::Error::other)?;
         let name = name.get(..16).unwrap_or(&name);
-        let socket = dir.join(format!("ai-{name}.sock"));
+        let socket = dir.join(format!("{PREFIX}{}-{name}{SUFFIX}", std::process::id()));
         Ok(Self {
             listener: Arc::new(UnixListener::bind(&socket)?),
             server,
@@ -96,7 +158,8 @@ impl Outside {
         }
     }
 
-    /// Starts the server in `cwd` and the process group `group` when the relay connects, until
+    /// Starts the server in `cwd` and the process group `group`, whose other processes have to end
+    /// before the result is dropped, when the relay connects, until
     /// the result is dropped.
     ///
     /// # Errors
@@ -109,12 +172,12 @@ impl Outside {
             .env_remove(QUESTION_ENV)
             .envs(self.server.question.iter().map(|q| (QUESTION_ENV, q)))
             .current_dir(cwd)
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .process_group(group);
         let (listener, ended) = (Arc::clone(&self.listener), Arc::clone(&over));
         let thread = std::thread::Builder::new()
             .name("outside-server".into())
-            .spawn(move || serve(&listener, &mut command, &ended))?;
+            .spawn(move || serve(&listener, &mut command, group, &ended))?;
         Ok(Serving {
             listener: Arc::clone(&self.listener),
             over,
@@ -148,13 +211,28 @@ impl Drop for Serving {
 }
 
 /// One server for each connection, one after the other.
-fn serve(listener: &UnixListener, command: &mut Command, over: &AtomicBool) {
+fn serve(listener: &UnixListener, command: &mut Command, group: i32, over: &AtomicBool) {
     while !over.load(Ordering::Acquire) {
-        let Ok((client, _)) = listener.accept() else {
-            return;
+        let client = match listener.accept() {
+            Ok((client, _)) => client,
+            Err(_) if over.load(Ordering::Acquire) => return,
+            Err(error) => {
+                tracing::warn!(%error, "the workshop's server cannot take a connection");
+                std::thread::sleep(AFTER_ERROR);
+                continue;
+            }
         };
+        if !is_ours(&client) {
+            tracing::warn!("another program asked for the workshop's server, and did not get it");
+            continue;
+        }
         match start(command, client) {
-            Ok(mut server) => wait(&mut server, over),
+            Ok(mut server) => {
+                if let Some(errors) = server.stderr.take() {
+                    std::thread::spawn(move || log(errors));
+                }
+                wait(&mut server, group, over);
+            }
             // The relay sees the connection close, and the program reports a server that failed.
             Err(error) => tracing::warn!(%error, "cannot start the workshop's server"),
         }
@@ -168,8 +246,19 @@ fn start(command: &mut Command, client: UnixStream) -> io::Result<Child> {
     command.stdin(input).stdout(OwnedFd::from(client)).spawn()
 }
 
+/// Writes what a server reports to the log, and reads on past that: a full pipe would block it.
+fn log(mut errors: ChildStderr) {
+    for line in BufReader::new((&mut errors).take(MAX_LOGGED)).split(b'\n') {
+        let Ok(line) = line else {
+            return;
+        };
+        tracing::info!("workshop server: {}", String::from_utf8_lossy(&line));
+    }
+    let _ = io::copy(&mut errors, &mut io::sink());
+}
+
 /// Returns once `server` has ended; sees to it that it does when all is `over`.
-fn wait(server: &mut Child, over: &AtomicBool) {
+fn wait(server: &mut Child, group: i32, over: &AtomicBool) {
     let ended = |server: &mut Child| !matches!(server.try_wait(), Ok(None));
     while !over.load(Ordering::Acquire) {
         if ended(server) {
@@ -189,6 +278,10 @@ fn wait(server: &mut Child, over: &AtomicBool) {
             }
             std::thread::sleep(POLL);
         }
+    }
+    // With what it has started, which it did not get to end.
+    if let Some(group) = Pid::from_raw(group) {
+        let _ = kill_process_group(group, Signal::KILL);
     }
     let _ = server.kill();
     let _ = server.wait();
@@ -216,7 +309,7 @@ pub fn relay(socket: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
 
     use trellis_test_support::scratch::ScratchDir;
 
@@ -267,7 +360,11 @@ mod tests {
         let dir = ScratchDir::new("outside-stays")?;
         let script = "trap '' TERM; echo here; while :; do sleep 0.1; done";
         let outside = Outside::in_dir(server(script, None), &dir)?;
-        let serving = outside.serve(&dir, own_group())?;
+        let mut leader = Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()?;
+        let serving = outside.serve(&dir, i32::try_from(leader.id())?)?;
         let mut client = UnixStream::connect(outside.socket())?;
         let mut first = [0; 5];
         client.read_exact(&mut first)?;
@@ -277,6 +374,36 @@ mod tests {
         let mut rest = Vec::new();
         client.read_to_end(&mut rest)?;
         assert_eq!(rest, b"", "the connection is closed");
+        assert!(!leader.wait()?.success(), "its group ends with it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_program_that_was_not_started_here_gets_no_server() -> TestResult {
+        let (mine, _other) = UnixStream::pair()?;
+        assert!(is_ours(&mine));
+        let own = i32::try_from(std::process::id())?;
+        let mut child = Command::new("/bin/sleep").arg("60").spawn()?;
+        assert_eq!(parent_of(i32::try_from(child.id())?), Some(own));
+        child.kill()?;
+        child.wait()?;
+        assert_eq!(parent_of(1), Some(0), "the end of the line");
+        Ok(())
+    }
+
+    #[test]
+    fn sockets_left_behind_are_removed() -> TestResult {
+        let dir = ScratchDir::new("outside-stale")?;
+        // More than any process has.
+        let old = dir.join("ai-999999999-0123456789abcdef.sock");
+        let other = dir.join("supervisor.sock");
+        for file in [&old, &other] {
+            std::fs::write(file, "")?;
+        }
+        let mine = Outside::in_dir(server("true", None), &dir)?;
+        let second = Outside::in_dir(server("true", None), &dir)?;
+        assert!(!old.exists() && other.exists());
+        assert!(mine.socket().exists() && second.socket().exists());
         Ok(())
     }
 }

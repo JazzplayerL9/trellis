@@ -2,7 +2,8 @@
 //! See [`trellis_proto::system_report`] for who gets it and when.
 //!
 //! # What is never told
-//! Names of networks, addresses, names of network interfaces and serial numbers are not read.
+//! Names of networks, addresses and serial numbers are not read, and names of network interfaces
+//! not told.
 //! Devices on Bluetooth are not listed, since people name them after themselves. What a device says
 //! of itself is its maker's text: it is cut short, and goes through [`Masks`].
 //!
@@ -15,6 +16,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use trellis_proto::system_report::{MAX_LINE_BYTES, MAX_LINES};
 
@@ -25,8 +27,13 @@ use crate::services::{run, short};
 /// Longest name of one device, in characters.
 const LONGEST_NAME: usize = 40;
 
-/// Most USB devices listed.
+/// Most USB devices listed, and most disks.
 const MOST_USB: usize = 8;
+const MOST_DISKS: usize = 4;
+
+/// Longest the devices may take to answer: some ask the hardware, and one that hangs must not hold
+/// up everything else the AI wants to do.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// What `/proc/net/wireless` calls a perfect link.
 const BEST_LINK: u64 = 70;
@@ -77,8 +84,10 @@ impl DeviceReader {
         let lines = tokio::task::spawn_blocking(move || {
             reader.lines(reached.as_deref(), &Masks::here(&private))
         });
+        let silent = "The devices could not be read: one of them does not answer";
+        let lines = tokio::time::timeout(PATIENCE, lines).await;
         Reading {
-            lines: lines.await.unwrap_or_default(),
+            lines: lines.map_or_else(|_| vec![silent.to_owned()], Result::unwrap_or_default),
             ..Reading::default()
         }
     }
@@ -121,12 +130,13 @@ impl DeviceReader {
         let system = system.and_then(|name| names.show(name));
         let kernel = word(&self.proc.join("sys/kernel/osrelease"));
         let kernel = kernel.and_then(|version| names.show(&version));
-        lines.push(format!(
+        let line = format!(
             "System: {}, kernel {}, Trellis {}",
             system.as_deref().unwrap_or("unknown"),
             kernel.as_deref().unwrap_or("unknown"),
             env!("CARGO_PKG_VERSION")
-        ));
+        );
+        lines.push(short(&line, MAX_LINE_BYTES));
         lines
     }
 
@@ -286,7 +296,9 @@ impl DeviceReader {
             let name = names.show_or_say(&model);
             (blocks > 0).then(|| format!("{name} ({})", size(blocks / 2)))
         });
-        list("Disks", disks, 0)
+        let disks: Vec<_> = disks.collect();
+        let more = disks.len().saturating_sub(MOST_DISKS);
+        list("Disks", disks.into_iter().take(MOST_DISKS), more)
     }
 
     fn usb(&self, names: &Names<'_>) -> Vec<String> {

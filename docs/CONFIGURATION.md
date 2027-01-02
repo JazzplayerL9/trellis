@@ -979,7 +979,8 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
   window titles. It leaves out password managers, and programs in `[privacy] private_windows`
   whose process is named like the last part of the `app_id`.
 - **What the computer is made of.** `system` also lets the AI ask for the model, the system, the
-  screens, disks, sound and USB devices by model, the battery, and whether the network, Wi-Fi,
+  disks, sound and USB devices by model, how many screens and at which sockets, whether there is a
+  camera, the battery, and whether the internet can be reached and the network, Wi-Fi,
   Bluetooth and a VPN are on. You read it on a card each time. Names of networks, addresses, serial
   numbers and your Bluetooth devices are not read.
 - **Ending a program that hangs.** With `system` the AI may also ask to end one process, if it was
