@@ -122,6 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let _watcher = spawn_config_watcher(config_path.clone(), broker.clone())?;
     let _ai_status_task = spawn_ai_status(broker.clone());
+    trellis_supervisor::stalls::watch(broker.clone());
     let _dbus_task = if cli.no_system_bus {
         None
     } else {

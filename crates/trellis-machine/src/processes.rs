@@ -256,10 +256,10 @@ mod tests {
         process(&dir, 10, "browser", 5, 1010)?;
         process(&dir, 11, "browser", 6, 2020)?;
         // The number of a process that ended, used again.
-        process(&dir, 12, "odd) (name", 99, 30)?;
+        process(&dir, 12, "odd) (name", 99, 40)?;
         let busy = watch.busiest(&dir, 5, |_| true).unwrap_or_default();
         let shown: Vec<_> = busy.iter().map(|p| (p.name.as_str(), p.ticks)).collect();
-        assert_eq!(shown, [("odd) (name", 30), ("browser", 30)]);
+        assert_eq!(shown, [("odd) (name", 40), ("browser", 30)]);
         assert_eq!(busy.iter().map(|p| p.main).collect::<Vec<_>>(), [12, 11]);
         let pages: Vec<_> = busy.iter().map(|p| p.memory / 200).collect();
         let page = u64::try_from(rustix::param::page_size()).unwrap_or(4096);

@@ -16,6 +16,7 @@ use trellis_proto::{
 use trellis_watch::record::Record;
 
 use crate::actions::ActionDesk;
+use crate::stalls::StallLog;
 use crate::web::WebDesk;
 
 mod confirm;
@@ -134,6 +135,7 @@ pub struct SupervisorBroker {
     actions: ActionDesk,
     web: WebDesk,
     record: Arc<Mutex<Record>>,
+    stalls: Arc<Mutex<StallLog>>,
 }
 
 impl SupervisorBroker {
@@ -174,6 +176,7 @@ impl SupervisorBroker {
             actions: ActionDesk::default(),
             web: WebDesk::installed(),
             record: Arc::new(Mutex::new(Record::new(None))),
+            stalls: Arc::default(),
         }
     }
 

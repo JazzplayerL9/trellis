@@ -142,3 +142,19 @@ async fn it_needs_its_group_and_a_question_on_screen() -> TestResult {
     assert!(refused.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn what_held_programs_up_is_on_a_card_every_time() -> TestResult {
+    let session = Session::start("report-stalls", SYSTEM, LONG)?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    for _ in 0..2 {
+        ai.send(&report(ONE, ReportKind::Stalls)).await?;
+        let offer = panel.offer().await?;
+        assert!(!shown(&offer)?.again);
+        panel.result(&answer(&offer, true)).await??;
+        let text = told(&mut ai).await??.summary;
+        assert!(text.starts_with(&shown(&offer)?.text()), "{text}");
+    }
+    Ok(())
+}

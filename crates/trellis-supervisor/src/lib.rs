@@ -46,6 +46,7 @@ pub mod pipewire;
 pub mod report;
 pub mod role_verify;
 pub mod server;
+pub mod stalls;
 pub mod watcher;
 pub mod web;
 

@@ -8,7 +8,7 @@
 //!   text, shows it on a card ─yes→ the same text goes back to the model
 //! ```
 //!
-//! The model chooses one of two subjects ([`ReportKind`]) and nothing else: no name, number or
+//! The model chooses one of three subjects ([`ReportKind`]) and nothing else: no name, number or
 //! path. The number of a process in the text is for [`crate::end_program`]. The supervisor does the reading. The
 //! text has no command lines, environments, window titles, files or user names, and leaves out
 //! password managers ([`crate::private_windows`]).
@@ -16,7 +16,7 @@
 //! # For the rest of the chat
 //! The user may allow [`ReportKind::Figures`] for the rest of the chat; they are new each time then,
 //! and not shown first. Not once the conversation has read from the web, and never
-//! [`ReportKind::Programs`]: what runs is read by the user each time, and programs choose their
+//! the others: which programs run is read by the user each time, and programs choose their
 //! names, which could be an attempt to give the model orders.
 
 use schemars::JsonSchema;
@@ -39,6 +39,8 @@ pub enum ReportKind {
     Figures,
     /// The programs that take most, and those that hang.
     Programs,
+    /// The last times at which programs were held up, and which ones were busy then.
+    Stalls,
 }
 
 /// A report as the model gets it if the user agrees.
@@ -124,6 +126,7 @@ impl SystemReport {
             title: match self.kind {
                 ReportKind::Figures => "Tell the AI how busy this computer is?",
                 ReportKind::Programs => "Tell the AI which programs are busy?",
+                ReportKind::Stalls => "Tell the AI what slowed this computer down?",
             },
             details,
             facts,

@@ -9,6 +9,8 @@ use trellis_machine::{figures, pressure};
 use trellis_proto::private_windows::is_private_process;
 use trellis_proto::system_report::ReportKind;
 
+use crate::stalls::StallLog;
+
 /// How long the processor is watched.
 const WATCHED: Duration = Duration::from_secs(1);
 
@@ -27,21 +29,25 @@ pub struct Reading {
     pub listed: Vec<Identity>,
 }
 
-/// The lines about `kind`, from `proc`. Takes a little more than a second, and blocks.
-/// `private` are more programs that are never named.
+/// The lines about `kind`, from `proc` and `stalls`. Takes up to a little more than a second, and
+/// blocks. `private` are more programs that are never named.
 #[must_use]
-pub fn read(proc: &Path, kind: ReportKind, private: &[String]) -> Reading {
+pub fn read(proc: &Path, kind: ReportKind, private: &[String], stalls: &StallLog) -> Reading {
     match kind {
         ReportKind::Figures => Reading {
             lines: about_figures(proc),
             listed: Vec::new(),
         },
         ReportKind::Programs => about_programs(proc, private),
+        ReportKind::Stalls => Reading {
+            lines: stalls.lines(figures::uptime(proc).unwrap_or_default(), private),
+            listed: Vec::new(),
+        },
     }
 }
 
 /// `part` of `whole` in whole percent.
-fn percent(part: u64, whole: u64) -> u64 {
+pub(crate) fn percent(part: u64, whole: u64) -> u64 {
     part.saturating_mul(100)
         .checked_div(whole)
         .unwrap_or_default()
@@ -232,7 +238,8 @@ mod tests {
             format!("{id} ({name}) {state} 7 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 0 0 0 0\n");
         std::fs::write(dir.join("stat"), stat)?;
         std::fs::write(dir.join("cmdline"), "program\0--password=hunter2\0")?;
-        if name != "sandboxed" && !dir.join("exe").exists() {
+        // One that has ended has none, and a sandboxed one does not show it.
+        if name != "sandboxed" && state != 'Z' && !dir.join("exe").exists() {
             std::os::unix::fs::symlink("/bin/sh", dir.join("exe"))?;
         }
         std::fs::write(dir.join("statm"), "900000 600000 100000 1 0 1 0\n")
@@ -263,6 +270,7 @@ mod tests {
             &dir,
             ReportKind::Programs,
             &["org.example.Diary".to_owned()],
+            &StallLog::default(),
         );
         assert!(later.join().is_ok_and(|written| written.is_ok()));
         let listed: Vec<u32> = read.listed.iter().map(|p| p.id).collect();
@@ -286,7 +294,13 @@ mod tests {
 
     #[test]
     fn this_machine_can_be_read() {
-        let lines = read(Path::new("/proc"), ReportKind::Figures, &[]).lines;
+        let lines = read(
+            Path::new("/proc"),
+            ReportKind::Figures,
+            &[],
+            &StallLog::default(),
+        )
+        .lines;
         assert!(lines.len() >= 4, "{lines:?}");
     }
 

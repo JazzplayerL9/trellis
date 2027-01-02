@@ -2,6 +2,7 @@
 //! read what is handed out. See [`trellis_proto::system_report`].
 
 use std::path::Path;
+use std::sync::PoisonError;
 
 use trellis_machine::processes::Identity;
 use trellis_proto::confirm::Proposal;
@@ -14,6 +15,7 @@ use super::SupervisorBroker;
 use super::confirm::user_can_decide;
 use crate::confirm::Asking;
 use crate::report::Reading;
+use crate::stalls::StallLog;
 
 const DECLINED: &str = "The user did not agree, so you are told nothing. Do not ask again for \
                         this question; go on without it.";
@@ -59,6 +61,19 @@ impl SupervisorBroker {
         Ok(guard.config.privacy.private_windows.clone())
     }
 
+    /// Whether the supervisor may remember which programs run, for a later report. Waits, so not
+    /// for async code.
+    pub(crate) fn may_remember_programs(&self) -> bool {
+        let guard = self.inner.blocking_read();
+        user_can_decide(&guard.privacy).is_ok()
+            && guard.config.ai.actions.require(ActionGroup::System).is_ok()
+    }
+
+    /// Does `work` with what held programs up lately.
+    pub(crate) fn with_stalls<T>(&self, work: impl FnOnce(&mut StallLog) -> T) -> T {
+        work(&mut self.stalls.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Also returns the processes whose numbers are in the report.
     async fn show_report(
         &self,
@@ -70,8 +85,9 @@ impl SupervisorBroker {
         let private = self.may_report().await?;
         // Before the reading, which takes a second.
         self.actions.confirm().check_offer(question)?;
+        let stalls = self.with_stalls(|log| log.clone());
         let read = tokio::task::spawn_blocking(move || {
-            crate::report::read(Path::new("/proc"), kind, &private)
+            crate::report::read(Path::new("/proc"), kind, &private, &stalls)
         });
         let Reading { lines, listed } = read.await.map_err(|_| {
             ActionError::new(ActionErrorCode::Failed, "The machine could not be read.")

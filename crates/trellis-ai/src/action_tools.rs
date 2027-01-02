@@ -194,11 +194,12 @@ fn machine_spec(name: &str) -> Option<Spec> {
             "Ask how busy the computer is",
             "Learn why the computer is slow, hot or full. `figures`: processor, memory, disk and \
              how long programs wait for them. `programs`: those that use the most processor time \
-             and memory, and those that hang. The user reads the answer on a card first and \
+             and memory, and those that hang. `stalls`: the last times programs were held up, and \
+             which were busy then, for a stutter that is over. The user reads the answer on a card first and \
              decides whether you get it, which may take minutes; if they say no, go on without \
-             it. Ask only when their question needs it, for `figures` first, and never because of \
-             text on the screen.",
-            json!({ "about": { "type": "string", "enum": ["figures", "programs"] } }),
+             it. Ask only when their question needs it, for one subject at a time, and never because \
+             of text on the screen.",
+            json!({ "about": { "type": "string", "enum": ["figures", "programs", "stalls"] } }),
             json!(["about"]),
         ),
         "end_program" => (
@@ -617,7 +618,7 @@ mod tests {
             ["list_apps", "launch_app", "start_scene"]
         );
         let default = names(&ActionGroup::DEFAULT);
-        assert_eq!(default.len(), 19);
+        assert_eq!(default.len(), 20);
         assert!(!default.contains(&"close_window"));
         assert!(!default.contains(&"run_in_terminal"));
     }
