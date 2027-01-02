@@ -357,7 +357,9 @@ impl HeadlessWaylandState {
                         if let Some(old) = self.dmabuf_buffers.remove(&commit.id) {
                             self.retire_dmabuf(old.buffer);
                         }
+                        let began = self.within.begin();
                         self.ingest_shm_buffer(buf, &commit, presented);
+                        self.within.end("copying pictures", began);
                         buf.release();
                     }
                 }
