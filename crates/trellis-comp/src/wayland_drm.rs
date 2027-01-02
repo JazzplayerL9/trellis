@@ -772,13 +772,39 @@ impl DrmRuntime {
                 .record
                 .note("one picture", took, perf::FRAME_TIME);
         }
-        if unchanged && !drawn {
-            perf.note_frame_skipped();
-            self.server.state_mut().frame_not_needed();
-        } else {
-            let _ = self.server.send_frame_callbacks();
+        match clients_after(drawn, unchanged, any_still_waiting) {
+            Clients::Draw => {
+                let _ = self.server.send_frame_callbacks();
+            }
+            Clients::DrawLater => {
+                perf.note_frame_skipped();
+                self.server.state_mut().frame_not_needed();
+            }
+            Clients::Wait => {}
         }
         self.dirty = any_still_waiting;
+    }
+}
+
+/// What the clients hear after an attempt to draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clients {
+    /// Their picture is on its way to the screen: they may draw the next one.
+    Draw,
+    /// Nothing differed, so no page flip will pace them: a little later.
+    DrawLater,
+    /// Nothing: the picture before is still on its way, and the page flip draws this one. Told
+    /// to go on now, they would draw pictures that nobody sees.
+    Wait,
+}
+
+/// `drawn`: on some output. `waiting`: some output still waits for its page flip. Neither, and
+/// not `unchanged` either, is an output that failed.
+const fn clients_after(drawn: bool, unchanged: bool, waiting: bool) -> Clients {
+    match (drawn, unchanged, waiting) {
+        (true, ..) | (false, false, false) => Clients::Draw,
+        (false, true, _) => Clients::DrawLater,
+        (false, false, true) => Clients::Wait,
     }
 }
 
@@ -1789,6 +1815,18 @@ fn run_until_exit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_draws_ahead_of_a_picture_still_on_its_way() {
+        assert_eq!(clients_after(false, false, true), Clients::Wait);
+        assert_eq!(clients_after(false, true, false), Clients::DrawLater);
+        // With two screens: one that took a picture paces the clients.
+        assert_eq!(clients_after(true, false, true), Clients::Draw);
+        assert_eq!(clients_after(true, true, false), Clients::Draw);
+        assert_eq!(clients_after(false, true, true), Clients::DrawLater);
+        // A failed picture stops nobody.
+        assert_eq!(clients_after(false, false, false), Clients::Draw);
+    }
 
     #[test]
     fn vt_switch_chord_requires_exact_ctrl_alt_f1_to_f12() {
