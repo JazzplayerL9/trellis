@@ -18,7 +18,7 @@ use trellis_proto::ai_voice_config::AiVoiceConfig;
 use trellis_proto::ai_workflow_config::AiWorkflowConfig;
 use trellis_proto::{ActionGroup, AiActionsConfig, TrellisConfig};
 
-use trellis_proto::config::AiConfig;
+use trellis_proto::config::{AiConfig, AiProvider};
 
 use super::app::App;
 
@@ -37,6 +37,8 @@ pub(super) struct Settings {
     pub(super) broken: bool,
     /// Web lookups are on (`[ai.web] search`).
     pub(super) web: bool,
+    /// A provider that may be asked is on another computer.
+    pub(super) online: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +54,7 @@ impl Default for Settings {
             idle_minutes: AiConfig::default().idle_minutes,
             broken: true,
             web: false,
+            online: true,
         }
     }
 }
@@ -86,6 +89,7 @@ impl Settings {
             idle_minutes: config.ai.idle_minutes,
             broken: false,
             web: config.ai.web.is_on(),
+            online: config.ai.providers.iter().any(|p| *p != AiProvider::Local),
         })
     }
 

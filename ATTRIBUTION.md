@@ -363,7 +363,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of `memory/mod.rs`, `memory/se
 | **Claude Code** memory files (`CLAUDE.md`) and **Anthropic memory tool** documentation | Documentation *(behavior reference only)* | Memory as plain files the user opens in an editor, given as context and not as system instructions. |
 | **Letta / MemGPT** (arXiv 2310.08560) and **mem0** | Apache-2.0 *(behavior reference only; zero code copied)* | Merging a new fact into an older one. Not taken: self-editing memory. |
 | **Spotlighting**, Hines et al. (arXiv 2403.14720); **CaMeL**, Debenedetti et al. (arXiv 2503.18813); S. Willison, "The lethal trifecta" (2025) | Papers / blog post | Marking memory as quoted data; putting the rule in code around the model, with labels set by code. |
-| **gitleaks**, **TruffleHog**, GitHub token format documentation | MIT; AGPL-3.0 *(behavior reference only; zero code copied)*; documentation | Well-known token prefixes and the keyword-plus-value and random-string checks of the secret detector. |
+| **gitleaks**, **TruffleHog**, GitHub token format documentation | MIT; AGPL-3.0 *(behavior reference only; zero code copied)*; documentation | Well-known token prefixes and the keyword-plus-value and random-string checks of the secret detector. As in GitHub push protection, a message with such a thing stops, names the kind, and goes on if the author says so (`chat/outgoing.rs`). |
 | **openat(2)** / **open(2)** man pages (`O_NOFOLLOW`, `O_DIRECTORY`), `rename(2)`, `flock(2)` | Documentation | Opening the private folder once and working beneath it without following links; write-then-rename. |
 
 ## Desktop widgets (`trellis-shell::widgets`, `trellis-rhai-host::{api,widgets,storage}`, 2026-12-23)

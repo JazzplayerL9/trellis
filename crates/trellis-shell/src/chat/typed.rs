@@ -18,6 +18,7 @@
 
 use std::collections::HashSet;
 
+use trellis_proto::secrets::looks_like_secret;
 use trellis_proto::web::MAX_LANE_TURNS;
 
 /// Most numbers remembered, and most characters of one. When there are more, no message with a
@@ -61,7 +62,8 @@ impl TypedTurns {
         let numbers: Vec<String> = tokens(message).collect();
         let repeats =
             !numbers.is_empty() && (self.full || numbers.iter().any(|n| self.shown.contains(n)));
-        let counts = typed && !repeats;
+        // Nor does a secret that the user lets the AI have: a search goes elsewhere.
+        let counts = typed && !repeats && looks_like_secret(message).is_none();
         if counts && self.own.len() + numbers.len() <= MAX_TOKENS {
             self.own.extend(numbers);
         }
@@ -119,6 +121,16 @@ mod tests {
         assert_eq!(turns.sent("six", true), ["six", "five", "four"]);
         turns.new_conversation();
         assert_eq!(turns.sent("seven", true), ["seven"]);
+    }
+
+    #[test]
+    fn a_secret_is_never_searched_for() {
+        let mut turns = TypedTurns::default();
+        assert_eq!(
+            turns.sent("my password is tulip42", true),
+            Vec::<String>::new()
+        );
+        assert_eq!(turns.sent("how warm is it", true), ["how warm is it"]);
     }
 
     #[test]

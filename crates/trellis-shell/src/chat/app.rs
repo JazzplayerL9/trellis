@@ -47,6 +47,7 @@ use super::listen::{Event, Listener};
 use super::listening::{Held, Talk, Undumpable, listener};
 use super::model::{Ask, ChatModel, Phase};
 use super::offer::Clock;
+use super::outgoing::Outgoing;
 use super::presence::Presence;
 use super::quiet::Quiet;
 use super::render::{Hit, HitArea, View, render};
@@ -216,6 +217,8 @@ pub(super) struct App {
     pub(super) talk_since: Option<Instant>,
     /// Talking without the window.
     pub(super) quiet: Quiet,
+    /// Asks before a secret goes out.
+    pub(super) outgoing: Outgoing,
 }
 
 impl App {
@@ -662,6 +665,9 @@ impl App {
             }
             return;
         }
+        if self.holds_secret() {
+            return;
+        }
         // Before the new question is there: the card belongs to the old one.
         if self.model.phase() == Phase::Idle && !self.model.editor.text().trim().is_empty() {
             if !self.thread_is_told() {
@@ -693,6 +699,24 @@ impl App {
             Ok(run) => self.run = Some(run),
             Err(why) => self.model.run_ended(&why),
         }
+    }
+
+    /// Whether the message stays here for now because it may have a secret in it. Says so.
+    fn holds_secret(&mut self) -> bool {
+        if self.model.phase() != Phase::Idle {
+            return false;
+        }
+        let text = self.model.editor.text();
+        let Some(why) = self.outgoing.hold(text, Instant::now()) else {
+            return false;
+        };
+        // As it is in the file now. A workshop chat is always with an AI elsewhere.
+        self.read_settings();
+        if !self.settings.online && self.model.workshop().is_none() {
+            return false;
+        }
+        self.say(&why);
+        true
     }
 
     /// Gives a new conversation a new token, and ends what was allowed for the old one.
@@ -1256,6 +1280,7 @@ fn connect(
         held: Held::default(),
         hold: Hold::default(),
         talk_since: None,
+        outgoing: Outgoing::default(),
         quiet: Quiet::new(Presence::new(supervisor)),
     };
     // Seats, keyboard and output scale first, so the first frame is right and gets the focus.

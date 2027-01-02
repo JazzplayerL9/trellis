@@ -678,6 +678,11 @@ A password manager that is an extension of your browser is part of the browser's
 covered. The bar may show the title of the window you are using, in pictures too. A copy that a password
 manager marks as secret cannot be pasted into the chat panel.
 
+A message that looks as if it had a password, a key or a card number in it is not sent at once: the
+chat panel says so, and `Enter` sends it all the same. It is never used for a web search. A window title
+that looks like that is left out of what the AI is told. This is a guess by the look of the words, not
+a guarantee. It does not apply where only the `local` provider may answer.
+
 ## Low battery
 
 ```toml
