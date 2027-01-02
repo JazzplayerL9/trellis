@@ -26,7 +26,7 @@ use trellis_proto::private_windows::is_private_process;
 use trellis_proto::secrets::looks_like_secret;
 
 /// Where the files of people are.
-const PERSONAL_FOLDERS: [&str; 5] = ["/home/", "/root/", "/run/media/", "/media/", "/mnt/"];
+const PERSONAL_FOLDERS: [&str; 6] = ["~/", "/home/", "/root/", "/run/media/", "/media/", "/mnt/"];
 
 /// What a path goes up to, or any other word: these come between words in a log.
 const BETWEEN: &str = "\"'`()[]{}<>,;=|";
@@ -37,7 +37,13 @@ const KINDS_OF_FILES: [&str; 14] = [
 ];
 
 /// Last parts of names of computers, apart from countries.
-const NETWORKS: [&str; 20] = [
+const NETWORKS: [&str; 26] = [
+    "box",
+    "corp",
+    "example",
+    "intranet",
+    "private",
+    "test",
     "app",
     "arpa",
     "biz",
@@ -59,6 +65,40 @@ const NETWORKS: [&str; 20] = [
     "org",
     "xyz",
 ];
+
+/// What a line has in it that is better left out, in lower case: words for secrets, whatever comes
+/// after them, and for wireless networks, whose names can be anything.
+const TELLING: [&str; 16] = [
+    "authorization",
+    "cookie",
+    "passw",
+    "psk",
+    "secret",
+    "token",
+    "credential",
+    "apikey",
+    "api_key",
+    "ssid",
+    "wifi",
+    "wi-fi",
+    "wlan",
+    "to network",
+    "network '",
+    "connection '",
+];
+
+/// After these comes the name of a computer, whatever its last part is.
+const BEFORE_HOSTS: [&str; 6] = [
+    "resolve ",
+    "connect to ",
+    "connecting to ",
+    "host ",
+    "server ",
+    "lookup ",
+];
+
+/// Fewest characters of a line of a key: those of base64, in one piece.
+const KEY_LINE: usize = 40;
 
 /// Shortest name that is looked for: a shorter one is part of too much else.
 const SHORTEST_NAME: usize = 3;
@@ -129,44 +169,65 @@ impl Masks {
     /// `line` without what is personal, or `None` if it is better left out.
     #[must_use]
     pub fn mask(&self, line: &str) -> Option<String> {
-        let lower = line.to_ascii_lowercase();
-        let of_private = |word: &str| !word.is_empty() && is_private_process(word, &self.private);
-        let parts = |c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
-        if looks_like_secret(line).is_some()
-            || lower.contains("ssid")
-            || lower.split(parts).any(of_private)
-            || lower.split(|c: char| !c.is_alphanumeric()).any(of_private)
-        {
+        if self.must_stay(line) {
             return None;
         }
+        // Other ways to write the home folder.
+        let line = ["${HOME}", "$HOME", "%h"]
+            .iter()
+            .fold(line.to_owned(), |line, home| line.replace(home, "~"));
         let mut masked = String::with_capacity(line.len());
-        let mut rest = line;
+        let mut rest = line.as_str();
         while let Some(first) = rest.chars().next() {
             if first.is_whitespace() || BETWEEN.contains(first) {
                 masked.push(first);
                 rest = rest.get(first.len_utf8()..).unwrap_or_default();
                 continue;
             }
-            let (word, after) = self.replaced(rest, masked.chars().next_back());
+            let (word, after) = self.replaced(rest, &masked)?;
             masked.push_str(&word);
             rest = after;
         }
         Some(masked)
     }
 
+    /// Whether nothing of `text`, one line or several, may be told.
+    #[must_use]
+    pub fn must_stay(&self, text: &str) -> bool {
+        let lower = text.to_ascii_lowercase();
+        let of_private = |word: &str| !word.is_empty() && is_private_process(word, &self.private);
+        let parts = |c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        // Logs glue them to other things: `{"id":"..."}`.
+        let between = |c: char| BETWEEN.contains(c) || c == ':';
+        let apart: String = text
+            .chars()
+            .map(|c| if between(c) { ' ' } else { c })
+            .collect();
+        looks_like_secret(text).is_some()
+            || looks_like_secret(&apart).is_some()
+            || text.split(|c: char| !is_base64(c)).any(is_key_line)
+            || TELLING.iter().any(|word| lower.contains(word))
+            || lower.split(parts).any(of_private)
+            || lower.split(|c: char| !c.is_alphanumeric()).any(of_private)
+    }
+
+    /// Whether the program called `name` is one that nothing is told of.
+    #[must_use]
+    pub fn is_private(&self, name: &str) -> bool {
+        is_private_process(name, &self.private)
+    }
+
     /// What stands for the word `rest` begins with, and what comes after it. `before` is the
-    /// character in front of it.
-    fn replaced<'a>(&self, rest: &'a str, before: Option<char>) -> (String, &'a str) {
+    /// line up to there. `None` if it cannot be told where something personal ends.
+    fn replaced<'a>(&self, rest: &'a str, before: &str) -> Option<(String, &'a str)> {
         let up_to = |end: fn(char) -> bool| rest.split_at(rest.find(end).unwrap_or(rest.len()));
-        let (spaced, after_spaced) = up_to(char::is_whitespace);
+        let (_, after_spaced) = up_to(char::is_whitespace);
         let (word, after) = up_to(|c| c.is_whitespace() || BETWEEN.contains(c));
         if let Some(at) = word.find("://") {
             // With all that is asked there, which has signs of its own in it.
             let scheme = word.get(..at).unwrap_or_default();
-            return (
-                format!("{}://<address>", self.without_names(scheme)),
-                after_spaced,
-            );
+            let scheme = self.without_names(scheme);
+            return Some((format!("{scheme}://<address>"), after_spaced));
         }
         let personal = PERSONAL_FOLDERS
             .into_iter()
@@ -180,22 +241,25 @@ impl Masks {
             .min();
         if let Some(at) = personal {
             let front = self.without_names(word.get(..at).unwrap_or_default());
-            // In quotation marks it may have spaces, and the quotation mark ends it.
+            // It may have spaces: the quotation mark ends it, or the colon before what went wrong.
             let quoted = before
+                .chars()
+                .next_back()
                 .filter(|quote| matches!(quote, '"' | '\'' | '`'))
                 .and_then(|quote| rest.find(quote));
-            let after = quoted.map_or(after_spaced, |end| rest.get(end..).unwrap_or_default());
-            let colon = if quoted.is_none() && spaced.ends_with(':') {
-                ":"
-            } else {
-                ""
+            let after = match quoted.or_else(|| rest.find(": ")) {
+                Some(end) => rest.get(end..)?,
+                None if after_spaced.contains('/') => return None,
+                None => after_spaced,
             };
-            return (format!("{front}~/...{colon}"), after);
+            return Some((format!("{front}~/..."), after));
         }
         let bare = word.trim_end_matches(['.', ':', '!', '?']);
         let end = word.get(bare.len()..).unwrap_or_default();
-        if is_address(bare) {
-            return (format!("<address>{end}"), after);
+        let before = before.to_ascii_lowercase();
+        let called = BEFORE_HOSTS.iter().any(|word| before.ends_with(word));
+        if is_address(bare) || (called && bare.contains('.') && !bare.starts_with('/')) {
+            return Some((format!("<address>{end}"), after));
         }
         let id = |part: &str| {
             if is_id(part) {
@@ -211,7 +275,7 @@ impl Masks {
             masked.push_str(&id(whole));
             masked.push_str(part.get(whole.len()..).unwrap_or_default());
         }
-        (self.without_names(&masked) + end, after)
+        Some((self.without_names(&masked) + end, after))
     }
 
     /// `text` with `<name>` for each name that stands there as a word of its own.
@@ -239,6 +303,18 @@ impl Masks {
         }
         text
     }
+}
+
+const fn is_base64(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '/')
+}
+
+/// Whether `word` could be a line of a key: a path of that length has other signs in it.
+fn is_key_line(word: &str) -> bool {
+    word.len() >= KEY_LINE
+        && word.bytes().any(|b| b.is_ascii_uppercase())
+        && word.bytes().any(|b| b.is_ascii_lowercase())
+        && word.bytes().any(|b| b.is_ascii_digit())
 }
 
 /// Whether `word` says where something is on a network, or is the number of a network device. It
@@ -353,6 +429,14 @@ mod tests {
                 "cannot open '/home/robin/My Taxes/a b.ods': gone",
                 "cannot open '~/...': gone",
             ),
+            (
+                "open /home/robin/My Taxes/a b.ods: gone",
+                "open ~/...: gone",
+            ),
+            ("open ~/Taxes/a.ods failed", "open ~/... failed"),
+            ("open ${HOME}/a and not $HOME", "open ~/... and not ~/..."),
+            ("cannot resolve nas.fritz.box", "cannot resolve <address>"),
+            ("connect to mail.acme.health:993", "connect to <address>"),
             ("dir=/data/people/robin, next", "dir=~/... next"),
             ("home is /data/people/robin", "home is ~/..."),
             (
@@ -364,7 +448,7 @@ mod tests {
                 "GET https://<address> failed",
             ),
             (
-                "connect to 192.168.1.20:443 and fe80::1%wlan0",
+                "connect to 192.168.1.20:443 and fe80::1%eth0",
                 "connect to <address> and <address>",
             ),
             ("[2001:db8::7]:53: refused", "[<address>]:53: refused"),
@@ -419,6 +503,16 @@ mod tests {
             "the password is hunter2",
             "token ghp_abcdefghijklmnopqrstuvwx",
             "Failed password for robin",
+            r#"{"id":"ghp_R8kQz2LmVx9TbN4cWd7YpHs1JfGa3EuKoI5t"}"#,
+            "x:ghp_R8kQz2LmVx9TbN4cWd7YpHs1JfGa3EuKoI5t sent",
+            r#""refreshToken":"1//0gAbCdEfGhIjKlMnOpQrStUvWxYz0123456789""#,
+            "UvImZaYMEtKJGF2VDuiBNgkWb2sRPReNbA/TkB/yOaGglfIPk5VlDPk4C47bIkprJIoekk",
+            "Authorization: Basic cm9iaW46aHVudGVyMg==",
+            "Set-Cookie: SID=g.a000abcdefghijklmnop; Path=/",
+            "env: PGPASSWORD=hunter2",
+            "psk=\"correct horse battery\"",
+            "policy: set 'Our House' (wlan0) as default",
+            "copy /home/robin/My Taxes to /srv/all",
             "wlan0: associated, SSID 'Our House'",
             "keepassxc: database /x/y.kdbx opened",
             "started (keepassxc) again",

@@ -30,6 +30,14 @@ const MOST: usize = MAX_LINES - 1;
 /// Lines of a log that are read. More than are shown, as some may be left out.
 const READ: &str = "60";
 
+/// Most characters of a line that are looked at; fewer are shown.
+const LOOKED_AT: usize = 400;
+
+/// Mounts that every system has. The names of others are those of folders and drives.
+const USUAL_MOUNTS: [&str; 8] = [
+    "-", "boot", "boot-efi", "efi", "home", "tmp", "var", "var-log",
+];
+
 /// Most lines of a log that are shown: the first line says what they are, the last how many were
 /// left out.
 const MOST_LINES: usize = MAX_LINES - 2;
@@ -113,7 +121,7 @@ impl ServiceReader {
             format!("--unit={}", service.unit)
         };
         let mut arguments = vec!["--lines", READ, "--output=json", "--no-pager", "--quiet"];
-        arguments.extend(["--output-fields=MESSAGE", &unit]);
+        arguments.extend(["--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_COMM", &unit]);
         let Some(text) = run(&self.journalctl, &arguments).await else {
             return Reading::default();
         };
@@ -172,6 +180,10 @@ fn list(all: &[(Failed, bool)], now: u64, masks: &Masks) -> Reading {
             (Some((name, _)), Some((_, kind))) => format!("{name}@.{kind}"),
             _ => one.unit.clone(),
         };
+        // Names of private programs stand anywhere in it: app-org.keepassxc.KeePassXC@autostart.
+        let Some(name) = shown_name(&name, masks) else {
+            continue;
+        };
         let known = kinds
             .iter_mut()
             .find(|(other, _, of_user, _)| *other == name && of_user == users);
@@ -180,13 +192,16 @@ fn list(all: &[(Failed, bool)], now: u64, masks: &Masks) -> Reading {
             None => kinds.push((name, one, *users, 1)),
         }
     }
+    if kinds.is_empty() {
+        return Reading {
+            lines: vec!["No service that can be told has failed".to_owned()],
+            ..Reading::default()
+        };
+    }
     let mut reading = Reading::default();
     let more = kinds.len().saturating_sub(MOST);
     for (number, (name, one, users, count)) in kinds.iter().take(MOST).enumerate() {
-        let shown = short(
-            &masks.mask(name).unwrap_or_else(|| "<name>".to_owned()),
-            MAX_LINE_BYTES / 2,
-        );
+        let shown = short(name, MAX_LINE_BYTES / 2);
         let times = match count {
             1 => String::new(),
             _ => format!(", {count} of them"),
@@ -213,11 +228,32 @@ fn list(all: &[(Failed, bool)], now: u64, masks: &Masks) -> Reading {
     reading
 }
 
+/// What the unit `name` is called on the card. `None` if nothing may be told of it.
+fn shown_name(name: &str, masks: &Masks) -> Option<String> {
+    let masked = masks.mask(name)?;
+    let (what, kind) = name.rsplit_once('.')?;
+    let of_disks = matches!(kind, "mount" | "automount" | "swap" | "device");
+    if of_disks && !USUAL_MOUNTS.contains(&what) {
+        return Some(format!("<a {kind}>"));
+    }
+    Some(masked)
+}
+
+/// Whether the program that wrote `entry` is a private one.
+fn is_of_private(entry: &Value, masks: &Masks) -> bool {
+    ["SYSLOG_IDENTIFIER", "_COMM"].iter().any(|field| {
+        let name = entry.get(field).and_then(Value::as_str);
+        name.is_some_and(|name| masks.is_private(name))
+    })
+}
+
 /// The card's lines from what `journalctl` printed.
 fn excerpt(json: &str, shown: &str, masks: &Masks) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut left_out = 0_usize;
     let mut last: Option<(String, usize)> = None;
+    // A key that is printed line by line makes as many entries.
+    let mut in_key = false;
     for entry in json.lines() {
         let Ok(entry) = serde_json::from_str::<Value>(entry) else {
             continue;
@@ -227,13 +263,24 @@ fn excerpt(json: &str, shown: &str, masks: &Masks) -> Vec<String> {
             left_out += 1;
             continue;
         };
+        let (begins, ends) = (message.contains("-----BEGIN"), message.contains("-----END"));
+        if ends && !begins && !in_key {
+            // It began before what was read.
+            left_out += lines.len();
+            lines.clear();
+            last = None;
+        }
+        let of_key = in_key || begins || ends;
+        in_key = (in_key || begins) && !ends;
         // A secret can go over several lines.
-        if masks.mask(&message.replace('\n', " ")).is_none() {
+        let whole = message.replace('\n', " ");
+        if of_key || is_of_private(&entry, masks) || masks.must_stay(&whole) {
             left_out += 1;
             continue;
         }
         for line in message.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let Some(line) = masks.mask(line) else {
+            let line: String = line.chars().take(LOOKED_AT).collect();
+            let Some(line) = masks.mask(&line) else {
                 left_out += 1;
                 continue;
             };
@@ -268,9 +315,11 @@ fn excerpt(json: &str, shown: &str, masks: &Masks) -> Vec<String> {
     all
 }
 
-/// `text` in printable ASCII and at most `room` bytes.
+/// `text` in printable ASCII and at most `room` bytes. No row of spaces stays: on the card the rest
+/// could look like a line of its own.
 fn short(text: &str, room: usize) -> String {
     let fits = |c: char| if matches!(c, ' '..='~') { c } else { '?' };
+    let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let text: String = text.chars().map(fits).collect();
     if text.len() <= room {
         return text.trim_end().to_owned();
@@ -339,6 +388,61 @@ mod tests {
         );
         let none = list(&[], 1000, &Masks::default());
         assert_eq!(none.lines, ["No service has failed"]);
+    }
+
+    #[test]
+    fn no_log_of_a_private_program_can_be_asked_for() {
+        let named = |unit: &str| {
+            let unit = failed(&format!("Id={unit}\nResult=exit-code\n"));
+            let all: Vec<_> = unit.into_iter().map(|one| (one, true)).collect();
+            list(&all, 1000, &Masks::default())
+        };
+        for unit in [
+            "app-org.keepassxc.KeePassXC@autostart.service",
+            "app-flatpak-org.keepassxc.KeePassXC-4242.scope",
+            "app-bitwarden-9f3c.scope",
+            "dbus-:1.2-org.freedesktop.secrets@0.service",
+        ] {
+            let reading = named(unit);
+            assert!(reading.services.is_empty(), "{unit}: {reading:?}");
+            assert_eq!(reading.lines, ["No service that can be told has failed"]);
+        }
+        let reading = named(r"run-media-robin-Tax\x20Backup.mount");
+        assert!(
+            reading
+                .lines
+                .iter()
+                .all(|line| line.starts_with("1: <a mount>: ")),
+            "{reading:?}"
+        );
+        let entry = r#"{"MESSAGE":"Entry 'Bank' was modified","_COMM":"keepassxc"}"#;
+        let lines = excerpt(entry, "sync.service", &Masks::default());
+        assert!(!lines.join("\n").contains("Bank"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_key_printed_line_by_line_is_left_out_to_its_end() {
+        let told = |messages: &[&str]| {
+            let log = messages.iter();
+            let log = log.map(|text| serde_json::json!({ "MESSAGE": text }).to_string());
+            let log: Vec<String> = log.collect();
+            excerpt(&log.join("\n"), "x.service", &Masks::default()).join("\n")
+        };
+        let text = told(&[
+            "one",
+            "-----BEGIN KEY-----",
+            "short",
+            "-----END KEY-----",
+            "two",
+        ]);
+        assert!(
+            text.contains("one") && text.contains("two") && !text.contains("short"),
+            "{text}"
+        );
+        let text = told(&["short", "-----END KEY-----", "two"]);
+        assert!(text.contains("two") && !text.contains("short"), "{text}");
+        let text = told(&["a        b"]);
+        assert!(text.ends_with("a b"), "{text}");
     }
 
     #[test]
