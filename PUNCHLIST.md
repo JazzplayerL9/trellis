@@ -29,8 +29,11 @@ Running today: readings for widgets (disk room, busiest programs), password mana
 the screen, a paste marked as a password refused.
 
 - [ ] **What is left from the security review of scenes is fixed** · M · partly: the card before the AI starts a scene is on `dev`; missing: see the plan · blocks every AI item under Scenes
-- [ ] **Failed services, log lines, devices and network state**, with names and addresses masked, each on a card · M · review
-- [ ] **The remaining hard lines**: places that are never readable, enforced by the kernel; a check of what leaves; tests that try each line from the AI's side · M · review · partly: the AI's programs start behind a shield (`trellis_sandbox::shield`, branch `packages`, which is now used for this), tried with the real programs, in review; missing: workshop chats, the check of what leaves
+- [ ] **Devices and network state**, without names and addresses, on a card · S · review · partly: failed services and their logs are on `dev`, reviewed; devices are written, on branch `zones`, review to come
+- [ ] **A check of what leaves the computer** · S · partly: written, on branch `zones`, reviewed once and corrected: a message that looks as if it had a secret in it needs a second Enter right after the warning, window titles like that are left out. Pictures and what tools return are not looked at, and it is a guess by the look of words
+- [ ] **A shield for workshop chats too** · S · review · partly: written, on branch `zones`: Claude Code is shielded, the user's own servers run outside and are reached through a relay. Missing: a try with the real CAD program
+- [ ] **`agy` writes only where it needs to** · S · review
+- [ ] **A sign-in of its own for the AI**, so that its programs need not reach the folder of the user's own Claude or Gemini program · M · review
 - [ ] **Release of system access**: final review of all of it; afterwards a quiet mark in the bar when something needs attention, before the user asks · S · needs all of the above
 
 ## Defects in daily use
@@ -42,14 +45,10 @@ the screen, a paste marked as a password refused.
 - [ ] **Short hitches while a large window changes**: copying a full-screen picture takes 5 ms, now and then up to 37 ms · M · partly: the conversion is faster; missing: leave the order of the colours to the graphics card, find the 37 ms · [plans/performance.md](plans/performance.md)
 - [ ] **Processor use at rest is 2.4 % of one core, the goal is 2 %.** The rest is the fixed cost of each frame, so it needs fewer frames · M · [plans/loop.md](plans/loop.md)
 - [ ] **Resizing is not smooth with slow programs** (the border should follow the pointer, the picture catches up) · M · to be designed
-- [ ] **Settings that are accepted but do nothing**: keyboard layout, three-finger swipe, hiding the bar. Each should work or be refused with a reason · S each; the keyboard layout is part of "Keyboard layouts" below · partly: focus policy and pointer warp are done
-- [ ] **The AI may say a new widget is covered by windows when it is not** · S · a fix was begun; not found in the history
 - [ ] **A browser started from a kept terminal could lose its sign-ins, and so could a switch to another desktop** · M · partly: terminals pass the session's environment on, and the launcher finds the password store; missing: one setting for the store, a warning when it is locked, the same for programs started by scenes and reloads · review · [plans/switching-desktops.md](plans/switching-desktops.md)
 - [ ] **Some dialogs are drawn about 20 pixels cut off at the right and bottom** · S · cause not known
-- [ ] **The note popup has no key repeat and no paste** · S
 - [ ] **Menus do not follow a window while it animates; click order between floating windows of the two kinds can differ from what is drawn** · S
 - [ ] **A dark screen with stay-awake on: windows keep the keyboard focus**, so programs may think somebody is there · S · read how others do it; games and videos may pause
-- [ ] **If the AI program is ended while a provider is still starting, that provider can be left running** · S
 - [ ] **Tests that crash on purpose leave lines in the developer's journal** · S · partly: core dumps are gone
 
 ## Release packages (asked for 2027-01-01)
@@ -64,14 +63,11 @@ and Arch (`.pkg.tar.zst`), installs each on a clean system, and publishes them. 
 ## Next, in the agreed order
 
 ### 1. Smarter layouts ([plans/layouts-with-memory.md](plans/layouts-with-memory.md))
-In `dev`: a tree layout that remembers its shape, also over a reload, with dragging and outlines.
+In `dev`: a tree layout that remembers its shape, also over a reload and in a scene, with dragging, outlines and keys.
 
-- [ ] **Commands and keys for the tree**: flip, swap, rotate, choose the side for the next window · S · partly: "make equal" and the main border exist · keys chosen in [plans/shortcuts.md](plans/shortcuts.md)
-- [ ] **A scene keeps the shape of a tree**, at start and at save · S
-- [ ] **Touchpad gestures**: three fingers change the workspace · S · makes the swipe setting work
-- [ ] **Zones**: named sets of areas, windows are dropped into them · M
-- [ ] **An editor for zones** on the screen · M · needs zones
-- [ ] **Layout scripts can remember, resize and take commands** · M
+- [ ] **Zones and layout scripts with a memory reach `dev`** · S · written, on branch `zones`: each file of zones is a layout of its own; scripts remember, resize and take commands
+- [ ] **An editor for zones** on the screen; it also lets borders between zones be dragged and respects the least size of windows · M · needs zones
+- [ ] **The picture follows the fingers** when three of them change the workspace · M · partly: they change it once they lift
 
 ### 2. Scenes, second half ([plans/scenes.md](plans/scenes.md))
 In `dev`: start by command, launcher, shortcut or the AI; save what is open; projects with files, folders, pages and notes.
@@ -120,7 +116,7 @@ In `dev`: a small settings window with pages for voices and look.
 - [ ] **A workspace number that blinks when a window there wants attention** · M · partly: the colour exists; missing: blinking, and the sources (X11, notifications, terminal bell)
 - [ ] **Several monitors**: extend instead of copy, own workspaces per screen, remembered sets, a settings page · L · review of lock on every screen · [plans/monitors.md](plans/monitors.md)
 - [ ] **Changeable shortcuts and another main key** · L · partly: one table and the list exist · [plans/shortcuts.md](plans/shortcuts.md)
-- [ ] **Keyboard layouts**: from the system at first start, several, a badge in the bar · M · [plans/shortcuts.md](plans/shortcuts.md)
+- [ ] **Keyboard layouts, the rest**: a badge in the bar that shows the layout in use, and switching by a click · S · partly: taken from the system or the settings, several at once, shortcuts follow the letters · [plans/shortcuts.md](plans/shortcuts.md)
 - [ ] **Touch screen and pen** · M · [plans/wayland.md](plans/wayland.md)
 - [ ] **Screen sharing and screen recording** · L
 - [ ] **Small protocol gaps**: file dialogs that belong to their program, modal dialogs, bell, window icons, shortcuts passed to virtual machines · S each · [plans/wayland.md](plans/wayland.md)
@@ -148,7 +144,7 @@ In `dev`: a small settings window with pages for voices and look.
 
 ## Waiting for the owner
 
-- [ ] **Try what is new on `dev` (`e15e5d3`) after the next reload:** three windows in the tree layout come back where they were; the layout menu closes with `Super` + number; the first scene the AI starts shows a card; the AI ends a program that hangs, with a card, and a second one for force; `Super+Shift+E` asks first; "why did it stutter just now?" shows a card; a fullscreen window stays so over a second reload; windows that do not come back are named. Then `dev` goes to `main` if it is good · S
+- [ ] **Try what is new on `dev` (`c7bbdea`) after the next reload:** three windows in the tree layout come back where they were; the layout menu closes with `Super` + number; the first scene the AI starts shows a card; the AI ends a program that hangs, with a card, and a second one for force; `Super+Shift+E` asks first; "why did it stutter just now?" shows a card; a fullscreen window stays so over a second reload; windows that do not come back are named; in the tree layout `Super+Ctrl+T` and `Super+Alt` + arrows; a scene saved with a tree starts with the same tree; "which services have failed?" shows a card. Then `dev` goes to `main` if it is good · S
 
 Tests on hardware:
 - [ ] The shape of a tree over a reload, with several browser windows open
@@ -164,7 +160,6 @@ Tests on hardware:
 
 Decisions:
 - [ ] `dev` to `main`: agreed, once the next version has been tried on hardware
-- [ ] Zones: where windows go when there are more than zones ([plan](plans/layouts-with-memory.md), section 7)
 - [ ] Pieces: the version tag and publishing, once installing is one step
 - [ ] AI and data: which search provider, and later a calendar ([plan](plans/ai-data-safety.md), section 9). Folders: `~/Projects` and `~/TrellisWorkspace`
 

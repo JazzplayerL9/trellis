@@ -357,6 +357,10 @@ than 100 x 50 or its windows' least size. The editor is a full-screen overlay: e
 Layout" with three ready-made sets (two columns, three columns, one left and two right).
 Which key starts such a drag was not read (it is outside `src/tiles`).
 
+> **Built 2027-01-02, simpler than below:** each file is a layout of its own, in the folder of the
+> layout scripts (`~/.config/trellis/layouts/<id>.toml`), so there is no "set" in the memory and no
+> separate setting. Windows beyond the number of zones share the zone of the focused window.
+
 ### Format
 One file per set, `~/.config/trellis/zones/<id>.toml`; the user's own, like scenes and layout
 scripts. Plain rectangles in percent of the work area, so a person, a script or the AI can
