@@ -163,6 +163,7 @@ outer_gap_px = 10               # 0 to 128
 enable_window_swallowing = true # an app started in a terminal takes the terminal's place
 group_new_windows = true         # a new window opened from a group becomes a tab of it
 new_window = "end"              # where a new tiled window goes: "end", "master" or "after_focused"
+warp_pointer = false            # true: the pointer moves to a window you choose with a key
 
 [tiling.tag_layouts]            # other layouts for single tags, 1 to 9
 3 = "monocle"
@@ -884,9 +885,10 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
 - **How busy the computer is.** `system` lets the AI ask why the computer is slow. Trellis reads
-  the figures (processor, memory, disk, how long programs wait) or the list of the busiest and
-  hanging programs, and a card shows you the exact text. The AI gets it only if you agree: to
-  the list each time, to the figures once or for the rest of the chat. What a cloud provider's AI
+  the figures (processor, memory, disk, how long programs wait) the list of the busiest and
+  hanging programs, or the last times at which programs were held up and which were busy then
+  (kept in memory only, and not in Privacy Blackout), and a card shows you the exact text. The AI gets it only if you agree: to
+  programs each time, to the figures once or for the rest of the chat. What a cloud provider's AI
   is told leaves your computer. The list has the programs' names and no command lines, folders or
   window titles. It leaves out password managers, and programs in `[privacy] private_windows`
   whose process is named like the last part of the `app_id`.
@@ -1399,8 +1401,6 @@ These keys are accepted, but nothing uses them:
 | :-- | :-- |
 | `input.xkb_layout` | The keyboard layout comes from the `XKB_DEFAULT_*` environment variables, else US. Trellis's own key bindings always use US key positions. |
 | `input.three_finger_tag_swipe` | There are no touchpad gestures. |
-| `tiling.focus_policy` | Use `input.focus_follows_mouse`. |
-| `tiling.warp_pointer` | The pointer never moves by itself. |
 
 ## Diagnostics
 

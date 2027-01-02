@@ -270,6 +270,7 @@ fn a_reload_keeps_the_layout_and_the_places() -> TestResult {
         tag_mask: window.tag_mask,
         floating: window.floating,
         place: window.place,
+        fullscreen: window.fullscreen,
         share: window.share,
         tab: window.tab,
         focused: window.focused,
@@ -304,6 +305,49 @@ fn a_reload_keeps_the_layout_and_the_places() -> TestResult {
     expect_at(&scene, "back", tile, "tiled")?;
     layout(&mut scene, 'f')?;
     expect_at(&scene, "back", place, "floating again")
+}
+
+#[test]
+fn a_window_that_covered_the_screen_does_so_after_a_reload() -> TestResult {
+    for hidden in [false, true] {
+        let mut scene = start("cover-save")?;
+        let other = scene.open("other")?;
+        scene.answer(&other, RED)?;
+        let win = scene.open("cover")?;
+        scene.answer(&win, BLUE)?;
+        chord(
+            &mut scene,
+            KeyModifiers::SUPER_SHIFT,
+            KeySymbol::Letter('f'),
+        )?;
+        let covered = scene.geometry("cover")?;
+        if hidden {
+            chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Digit(2))?;
+        }
+        let loaded = scene.server()?.build_reload_checkpoint();
+        let kept: Vec<_> = loaded.apps.iter().map(|app| app.fullscreen).collect();
+        check(kept == [false, true], format!("saved {kept:?}"))?;
+        drop(scene);
+
+        let mut scene = start("cover-load")?;
+        scene.server()?.apply_reload_checkpoint(&loaded);
+        // The one that covers comes first, and the other must not uncover it.
+        let win = scene.open("cover")?;
+        scene.answer(&win, BLUE)?;
+        let other = scene.open("other")?;
+        scene.answer(&other, RED)?;
+        if hidden {
+            chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Digit(1))?;
+        }
+        expect_at(&scene, "cover", covered, "after the reload")?;
+        chord(
+            &mut scene,
+            KeyModifiers::SUPER_SHIFT,
+            KeySymbol::Letter('f'),
+        )?;
+        check(scene.geometry("cover")? != covered, "it can be left")?;
+    }
+    Ok(())
 }
 
 #[test]

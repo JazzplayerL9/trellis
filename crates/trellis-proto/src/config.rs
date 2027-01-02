@@ -716,10 +716,10 @@ pub struct TilingConfig {
     pub inner_gap_px: u16,
     /// Outer gap between tiled windows and output edges in logical pixels (`0..=128`).
     pub outer_gap_px: u16,
-    /// Focus activation policy. Not used yet: see [`InputConfig::focus_follows_mouse`].
+    /// Only its default is accepted: [`InputConfig::focus_follows_mouse`] is the switch.
     pub focus_policy: FocusPolicy,
-    /// Whether keyboard focus navigation warps the pointer to the target window center. Not used
-    /// yet.
+    /// Whether the pointer moves to the middle of a window that was chosen with a key, unless
+    /// it is over that window already.
     pub warp_pointer: bool,
     /// Whether GUI applications launched from a terminal temporarily swallow that terminal tile.
     pub enable_window_swallowing: bool,
@@ -774,6 +774,14 @@ impl TilingConfig {
     /// # Errors
     /// Returns [`ProtoError::Validation`] if any tiling parameter falls outside safe bounds.
     pub fn validate(&self) -> Result<(), ProtoError> {
+        if self.focus_policy != FocusPolicy::FocusFollowsMouse {
+            return Err(ProtoError::Validation {
+                field: "tiling.focus_policy".to_owned(),
+                reason: "to focus windows by click only, set `focus_follows_mouse = false` under \
+                         `[input]` and take this line out"
+                    .to_owned(),
+            });
+        }
         if !self.mfact.is_finite() || self.mfact < MIN_MFACT || self.mfact > MAX_MFACT {
             return Err(ProtoError::Validation {
                 field: "tiling.mfact".to_owned(),
@@ -2553,6 +2561,18 @@ mod tests {
             Err(ProtoError::TomlParse(_))
         ));
         Ok(())
+    }
+
+    #[test]
+    fn a_focus_policy_that_would_do_nothing_is_refused() {
+        let refused =
+            TrellisConfig::parse_and_validate("[tiling]\nfocus_policy = \"click_to_focus\"\n");
+        assert!(
+            matches!(refused, Err(ProtoError::Validation { reason, .. }) if reason.contains("focus_follows_mouse"))
+        );
+        let kept =
+            TrellisConfig::parse_and_validate("[tiling]\nfocus_policy = \"focus_follows_mouse\"\n");
+        assert!(kept.is_ok(), "files written before still work");
     }
 
     #[test]

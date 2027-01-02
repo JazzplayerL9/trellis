@@ -773,6 +773,8 @@ Each is described in the `//!` docs of its module. No code was copied.
 | **sway** (`sway/desktop/xwayland.c`) and **dwl** | MIT; GPL-3.0 *(behaviour only; zero code copied)* | `wayland_headless::x11_menus`: an X11 menu goes in front of the others when it opens. |
 | **sway** | MIT *(behaviour only; zero code copied)* | `layer_shell::tray_menu` in the shell: the bar's menus close when another workspace comes into view, as sway closes open menus when its focus moves. |
 | **i3** (`i3-sensible-terminal`, 098a025, by Han Boetes) | public domain *(behaviour only; zero code copied)* | `trellis_proto::terminals`: `$TERMINAL` comes first, then the first installed one of a list. |
+| **systemd-oomd**, **atop** | LGPL-2.1-or-later, GPL-2.0-or-later *(behaviour only, from their documentation; zero code copied)* | `trellis_supervisor::stalls`: deciding by the kernel's pressure figures; keeping what was busy at the time. |
+| **sway** (`cursor_warp_to_container`) | MIT *(behaviour only; zero code copied)* | `wayland_headless::window_keys`: the pointer goes to the middle of a window chosen with a key, unless it is over it. |
 | **sway** (`config.in`, `swaynag`) | MIT *(behaviour only; zero code copied)* | `wayland_headless::power_menu`: `Super+Shift+E` asks before it logs out. |
 | **Anvil** and **niri** | MIT; GPL-3.0-or-later *(behaviour only; zero code copied)* | `wayland_headless::popup_place`: the screen is the room a menu is fitted into. Smithay computes the place, in the order xdg-shell sets. |
 | **KDE** and **GNOME** session saving, **i3** (`i3-save-tree`) | GPL; BSD-3-Clause *(behaviour only; zero code copied)* | `scenes::save`: read and compared, for making a scene of what is open. |

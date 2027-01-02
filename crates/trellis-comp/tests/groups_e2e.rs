@@ -338,6 +338,7 @@ fn saved_app(core: &CompositorCore, slot_index: usize, id: u64) -> Option<SavedG
         tag_mask: window.tag_mask,
         floating: false,
         place: None,
+        fullscreen: false,
         share: core.tile_share(id),
         tab: core.saved_tab(id),
         focused: core.focused_window_id() == Some(id),

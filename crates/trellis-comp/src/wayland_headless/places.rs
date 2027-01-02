@@ -4,10 +4,15 @@
 //! one, and several windows of one program come from a single process. So every place is here
 //! once, whatever it is found by: who takes it takes it from all of them, and no two windows
 //! get the same.
+//!
+//! A place nobody came for in time is kept as missing until [`Places::take_missing`], so that the
+//! user is told and does not have to find out by looking.
 
 use std::time::Instant;
 
 use trellis_proto::Rect;
+
+use crate::tags::TagMask;
 
 use crate::workspace::SavedTab;
 
@@ -19,12 +24,12 @@ pub(super) struct Place {
     pub floating: bool,
     /// Where it floated.
     pub rect: Option<Rect>,
+    pub fullscreen: bool,
     /// Its share of its row or column.
     pub share: f32,
     /// Which tab of a group it was.
     pub tab: Option<SavedTab>,
     pub focused: bool,
-    pub has_focused_peer: bool,
 }
 
 /// Names one place, also after it was taken.
@@ -40,15 +45,27 @@ struct Waiting {
     app: Option<(String, Instant)>,
 }
 
+/// A window that did not come back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Missing {
+    /// Its program, in lower case. `None`: a terminal.
+    app: Option<String>,
+    tag_mask: u16,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Places {
+    /// Whether the window that had the focus is among those to come back.
+    pub focus_comes_back: bool,
     waiting: Vec<Waiting>,
+    missing: Vec<Missing>,
     next: usize,
 }
 
 impl Places {
     pub(super) fn clear(&mut self) {
         self.waiting.clear();
+        self.missing.clear();
     }
 
     fn add(
@@ -101,6 +118,12 @@ impl Places {
         for waiting in &mut self.waiting {
             if waiting.process == Some(process) {
                 waiting.process = None;
+                if waiting.app.is_none() {
+                    self.missing.push(Missing {
+                        app: None,
+                        tag_mask: waiting.place.tag_mask,
+                    });
+                }
             }
         }
         self.drop_unreachable();
@@ -109,6 +132,29 @@ impl Places {
     fn drop_unreachable(&mut self) {
         self.waiting
             .retain(|waiting| waiting.process.is_some() || waiting.app.is_some());
+    }
+
+    /// From `now` on no window gets a place by a name that has waited too long.
+    fn expire(&mut self, now: Instant) {
+        for waiting in &mut self.waiting {
+            if let Some((name, _)) = waiting.app.take_if(|(_, until)| *until <= now) {
+                self.missing.push(Missing {
+                    app: Some(name),
+                    tag_mask: waiting.place.tag_mask,
+                });
+            }
+        }
+        self.drop_unreachable();
+    }
+
+    /// The windows that did not come back, each told once, when nothing is waited for by name any
+    /// more. A program that is still running without a window counts, too.
+    pub(super) fn take_missing(&mut self, now: Instant) -> Vec<Missing> {
+        self.expire(now);
+        if self.waiting.iter().any(|waiting| waiting.app.is_some()) {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.missing)
     }
 
     /// The place that waits for `process`.
@@ -121,11 +167,7 @@ impl Places {
     /// Takes the place for a window of `process` and the program `app_id`. The process counts
     /// first. Of several places the first one is taken.
     pub(super) fn take(&mut self, process: Option<i32>, app_id: &str) -> Option<Place> {
-        let now = Instant::now();
-        for waiting in &mut self.waiting {
-            waiting.app.take_if(|(_, until)| *until <= now);
-        }
-        self.drop_unreachable();
+        self.expire(Instant::now());
         let name = name_of(app_id);
         let by_process = |waiting: &Waiting| process.is_some() && waiting.process == process;
         let by_name = |waiting: &Waiting| {
@@ -139,6 +181,25 @@ impl Places {
             .or_else(|| self.waiting.iter().position(by_name))?;
         Some(self.waiting.remove(at).place)
     }
+}
+
+/// One line for each program in `missing`, with its workspaces.
+pub(super) fn describe_missing(missing: &[Missing]) -> String {
+    let mut lines: Vec<String> = missing
+        .iter()
+        .map(|window| {
+            let name = window.app.as_deref().unwrap_or("a terminal");
+            let tags = TagMask::from_raw(window.tag_mask);
+            let on: Vec<String> = (1..=9)
+                .filter(|&tag| tags.contains_tag(tag))
+                .map(|tag| tag.to_string())
+                .collect();
+            format!("{name} on workspace {}", on.join(", "))
+        })
+        .collect();
+    lines.sort();
+    lines.dedup();
+    lines.join("\n")
 }
 
 fn name_of(app_id: &str) -> Option<String> {
@@ -158,10 +219,10 @@ mod tests {
             tag_mask: 1,
             floating: false,
             rect: None,
+            fullscreen: false,
             share: 1.0,
             tab: None,
             focused: false,
-            has_focused_peer: false,
         }
     }
 
@@ -201,6 +262,30 @@ mod tests {
         assert_eq!(taken(&mut places, Some(10), ""), Some(0));
         assert_eq!(taken(&mut places, Some(10), "other"), Some(1));
         assert_eq!(taken(&mut places, Some(10), ""), None);
+    }
+
+    #[test]
+    fn what_did_not_come_back_is_told_once() {
+        let now = Instant::now();
+        let soon = now + Duration::from_secs(30);
+        let mut places = Places::default();
+        places.keep_for_process(place(0), 10);
+        places.keep_for_process(place(1), 11);
+        for at in [2, 3, 4] {
+            let _ = places.keep_for_app(place(at), None, "Org.Browser", soon);
+        }
+        assert_eq!(taken(&mut places, Some(10), "foot"), Some(0));
+        places.process_ended(10);
+        places.process_ended(11);
+        assert_eq!(taken(&mut places, None, "org.browser"), Some(2));
+        assert_eq!(places.take_missing(now), [], "the rest may still come");
+        let missing = places.take_missing(soon);
+        assert_eq!(missing.len(), 3);
+        assert_eq!(
+            describe_missing(&missing),
+            "a terminal on workspace 1\norg.browser on workspace 1"
+        );
+        assert_eq!(places.take_missing(soon), []);
     }
 
     #[test]

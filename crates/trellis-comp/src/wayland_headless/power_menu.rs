@@ -554,22 +554,16 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Best effort: without a notification service the log has it.
     fn tell(&mut self, summary: &str, body: &str) {
         self.power_menu.notice = Some(body.to_owned());
-        if self.power_menu.logind != Some(LogindBus::system()) {
-            return; // Not the user's session: do not reach its notification service.
-        }
-        let body = body.replace('&', "&amp;").replace('<', "&lt;");
-        match Command::new("notify-send")
-            .args(["--app-name=Trellis", "--", summary, &body])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => self.spawned_children.push(child),
-            Err(err) => warn!(error = %err, "could not show a notification"),
+        self.tell_session(summary, body);
+    }
+
+    /// Shows the plain text `body` as a notification, but only in the user's own session: a test
+    /// must not reach their desktop.
+    pub(super) fn tell_session(&mut self, summary: &str, body: &str) {
+        if self.power_menu.logind == Some(LogindBus::system()) {
+            self.notify_plain(summary, body);
         }
     }
 }

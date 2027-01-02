@@ -1432,6 +1432,27 @@ fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
         srv.state_mut().apply_config(cfg)?;
         srv.handle_pointer_absolute(1200.0, 500.0)?;
         assert_eq!(srv.wm_state().focused_window_id, Some(id_a));
+
+        // The pointer stays where it is when a key picks a window, and comes along if asked to.
+        let next = |srv: &mut HeadlessWaylandServer| {
+            srv.simulate_key(KeyModifiers::SUPER, KeySymbol::Letter('j'))
+        };
+        next(&mut srv)?;
+        next(&mut srv)?;
+        assert_eq!(srv.wm_state().focused_window_id, Some(id_a));
+        assert_eq!(srv.state().pointer_position(), (1200.0, 500.0));
+        let mut cfg = TrellisConfig::default();
+        cfg.tiling.warp_pointer = true;
+        srv.state_mut().apply_config(cfg)?;
+        next(&mut srv)?;
+        assert_eq!(srv.wm_state().focused_window_id, Some(id_b));
+        assert_eq!(srv.state().pointer_position(), (1200.0, 500.0), "over it");
+        next(&mut srv)?;
+        assert_eq!(srv.wm_state().focused_window_id, Some(id_a));
+        let window = srv.wm_state().windows.into_iter().find(|w| w.id == id_a);
+        let rect = window.ok_or("window A")?.geometry;
+        let (x, _) = srv.state().pointer_position();
+        assert!((x - f64::from(rect.x) - f64::from(rect.width) / 2.0).abs() < 1.0);
         drop(srv);
     }
 
@@ -1484,6 +1505,7 @@ fn gui_relaunch_waits_for_the_pre_reload_instance_to_exit() -> Result<(), Box<dy
             tag_mask: 0b1,
             floating: false,
             place: None,
+            fullscreen: false,
             share: 1.0,
             tab: None,
             focused: false,
@@ -1554,6 +1576,7 @@ fn cancelled_reload_unfreezes_spawning() -> Result<(), Box<dyn std::error::Error
             tag_mask: 0b1,
             floating: false,
             place: None,
+            fullscreen: false,
             share: 1.0,
             tab: None,
             focused: false,

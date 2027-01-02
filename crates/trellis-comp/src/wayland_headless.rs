@@ -2327,13 +2327,16 @@ impl HeadlessWaylandState {
             restore.slot_index,
             restore.floating,
             restore.focused,
-            restore.has_focused_peer,
+            self.places.focus_comes_back,
         );
         if restore.rect.is_none() {
             self.core.place_new_window(window_id);
         }
         if let Some(tab) = restore.tab {
             self.core.rejoin_group(window_id, tab);
+        }
+        if restore.fullscreen {
+            self.core.restore_fullscreen(window_id);
         }
     }
 
@@ -3443,6 +3446,9 @@ impl HeadlessWaylandServer {
                     self.state.release_on_demand_layer();
                 }
                 self.state.after_core_change();
+                if moves_focus {
+                    self.state.bring_pointer_to_focus();
+                }
             }
             ActionOutcome::CloseWindowRequested(target_id) => {
                 let _ = self.request_close(target_id);
@@ -3631,6 +3637,7 @@ impl HeadlessWaylandServer {
             let floating = own.is_some_and(|placed| placed.floating);
             let place = core.floating_place(summary.id);
             let share = core.tile_share(summary.id);
+            let fullscreen = summary.fullscreen;
             let tab = core.saved_tab(summary.id);
             // A Trellis shpool session identifies a terminal regardless of its app_id.
             let owns_session =
@@ -3661,6 +3668,7 @@ impl HeadlessWaylandServer {
                         session,
                         floating,
                         place,
+                        fullscreen,
                         share,
                         tab,
                     });
@@ -3677,6 +3685,7 @@ impl HeadlessWaylandServer {
                     tag_mask: summary.tag_mask,
                     floating,
                     place,
+                    fullscreen,
                     share,
                     tab,
                     focused,
@@ -3747,6 +3756,7 @@ impl HeadlessWaylandServer {
                 session: Some(session.clone()),
                 floating: restore.is_some_and(|r| r.floating),
                 place: restore.and_then(|r| r.rect),
+                fullscreen: restore.is_some_and(|r| r.fullscreen),
                 share: restore.map_or(1.0, |r| r.share),
                 tab: restore.and_then(|r| r.tab),
             });
@@ -3825,7 +3835,7 @@ impl HeadlessWaylandServer {
         self.state.surface_dirty = true;
         self.state.places.clear();
         self.state.pending_titles.clear();
-        let has_focused_peer =
+        self.state.places.focus_comes_back =
             ckpt.terminals.iter().any(|t| t.focused) || ckpt.apps.iter().any(|a| a.focused);
 
         if ckpt.terminals.is_empty() && ckpt.apps.is_empty() {
@@ -3850,10 +3860,10 @@ impl HeadlessWaylandServer {
                     tag_mask: saved.tag_mask,
                     floating: saved.floating,
                     rect: saved.place,
+                    fullscreen: saved.fullscreen,
                     share: saved.share,
                     tab: saved.tab,
                     focused: saved.focused,
-                    has_focused_peer,
                 };
                 self.state.places.keep_for_process(place, pid_i32);
             }
@@ -3870,10 +3880,10 @@ impl HeadlessWaylandServer {
                 tag_mask: saved.tag_mask,
                 floating: saved.floating,
                 rect: saved.place,
+                fullscreen: saved.fullscreen,
                 share: saved.share,
                 tab: saved.tab,
                 focused: saved.focused,
-                has_focused_peer,
             };
             let app_key = saved.app_id.trim().to_ascii_lowercase();
             let is_single_instance = matches!(
@@ -4064,6 +4074,22 @@ impl HeadlessWaylandServer {
             }
         }
         self.deferred_launches = waiting;
+    }
+
+    /// After a reload: names the windows that are still missing when their time is up.
+    fn tell_what_did_not_come_back(&mut self) {
+        if self.spawns_frozen || !self.deferred_launches.is_empty() {
+            return;
+        }
+        let missing = self.state.places.take_missing(Instant::now());
+        if !missing.is_empty() {
+            let missing = places::describe_missing(&missing);
+            warn!(
+                windows = missing,
+                "windows that did not come back after the reload"
+            );
+            self.tell_session("Not back after the reload", &missing);
+        }
     }
 
     fn spawn_gui_app(&mut self, saved: &SavedGuiApp) -> Option<u32> {
@@ -4627,6 +4653,7 @@ impl HeadlessWaylandServer {
             }
         }
         self.run_ready_deferred_launches();
+        self.tell_what_did_not_come_back();
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {

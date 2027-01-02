@@ -283,6 +283,18 @@ impl Scene {
         Ok(())
     }
 
+    /// Runs until `done`, for as long as a busy machine may need; `false` if it never came.
+    fn until(&mut self, done: impl Fn(&Self) -> bool) -> Result<bool, Box<dyn std::error::Error>> {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done(self) {
+            if Instant::now() >= end {
+                return Ok(false);
+            }
+            self.run_for(Duration::from_millis(10))?;
+        }
+        Ok(true)
+    }
+
     const fn dark(&self) -> bool {
         self.server.state().screens_dark()
     }
@@ -331,8 +343,9 @@ impl Scene {
         // The lock surface takes the keyboard; its keys land in `client.keys` like any others.
         let surface = compositor.create_surface(&qh, ());
         let _lock_surface = lock.get_lock_surface(&surface, &output, &qh, ());
+        assert!(self.until(|s| s.server.state().is_session_locked())?);
+        // Its surface gets the keyboard.
         self.run_for(Duration::from_millis(40))?;
-        assert!(self.server.state().is_session_locked());
         Ok(lock)
     }
 }
@@ -477,6 +490,7 @@ fn with_stay_awake_off_a_dark_screen_wakes_locked_and_unlocking_lights_it() -> T
     )?;
     assert_eq!(s.locks(), 0);
     s.wait_dark()?;
+    assert!(s.until(|s| s.locks() > 0)?);
     s.run_for(Duration::from_millis(30))?;
     assert_eq!(s.locks(), 1, "going dark asks for the lock, once");
     let lock = s.lock()?;
@@ -505,8 +519,7 @@ fn with_stay_awake_off_a_dark_screen_wakes_locked_and_unlocking_lights_it() -> T
     s.run_for(Duration::from_millis(30))?;
     assert!(s.dark());
     lock.unlock_and_destroy();
-    s.run_for(Duration::from_millis(40))?;
-    assert!(!s.server.state().is_session_locked());
+    assert!(s.until(|s| !s.server.state().is_session_locked())?);
     assert!(!s.dark(), "unlocking lights the screen");
     Ok(())
 }
