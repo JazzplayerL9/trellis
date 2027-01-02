@@ -165,7 +165,9 @@ impl Places {
     }
 
     /// Takes the place for a window of `process` and the program `app_id`. The process counts
-    /// first. Of several places the first one is taken.
+    /// first, and among its places the one of a window with that name: a program can have windows
+    /// with different ones, which come back in any order. Of several places the first one is
+    /// taken.
     pub(super) fn take(&mut self, process: Option<i32>, app_id: &str) -> Option<Place> {
         self.expire(Instant::now());
         let name = name_of(app_id);
@@ -177,7 +179,8 @@ impl Places {
         let at = self
             .waiting
             .iter()
-            .position(by_process)
+            .position(|waiting| by_process(waiting) && by_name(waiting))
+            .or_else(|| self.waiting.iter().position(by_process))
             .or_else(|| self.waiting.iter().position(by_name))?;
         Some(self.waiting.remove(at).place)
     }
@@ -262,6 +265,11 @@ mod tests {
         assert_eq!(taken(&mut places, Some(10), ""), Some(0));
         assert_eq!(taken(&mut places, Some(10), "other"), Some(1));
         assert_eq!(taken(&mut places, Some(10), ""), None);
+        // In another order than before.
+        let _ = places.keep_for_app(place(2), Some(10), "editor", soon);
+        let _ = places.keep_for_app(place(3), Some(10), "player", soon);
+        assert_eq!(taken(&mut places, Some(10), "player"), Some(3));
+        assert_eq!(taken(&mut places, Some(10), "editor"), Some(2));
     }
 
     #[test]
