@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use smithay::reexports::wayland_server::backend::ObjectId;
 use trellis_draw::text::TextRenderer;
-use trellis_proto::{Rect, WindowSummary};
+use trellis_proto::Rect;
 
 use super::{CapturedShmBuffer, HeadlessWaylandState};
 use crate::look::tabs::{self, Strip, StripColors, Tab};
@@ -162,10 +162,10 @@ impl HeadlessWaylandState {
     }
 
     /// Whether the pointer is on the strip above `window`.
-    pub(super) fn is_on_strip_of(&self, window: &WindowSummary) -> bool {
+    pub(super) fn is_on_strip_of(&self, window: u64) -> bool {
         let (px, py) = self.pointer_pos;
         self.core
-            .tab_strip_of(window.id)
+            .tab_strip_of(window)
             .is_some_and(|strip| super::contains(strip, px, py))
     }
 

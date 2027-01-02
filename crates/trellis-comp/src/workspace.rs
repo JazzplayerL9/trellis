@@ -35,6 +35,7 @@ mod window_keys;
 mod window_ops;
 
 pub use window_ops::WindowPlacement;
+pub(crate) use window_ops::WindowSpot;
 
 /// Metadata supplied when a new Wayland/XWayland window maps.
 #[derive(Debug, Clone)]

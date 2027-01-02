@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use trellis_proto::terminals::{self, Look, Terminal};
+
 /// Parsed freedesktop `.desktop` application entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopApp {
@@ -266,15 +268,16 @@ pub fn exec_app(argv: Vec<std::ffi::OsString>) -> io::Error {
 const TERMINAL_RUNNER_ENV: &str = "TRELLIS_TERMINAL_RUNNER";
 
 /// The program and arguments that run `bin args` in a terminal titled `name`: through `runner`
-/// if given, else directly in `foot`.
-fn terminal_command<'a>(
-    runner: Option<&'a str>,
+/// if given, else directly in `terminal`.
+fn terminal_command(
+    runner: Option<&str>,
+    terminal: &Terminal,
     name: &str,
     bin: &str,
     args: Vec<String>,
-) -> (&'a str, Vec<String>) {
+) -> (String, Vec<String>) {
     let (program, mut full) = runner.filter(|r| !r.is_empty()).map_or_else(
-        || ("foot", vec!["-e".to_owned()]),
+        || (terminal.program(), terminal.run_args(Look::default())),
         |runner| {
             let flag = "--run-in-terminal".to_owned();
             (
@@ -285,7 +288,7 @@ fn terminal_command<'a>(
     );
     full.push(bin.to_owned());
     full.extend(args);
-    (program, full)
+    (program.to_owned(), full)
 }
 
 /// Spawns `app` in a detached session with native Wayland environment variables.
@@ -304,10 +307,10 @@ pub fn spawn_desktop_app(app: &DesktopApp) -> io::Result<()> {
     add_chromium_wayland_flags(bin, &mut args, detect_chromium_password_store);
 
     let runner = std::env::var(TERMINAL_RUNNER_ENV).ok();
-    let (target_bin, target_args): (&str, Vec<String>) = if app.terminal {
-        terminal_command(runner.as_deref(), &app.name, bin, args)
+    let (target_bin, target_args) = if app.terminal {
+        terminal_command(runner.as_deref(), &terminals::usual(), &app.name, bin, args)
     } else {
-        (bin.as_str(), args)
+        (bin.clone(), args)
     };
 
     // Launch via `setsid --fork` so the GUI app starts in its own session reparented to PID 1
@@ -316,7 +319,7 @@ pub fn spawn_desktop_app(app: &DesktopApp) -> io::Result<()> {
     setsid
         .arg("--fork")
         .arg("--")
-        .arg(target_bin)
+        .arg(&target_bin)
         .args(&target_args)
         .env("XDG_SESSION_TYPE", "wayland")
         .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
@@ -502,11 +505,12 @@ mod tests {
 
     #[test]
     fn terminal_programs_start_through_the_runner_if_there_is_one() {
+        let foot = Terminal::new("foot");
         let args = || vec!["a b".to_owned(), "$(x)".to_owned()];
         assert_eq!(
-            terminal_command(Some("trellis-comp"), "Odd", "prog", args()),
+            terminal_command(Some("trellis-comp"), &foot, "Odd", "prog", args()),
             (
-                "trellis-comp",
+                "trellis-comp".to_owned(),
                 [
                     "--run-in-terminal",
                     "--title=Odd",
@@ -521,9 +525,9 @@ mod tests {
         );
         for none in [None, Some("")] {
             assert_eq!(
-                terminal_command(none, "Odd", "prog", args()),
+                terminal_command(none, &foot, "Odd", "prog", args()),
                 (
-                    "foot",
+                    "foot".to_owned(),
                     ["-e", "prog", "a b", "$(x)"].map(str::to_owned).to_vec()
                 )
             );

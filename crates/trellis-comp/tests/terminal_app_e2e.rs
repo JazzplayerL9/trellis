@@ -15,10 +15,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use trellis_comp::HeadlessWaylandServer;
-use trellis_comp::launcher::{plan_launcher, program_on_path};
+use trellis_comp::launcher::{Tools, has_option, plan_launcher};
 use trellis_comp::reload::{take_reload_request, trigger_path};
 use trellis_comp::reload_guard::{ReloadReply, ReloadRequest, write_reply};
 use trellis_proto::TrellisConfig;
+use trellis_proto::programs::program_on_path;
+use trellis_proto::terminals::Terminal;
 use trellis_test_support::{install_executable, install_file};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -176,9 +178,12 @@ fn launch_odd(
     server: &mut HeadlessWaylandServer,
 ) -> Result<(u32, String), Box<dyn std::error::Error>> {
     let path = sandbox.path_var();
-    let plan = plan_launcher(&TrellisConfig::default(), None, true, |p| {
-        program_on_path(p, Some(path.as_ref()))
-    });
+    let tools = Tools {
+        terminal: Terminal::new("foot"),
+        on_path: &|p| program_on_path(p, Some(path.as_ref())),
+        knows: &has_option,
+    };
+    let plan = plan_launcher(&TrellisConfig::default(), None, true, &tools);
     let mut child = Running(
         sandbox
             .command(&plan.argv, server)?

@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use trellis_proto::programs::find_program;
+use trellis_proto::terminals::{Look, Terminal};
+
 /// Prefix of every shpool session Trellis creates (`trellis-<unix secs>-<n>`).
 pub const SESSION_PREFIX: &str = "trellis-";
 
@@ -36,17 +39,10 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
 /// Names that are empty or contain `/` are rejected, so a caller can never be tricked into
 /// resolving a relative or absolute path instead of a bare command name.
 fn find_in_path_in(name: &str, path_var: &OsStr) -> Option<PathBuf> {
-    if name.is_empty() || name.contains('/') {
+    if name.contains('/') {
         return None;
     }
-    std::env::split_paths(path_var)
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable_file(candidate))
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    find_program(name, Some(path_var))
 }
 
 /// `true` if `shpool` is installed, enabling terminals that survive reloads.
@@ -73,22 +69,6 @@ pub fn new_session_name() -> String {
         .map_or(0, |d| d.as_secs());
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{SESSION_PREFIX}{secs}-{}-{n}", std::process::id())
-}
-
-/// `true` for terminals that run as one process per window and accept a command after
-/// `-e`/`--`, so a shpool session can be tied to the terminal's PID.
-///
-/// Single-instance terminals (gnome-terminal, xfce4-terminal, konsole, `wezterm start`
-/// connecting to a running GUI) hand the window to another process and exit at once, which
-/// would end the brand-new session immediately; gnome-terminal's `-e` also takes one string.
-/// Those get a plain terminal instead.
-#[must_use]
-pub fn terminal_supports_sessions(terminal_bin: &str) -> bool {
-    let name = Path::new(terminal_bin)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(terminal_bin);
-    matches!(name, "foot" | "kitty" | "alacritty")
 }
 
 /// Trellis-owned session names from `shpool list --json` output (ignores the user's own
@@ -149,7 +129,7 @@ pub fn is_trellis_session_name(name: &str) -> bool {
     })
 }
 
-/// Arguments that make terminal `terminal_bin` run `shpool attach` for `session`. `attach` is
+/// Arguments that make `terminal` run `shpool attach` for `session`. `attach` is
 /// [`crate::shpool_config::attach_command`].
 ///
 /// `-f` takes over the session even if a dead terminal from before the reload is still
@@ -157,21 +137,11 @@ pub fn is_trellis_session_name(name: &str) -> bool {
 /// (ignored when re-attaching to an existing session).
 #[must_use]
 pub fn terminal_args_for_session(
-    terminal_bin: &str,
+    terminal: &Terminal,
     attach: Vec<String>,
     session: &str,
 ) -> Vec<String> {
-    let name = Path::new(terminal_bin)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(terminal_bin);
-    let mut args: Vec<String> = match name {
-        // `kitty` and `wezterm start` take the command directly after `--`.
-        "kitty" => vec!["--".to_owned()],
-        "wezterm" => vec!["start".to_owned(), "--".to_owned()],
-        // foot, alacritty, konsole and most others use `-e`.
-        _ => vec!["-e".to_owned()],
-    };
+    let mut args = terminal.run_args(Look::default());
     args.extend(attach);
     args.extend(["-f", "--dir", ".", session].map(str::to_owned));
     args
@@ -393,22 +363,13 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let first = ScratchDir::new("find-a")?;
         let second = ScratchDir::new("find-b")?;
-        let shadowed = first.file("tool", 0o644)?;
+        let _ = first.file("tool", 0o644)?;
         let tool = second.file("tool", 0o755)?;
         let plain = first.file("plain", 0o644)?;
         let nested = first.file("sub/nested", 0o755)?;
         std::fs::create_dir(first.0.join("adir"))?;
         std::fs::set_permissions(first.0.join("adir"), std::fs::Permissions::from_mode(0o755))?;
         let path = path_var(&[&first.0, &second.0])?;
-
-        assert!(is_executable_file(&tool));
-        assert!(is_executable_file(&nested));
-        assert!(!is_executable_file(&shadowed), "0o644 is not executable");
-        assert!(
-            !is_executable_file(&first.0.join("adir")),
-            "directories never qualify"
-        );
-        assert!(!is_executable_file(&first.0.join("missing")));
 
         assert_eq!(
             find_in_path_in("tool", &path),
@@ -593,16 +554,6 @@ mod tests {
     }
 
     #[test]
-    fn only_one_process_per_window_terminals_get_sessions() {
-        assert!(terminal_supports_sessions("foot"));
-        assert!(terminal_supports_sessions("/usr/bin/kitty"));
-        assert!(terminal_supports_sessions("alacritty"));
-        assert!(!terminal_supports_sessions("gnome-terminal"));
-        assert!(!terminal_supports_sessions("wezterm"));
-        assert!(!terminal_supports_sessions("konsole"));
-    }
-
-    #[test]
     fn session_names_are_unique_and_recognized_but_foreign_names_are_not() {
         let a = new_session_name();
         let b = new_session_name();
@@ -617,12 +568,13 @@ mod tests {
     fn terminal_args_wrap_shpool_attach_per_terminal_convention() {
         let tail = ["shpool", "attach", "-f", "--dir", ".", "trellis-1-0"];
         let attach = || vec!["shpool".to_owned(), "attach".to_owned()];
-        let foot = terminal_args_for_session("foot", attach(), "trellis-1-0");
+        let foot = terminal_args_for_session(&Terminal::new("foot"), attach(), "trellis-1-0");
         assert_eq!(foot.first().map(String::as_str), Some("-e"));
         assert_eq!(foot.get(1..), Some(&tail.map(str::to_owned)[..]));
-        let kitty = terminal_args_for_session("/usr/bin/kitty", attach(), "trellis-1-0");
+        let kitty =
+            terminal_args_for_session(&Terminal::new("/usr/bin/kitty"), attach(), "trellis-1-0");
         assert_eq!(kitty.first().map(String::as_str), Some("--"));
-        let wez = terminal_args_for_session("wezterm", attach(), "trellis-1-0");
+        let wez = terminal_args_for_session(&Terminal::new("wezterm"), attach(), "trellis-1-0");
         assert_eq!(
             wez.get(..2),
             Some(&["start".to_owned(), "--".to_owned()][..])

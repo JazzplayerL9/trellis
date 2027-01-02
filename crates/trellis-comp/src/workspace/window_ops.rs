@@ -7,8 +7,8 @@
 //! solved again. Windows left out of [`CompositorCore::export_wm_state`] (swallowed terminals,
 //! hidden scratchpads) count as unknown.
 
-use trellis_proto::Rect;
 use trellis_proto::ai_actions::WindowMove;
+use trellis_proto::{Rect, WindowSummary};
 
 use super::{CompositorCore, ManagedWindow, TagLayoutState};
 use crate::tags::TagMask;
@@ -26,6 +26,28 @@ pub struct WindowPlacement {
     /// 1-based place among the tiled windows sharing its tags, and how many there are;
     /// `None` while it is floating. A fullscreen window keeps its place.
     pub position: Option<(u16, u16)>,
+}
+
+/// Where one window is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowSpot {
+    pub id: u64,
+    pub geometry: Rect,
+    pub tag_mask: u16,
+    pub floating: bool,
+    pub fullscreen: bool,
+}
+
+impl From<&WindowSummary> for WindowSpot {
+    fn from(window: &WindowSummary) -> Self {
+        Self {
+            id: window.id,
+            geometry: window.geometry,
+            tag_mask: window.tag_mask,
+            floating: window.floating,
+            fullscreen: window.fullscreen,
+        }
+    }
 }
 
 impl CompositorCore {
@@ -60,6 +82,36 @@ impl CompositorCore {
     pub fn windows_with_tabs(&self) -> Vec<u64> {
         let all = self.window_order.iter().copied();
         all.filter(|&id| self.addressable(id).is_some()).collect()
+    }
+
+    /// Where the windows are that [`Self::export_wm_state`] lists, in the same order. Nothing is
+    /// copied: it is asked for with every movement of the pointer.
+    pub(crate) fn spots(&self) -> impl Iterator<Item = WindowSpot> + '_ {
+        let order = self.window_order.iter();
+        order.filter_map(|&id| self.spot(id))
+    }
+
+    /// The same for window `id`; `None` if it is not listed.
+    pub(crate) fn spot(&self, id: u64) -> Option<WindowSpot> {
+        let win = self.windows.get(&id).filter(|win| win.is_present())?;
+        Some(WindowSpot {
+            id,
+            geometry: win.geometry,
+            tag_mask: win.tags.bits(),
+            floating: self.is_floating(win),
+            fullscreen: win.is_fullscreen(),
+        })
+    }
+
+    /// The workspaces whose windows are on view; none while the desktop is shown.
+    pub(crate) fn shown_tags(&self) -> u16 {
+        self.outputs.values().next().map_or(1, |out| {
+            if out.desktop.is_some_and(|view| view.step().hides_windows()) {
+                0
+            } else {
+                out.selected_tags.bits()
+            }
+        })
     }
 
     /// The focused window, if any.
@@ -313,6 +365,48 @@ mod tests {
 
     fn position(core: &CompositorCore, id: u64) -> Option<(u16, u16)> {
         core.window_placement(id).and_then(|p| p.position)
+    }
+
+    #[test]
+    fn the_short_list_says_the_same_as_the_full_one() -> Result<(), ProtoError> {
+        let same = |core: &CompositorCore| {
+            let wm = core.export_wm_state();
+            let full: Vec<WindowSpot> = wm.windows.iter().map(WindowSpot::from).collect();
+            assert_eq!(core.spots().collect::<Vec<_>>(), full);
+            let tags = wm
+                .outputs
+                .first()
+                .map(trellis_proto::OutputState::window_tags);
+            assert_eq!(core.shown_tags(), tags.unwrap_or(1));
+            full.len()
+        };
+        let (mut core, ids) = core_with(4)?;
+        assert_eq!(same(&core), 4);
+        let second = TagMask::from_tag(2).unwrap_or(TagMask::TAG_ONE);
+        core.toggle_floating();
+        core.view_tags(second);
+        assert_eq!(same(&core), 4);
+        core.view_tags(TagMask::TAG_ONE);
+        assert!(core.step_show_desktop().is_some());
+        assert_eq!((same(&core), core.shown_tags()), (4, 0));
+        let _ = core.step_show_desktop();
+        let _ = core.step_show_desktop();
+        // One waits behind the other's tab.
+        core.toggle_group();
+        let _ = core.map_window(NewWindowSpec {
+            app_id: "tab".to_owned(),
+            title: String::new(),
+            initial_size: (400, 300),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        let _ = same(&core);
+        assert_eq!(core.spot(u64::MAX), None);
+        for id in ids {
+            core.unmap_window(id);
+            let _ = same(&core);
+        }
+        Ok(())
     }
 
     #[test]

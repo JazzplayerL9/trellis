@@ -11,13 +11,12 @@ use std::path::{Path, PathBuf};
 
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app};
 
+use trellis_proto::terminals::{self, Look, Terminal};
+
 use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component, session_env};
-use crate::launcher::program_on_path;
 use crate::terminal_app::{RUN_IN_TERMINAL_FLAG, RUNNER_PROGRAM};
 use crate::wayland_headless::HeadlessWaylandServer;
-
-/// The terminal `Terminal=true` applications run in, as for `Super+R`'s fallback launcher.
-pub const TERMINAL: &str = "foot";
+use trellis_proto::programs::program_on_path;
 
 /// Toolkit hints every app started by Trellis gets, so it opens a Wayland window.
 const WAYLAND_ENV: &[(&str, &str)] = &[
@@ -99,13 +98,14 @@ impl AppStarter {
         let env = app_env(server);
         let path = env.get("PATH").map(OsStr::new);
         let program = app.argv.first().map(String::as_str);
-        let needed = [program, app.terminal.then_some(TERMINAL)];
+        let terminal = terminals::usual();
+        let needed = [program, app.terminal.then_some(terminal.program())];
         let mut needed = needed.into_iter().flatten();
         if let Some(missing) = needed.find(|program| !program_on_path(program, path)) {
             return Err(NotStarted::Missing(missing.to_owned()));
         }
         let sessions = sessions && program_on_path(RUNNER_PROGRAM, path);
-        let argv = app_command(app, &self.wrapper, sessions);
+        let argv = app_command(app, &self.wrapper, (!sessions).then_some(&terminal));
         let scope = scope_name(prefix, &app.id, self.runner.random());
         let pid = self.runner.start(&scope, &argv, &env)?;
         tracing::info!(app_id = app.id, pid, %scope, "started an application");
@@ -118,19 +118,23 @@ impl AppStarter {
     }
 }
 
-/// The full command line for `app`. With `sessions`, a terminal program runs in a shpool session
-/// ([`crate::terminal_app`]).
-pub fn app_command(app: &InstalledApp, wrapper: &[String], sessions: bool) -> Vec<String> {
+/// The full command line for `app`. A terminal program runs in `terminal`, or without one in a
+/// shpool session ([`crate::terminal_app`]).
+pub fn app_command(
+    app: &InstalledApp,
+    wrapper: &[String],
+    terminal: Option<&Terminal>,
+) -> Vec<String> {
     let mut argv = wrapper.to_vec();
-    if app.terminal && sessions {
+    if app.terminal && terminal.is_none() {
         argv.extend([
             RUNNER_PROGRAM.to_owned(),
             RUN_IN_TERMINAL_FLAG.to_owned(),
             format!("--title={}", app.name),
             "--".to_owned(),
         ]);
-    } else if app.terminal {
-        argv.extend([TERMINAL.to_owned(), "-e".to_owned()]);
+    } else if let Some(terminal) = terminal.filter(|_| app.terminal) {
+        argv.extend(terminal.command(Look::default(), []));
     }
     argv.extend(app.argv.iter().cloned());
     argv

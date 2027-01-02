@@ -11,9 +11,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use scene_support::{Scene, TestResult, check};
-use trellis_comp::launcher::program_on_path;
 use trellis_comp::scenes::{May, SceneServer, run_cli};
 use trellis_comp::{KeyModifiers, KeySymbol, TagMask};
+use trellis_proto::programs::program_on_path;
 use trellis_proto::scene::SceneItem;
 use trellis_proto::{LayoutId, TrellisConfig};
 use trellis_test_support::install_executable;

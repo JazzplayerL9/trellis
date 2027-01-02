@@ -25,6 +25,11 @@ pub const POLKIT_AGENT_FALLBACKS: &[&str] = &[
     "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
     "/usr/bin/lxqt-policykit-agent",
     "/usr/lib/mate-polkit/polkit-mate-authentication-agent-1",
+    // Debian and Ubuntu keep them elsewhere, and so do Fedora and RHEL.
+    "/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1",
+    "/usr/libexec/polkit-mate-authentication-agent-1",
+    "/usr/lib/x86_64-linux-gnu/libexec/polkit-kde-authentication-agent-1",
+    "/usr/libexec/kf6/polkit-kde-authentication-agent-1",
 ];
 
 /// Desktop-file ids skipped by default.

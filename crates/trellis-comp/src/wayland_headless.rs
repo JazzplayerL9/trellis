@@ -121,7 +121,7 @@ use crate::screensaver_bus::ScreenSaverBus;
 use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
-use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
+use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets, WindowSpot};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
 mod activation;
@@ -354,6 +354,8 @@ pub struct FloatingShmPlacement<'a> {
 struct TrackedToplevel {
     window_id: u64,
     surface: ToplevelSurface,
+    /// The process of its client, which never changes.
+    pid: Option<i32>,
     restored: bool,
     sizing: dialogs::Sizing,
     /// Set until it draws, if it came into the tiled layout.
@@ -761,7 +763,7 @@ impl HeadlessWaylandState {
             let lock = self.lock_surfaces.last();
             lock.map(|ls| KeyboardFocus::Wayland(ls.wl_surface().clone()))
         } else {
-            let focused_id = self.core.export_wm_state().focused_window_id;
+            let focused_id = self.core.focused_window_id();
             for x11 in self.x11_windows.values() {
                 if !x11.override_redirect && x11.window_id.is_some() {
                     let active = x11.window_id == focused_id;
@@ -1051,7 +1053,7 @@ impl HeadlessWaylandState {
         if self.core.config().input.focus_follows_mouse
             && !self.session_locked
             && let Some(win_id) = self.window_id_under_pointer()
-            && self.core.export_wm_state().focused_window_id != Some(win_id)
+            && self.core.focused_window_id() != Some(win_id)
         {
             self.core.focus_window(Some(win_id));
             self.sync_keyboard_focus();
@@ -1073,25 +1075,20 @@ impl HeadlessWaylandState {
         if self.session_locked || self.toplevels.is_empty() {
             return Vec::new();
         }
-        let wm = self.core.export_wm_state();
-        let active_tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let active_tags = self.core.shown_tags();
         let cover = self.fullscreen_cover();
         let mut out = Vec::new();
         for level in [0, 1] {
-            for summary in &wm.windows {
-                if self.stack_level(summary, cover) != Some(level)
-                    || (summary.tag_mask & active_tags) == 0
+            for spot in self.core.spots() {
+                if self.stack_level(spot, cover) != Some(level)
+                    || (spot.tag_mask & active_tags) == 0
                 {
                     continue;
                 }
-                let Some(tracked) = self.toplevels.values().find(|t| t.window_id == summary.id)
-                else {
+                let Some(tracked) = self.toplevels.values().find(|t| t.window_id == spot.id) else {
                     continue;
                 };
-                let client = self.client_rect(tracked.surface.wl_surface(), summary.geometry);
+                let client = self.client_rect(tracked.surface.wl_surface(), spot.geometry);
                 let win_loc = Point::<i32, Logical>::from((client.x, client.y));
                 for (popup, offset) in
                     PopupManager::popups_for_surface(tracked.surface.wl_surface())
@@ -1263,10 +1260,7 @@ impl HeadlessWaylandState {
                 }) => {
                     let raised = self.core.raise_window(win_id);
                     let released = self.release_on_demand_layer();
-                    if released
-                        || raised
-                        || self.core.export_wm_state().focused_window_id != Some(win_id)
-                    {
+                    if released || raised || self.core.focused_window_id() != Some(win_id) {
                         self.core.focus_window(Some(win_id));
                         self.sync_keyboard_focus();
                         self.push_all_toplevel_configures();
@@ -1363,11 +1357,7 @@ impl HeadlessWaylandState {
         if let Some((popup, origin)) = self.popup_under_pointer() {
             return Some(PointerHit::other(popup, origin));
         }
-        let wm = self.core.export_wm_state();
-        let active_tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let active_tags = self.core.shown_tags();
         let cover = self.fullscreen_cover();
 
         // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.
@@ -1415,13 +1405,13 @@ impl HeadlessWaylandState {
 
         // 3. Managed Wayland and XWayland windows (floating above tiled; or the fullscreen window
         // and what rose above it).
-        let stacked = self.stacked(&wm);
+        let stacked = self.stacked(self.core.spots().collect());
         for level in [1, 0] {
-            for summary in stacked.iter().rev() {
-                if self.stack_level(summary, cover) == Some(level)
-                    && (summary.tag_mask & active_tags) != 0
-                    && (contains(summary.geometry, px, py) || self.is_on_strip_of(summary))
-                    && let Some(hit) = self.hit_on_window(summary)
+            for &spot in stacked.iter().rev() {
+                if self.stack_level(spot, cover) == Some(level)
+                    && (spot.tag_mask & active_tags) != 0
+                    && (contains(spot.geometry, px, py) || self.is_on_strip_of(spot.id))
+                    && let Some(hit) = self.hit_on_window(spot)
                 {
                     return Some(hit);
                 }
@@ -1432,26 +1422,26 @@ impl HeadlessWaylandState {
             .map(|(surface, origin)| PointerHit::other(surface, origin))
     }
 
-    /// The hit on the window of `summary`, which the pointer is in. `None` for an X11 window that
+    /// The hit on the window at `spot`, which the pointer is in. `None` for an X11 window that
     /// has no surface yet.
-    fn hit_on_window(&self, summary: &trellis_proto::WindowSummary) -> Option<PointerHit> {
-        let tracked = self.toplevels.values().find(|t| t.window_id == summary.id);
+    fn hit_on_window(&self, spot: WindowSpot) -> Option<PointerHit> {
+        let tracked = self.toplevels.values().find(|t| t.window_id == spot.id);
         if let Some(tracked) = tracked {
             let offset = xdg_geometry_offset(&tracked.surface);
             let root = tracked.surface.wl_surface().clone();
-            let client = self.client_rect(&root, summary.geometry);
-            return Some(self.window_hit(summary.id, client, root, offset));
+            let client = self.client_rect(&root, spot.geometry);
+            return Some(self.window_hit(spot.id, client, root, offset));
         }
         let mut x11 = self.x11_windows.values();
-        let window = x11.find(|x| x.window_id == Some(summary.id))?;
+        let window = x11.find(|x| x.window_id == Some(spot.id))?;
         let root = window.surface.wl_surface()?;
-        let client = self.content_rect(summary.geometry);
-        Some(self.window_hit(summary.id, client, root, Point::from((0, 0))))
+        let client = self.content_rect(spot.geometry);
+        Some(self.window_hit(spot.id, client, root, Point::from((0, 0))))
     }
 
     /// Which windows to look at first: `1` for those above, `0` for those below, `None` for one
     /// hidden behind `cover`.
-    fn stack_level(&self, window: &trellis_proto::WindowSummary, cover: Option<u64>) -> Option<u8> {
+    fn stack_level(&self, window: WindowSpot, cover: Option<u64>) -> Option<u8> {
         if cover.is_none() {
             return Some(u8::from(window.floating));
         }
@@ -2130,6 +2120,7 @@ impl HeadlessWaylandState {
             TrackedToplevel {
                 window_id,
                 surface,
+                pid,
                 restored: restored_now,
                 sizing,
                 newcomer: (!self.core.floats(window_id) && !restored_now && !wants_fullscreen)
@@ -3771,15 +3762,7 @@ impl HeadlessWaylandServer {
             .values()
             .find(|t| t.window_id == window_id)
         {
-            let client = self
-                .state
-                .display_handle
-                .get_client(tracked.surface.wl_surface().id())
-                .ok()?;
-            return client
-                .get_credentials(&self.state.display_handle)
-                .ok()
-                .map(|creds| creds.pid);
+            return tracked.pid;
         }
         self.state
             .x11_windows
@@ -4022,21 +4005,8 @@ impl HeadlessWaylandServer {
 
     /// Process IDs of clients that currently have a mapped toplevel.
     fn live_toplevel_client_pids(&self) -> std::collections::HashSet<i32> {
-        self.state
-            .toplevels
-            .values()
-            .filter_map(|t| {
-                let client = self
-                    .state
-                    .display_handle
-                    .get_client(t.surface.wl_surface().id())
-                    .ok()?;
-                client
-                    .get_credentials(&self.state.display_handle)
-                    .ok()
-                    .map(|c| c.pid)
-            })
-            .collect()
+        let windows = self.state.toplevels.values();
+        windows.filter_map(|window| window.pid).collect()
     }
 
     /// Spawns relaunches whose old instance has exited (or whose wait timed out).
@@ -4126,8 +4096,8 @@ impl HeadlessWaylandServer {
 
     /// Spawns the `Super+R` application launcher chosen by [`crate::launcher::plan_launcher`]:
     /// `[launcher] command` if set, else the themed `j4-dmenu-desktop` + `bemenu` menu, else
-    /// (either tool missing from `PATH`, logged once) the `foot` + `trellis-shell --launcher`
-    /// window. It gets the same Wayland/X11 environment as terminals, plus
+    /// (either tool missing from `PATH` or too old, logged once) `trellis-shell --launcher` in a
+    /// terminal. It gets the same Wayland/X11 environment as terminals, plus
     /// `BEMENU_BACKEND=wayland`, and is reaped like every spawned child.
     /// With entries for the user's scenes, if there are any.
     pub fn spawn_launcher(&mut self) {
@@ -4135,7 +4105,6 @@ impl HeadlessWaylandServer {
             return;
         }
         let runtime_dir = self.session_runtime_dir();
-        let path_var = std::env::var_os("PATH");
         let usage_log = crate::launcher::usage_log_path(
             std::env::var_os("XDG_STATE_HOME").as_deref(),
             std::env::var_os("HOME").as_deref(),
@@ -4148,14 +4117,18 @@ impl HeadlessWaylandServer {
             self.state.core.config(),
             usage_log.as_deref(),
             self.terminal_persistence,
-            |program| crate::launcher::program_on_path(program, path_var.as_deref()),
+            &crate::launcher::Tools {
+                terminal: trellis_proto::terminals::usual(),
+                on_path: &trellis_proto::programs::is_installed,
+                knows: &crate::launcher::has_option,
+            },
         );
         if let crate::launcher::LauncherKind::TerminalFallback { ref missing } = plan.kind
             && crate::launcher::first_fallback_warning()
         {
             warn!(
                 ?missing,
-                "Super+R: bemenu launcher unavailable; using the foot + trellis-shell --launcher fallback (install bemenu-wayland and j4-dmenu-desktop)"
+                "Super+R: bemenu launcher unavailable; using trellis-shell --launcher in a terminal (needs bemenu for Wayland and j4-dmenu-desktop 3.2)"
             );
         }
         let Some(program) = plan.argv.first() else {
@@ -4372,23 +4345,21 @@ impl HeadlessWaylandServer {
             return;
         }
         let runtime_dir = self.session_runtime_dir();
-        let mut cmd = Command::new("foot");
-        cmd.args([
-            "-a",
-            "trellis-safe-shell",
-            "-T",
-            "Trellis Safe Mode",
-            "-w",
-            "760x480",
-            "-e",
-            "trellis-safe-shell",
-        ])
-        .env("WAYLAND_DISPLAY", &self.socket_name)
-        .env("XDG_RUNTIME_DIR", runtime_dir)
-        .env("XDG_SESSION_TYPE", "wayland")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        let look = trellis_proto::terminals::Look {
+            app_id: Some("trellis-safe-shell"),
+            title: Some("Trellis Safe Mode"),
+            size: Some((760, 480)),
+        };
+        let terminal = trellis_proto::terminals::usual();
+        let mut cmd = Command::new(terminal.program());
+        cmd.args(terminal.run_args(look))
+            .arg("trellis-safe-shell")
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         if let Some(ref disp) = self.state.x11_display {
             cmd.env("DISPLAY", disp);
         }
@@ -4460,8 +4431,9 @@ impl HeadlessWaylandServer {
         let wanted_session = self
             .terminal_persistence
             .then(|| session.map_or_else(crate::persistence::new_session_name, str::to_owned));
-        for bin in key_sheet::terminal_programs() {
-            let supports = crate::persistence::terminal_supports_sessions(&bin);
+        for terminal in key_sheet::terminal_programs() {
+            let bin = terminal.program();
+            let supports = terminal.has_own_process();
             if session.is_some() && self.terminal_persistence && !supports {
                 // Reattaching an existing session needs a terminal that can host it; a plain
                 // terminal would neither show the shell nor track it (and orphan adoption would
@@ -4469,11 +4441,11 @@ impl HeadlessWaylandServer {
                 continue;
             }
             let session_name = wanted_session.clone().filter(|_| supports);
-            let mut cmd = self.terminal_command(&bin);
+            let mut cmd = self.terminal_command(bin);
             if let Some(ref name) = session_name {
                 let attach = self.attach_command();
                 cmd.args(crate::persistence::terminal_args_for_session(
-                    &bin, attach, name,
+                    &terminal, attach, name,
                 ));
             }
             if let Some(dir) = cwd {

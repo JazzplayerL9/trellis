@@ -217,7 +217,7 @@ Built on **`smithay-client-toolkit` and `wl_shm` buffers drawn by the processor*
     * **In memory:** the sound is overwritten after use, and until the text is there the panel leaves no core dump and cannot be read by the user's other programs (`PR_SET_DUMPABLE`; the recorder and recogniser only have their core dumps turned off). It is not locked into memory, so it can reach swap or a hibernation image, and `trellis-voice-setup --check` briefly keeps a recording in `$XDG_RUNTIME_DIR`. The three programs are taken from the system's folders, not from `$PATH`.
     * A muted microphone is named, with a button to unmute it; it is never unmuted unasked. There is no wake word and no background listening.
     * **Recognition is local:** the sound stays in memory and goes to `whisper-cli` (whisper.cpp) on stdin, on the CPU only; only the text reaches an AI provider. Silence is cut away first, and the phrases Whisper invents from silence ("Thank you.", `[BLANK_AUDIO]`) are not sent. The engine is a trait (`chat::listen::engine`) and a command, so it can be replaced. `words` lists names the engine should expect, such as those of your projects.
-    * **Setup:** `sudo pacman -S whisper-cpp` and `trellis-voice-setup`, which downloads the model and checks it; `trellis-voice-setup --check` tries it out.
+    * **Setup:** whisper.cpp (`whisper-cli`; on Arch Linux the package `whisper-cpp`) and `trellis-voice-setup`, which downloads the model and checks it; `trellis-voice-setup --check` tries it out.
 
     ```toml
     [ai.voice]

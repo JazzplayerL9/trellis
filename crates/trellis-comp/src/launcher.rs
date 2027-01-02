@@ -43,10 +43,14 @@
 //!   `--scb/--scf` (scrollbar), `--bdr` (border), `--single-instance`.
 //!   `BEMENU_BACKEND=wayland` stops it from trying X11 through `XWayland`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use trellis_proto::terminals::{Look, Terminal};
 
 use crate::terminal_app::{RUN_IN_TERMINAL_FLAG, RUNNER_PROGRAM};
 use trellis_proto::config::{LauncherPosition, RgbaColor, TrellisConfig};
@@ -55,14 +59,16 @@ use trellis_proto::config::{LauncherPosition, RgbaColor, TrellisConfig};
 pub const J4_DMENU_DESKTOP: &str = "j4-dmenu-desktop";
 /// The menu program of the default launcher.
 pub const BEMENU: &str = "bemenu";
-/// Terminal that runs `Terminal=true` apps and the fallback launcher.
-pub const LAUNCHER_TERMINAL: &str = "foot";
 /// Program that starts the chosen GUI app (`trellis-shell --exec-app <argv>`).
 pub const APP_WRAPPER_PROGRAM: &str = "trellis-shell";
 /// Prompt shown at the left of the bemenu filter.
 pub const LAUNCHER_PROMPT: &str = "Run";
 /// Width of the centered menu as a fraction of the output (`bemenu -W`).
 pub const CENTER_WIDTH_FACTOR: &str = "0.4";
+/// Newer `j4-dmenu-desktop` only; the older ones also lack the other options used here.
+const TERM_MODE: &str = "--term-mode";
+/// Newer `bemenu` only.
+const SINGLE_INSTANCE: &str = "--single-instance";
 /// `app_id` of the fallback terminal launcher window (floated by a default window rule).
 pub const FALLBACK_APP_ID: &str = "trellis-launcher";
 
@@ -73,8 +79,8 @@ pub enum LauncherKind {
     Custom,
     /// The themed `j4-dmenu-desktop` + `bemenu` launcher.
     Bemenu,
-    /// The older `foot` + `trellis-shell --launcher` window, because these programs were not
-    /// found on `PATH` (or the bemenu line could not be quoted safely: then this is empty).
+    /// The older window, `trellis-shell --launcher` in a terminal, because these programs were not
+    /// found on `PATH` or are too old (or the bemenu line could not be quoted safely: then this is empty).
     TerminalFallback {
         /// Programs that were looked for and not found.
         missing: Vec<&'static str>,
@@ -90,19 +96,58 @@ pub struct LauncherCommand {
     pub argv: Vec<String>,
 }
 
+/// What there is to build the launcher from.
+pub struct Tools<'a> {
+    /// The terminal to use.
+    pub terminal: Terminal,
+    /// Whether a program can be run.
+    pub on_path: &'a dyn Fn(&str) -> bool,
+    /// Whether a program that can be run has an option.
+    pub knows: &'a dyn Fn(&str, &str) -> bool,
+}
+
+/// Whether the help text of `program` names `option`.
+///
+/// Distributions ship old versions, and one option too many makes them do nothing. Asks each program once, as an update while Trellis
+/// runs is not worth a wait every time.
+#[must_use]
+pub fn has_option(program: &str, option: &str) -> bool {
+    static HELP: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let Ok(mut known) = HELP.lock() else {
+        return false;
+    };
+    known
+        .entry(program.to_owned())
+        .or_insert_with(|| {
+            let said = Command::new(program)
+                .arg("--help")
+                .stdin(Stdio::null())
+                .output();
+            said.map_or_else(
+                |_| String::new(),
+                |said| {
+                    let text = [said.stdout, said.stderr].concat();
+                    String::from_utf8_lossy(&text).into_owned()
+                },
+            )
+        })
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '=' | '[' | '<'))
+        .any(|word| word == option)
+}
+
 /// Chooses and builds the `Super+R` launcher command.
 ///
 /// `usage_log` is the `j4-dmenu-desktop` frecency file (see [`usage_log_path`]); `None` leaves
 /// apps in name order. With `sessions`, terminal apps run in shpool sessions
-/// ([`crate::terminal_app`]). `on_path` answers whether a program can be run (inject
-/// [`program_on_path`] in production, a fake in tests).
+/// ([`crate::terminal_app`]).
 #[must_use]
 pub fn plan_launcher(
     config: &TrellisConfig,
     usage_log: Option<&Path>,
     sessions: bool,
-    on_path: impl Fn(&str) -> bool,
+    tools: &Tools<'_>,
 ) -> LauncherCommand {
+    let on_path = tools.on_path;
     if let Some(argv) = config.launcher.command.as_ref().filter(|a| !a.is_empty()) {
         return LauncherCommand {
             kind: LauncherKind::Custom,
@@ -111,30 +156,36 @@ pub fn plan_launcher(
     }
     let missing: Vec<&'static str> = [J4_DMENU_DESKTOP, BEMENU]
         .into_iter()
-        .filter(|program| !on_path(program))
+        .filter(|&program| {
+            !on_path(program) || (program == J4_DMENU_DESKTOP && !(tools.knows)(program, TERM_MODE))
+        })
         .collect();
     if !missing.is_empty() {
-        return terminal_fallback(missing);
+        return terminal_fallback(&tools.terminal, missing);
     }
-    let Some(dmenu) = dmenu_command_line(BEMENU, &bemenu_args(config)) else {
-        return terminal_fallback(Vec::new());
+    let mut menu = bemenu_args(config);
+    if !(tools.knows)(BEMENU, SINGLE_INSTANCE) {
+        menu.retain(|arg| arg != SINGLE_INSTANCE);
+    }
+    let Some(dmenu) = dmenu_command_line(BEMENU, &menu) else {
+        return terminal_fallback(&tools.terminal, Vec::new());
     };
-    let (term, term_mode) = if sessions && on_path(RUNNER_PROGRAM) {
-        // `custom` replaces the placeholders in a list of arguments; no shell is involved.
-        (
-            format!(
-                "--term={RUNNER_PROGRAM} {RUN_IN_TERMINAL_FLAG} --title={{name}} -- {{cmdline@}}"
-            ),
-            "--term-mode=custom",
-        )
+    // `custom` replaces the placeholders in a list of arguments; no shell is involved.
+    let term = if sessions && on_path(RUNNER_PROGRAM) {
+        format!("{RUNNER_PROGRAM} {RUN_IN_TERMINAL_FLAG} --title={{name}} -- {{cmdline@}}")
     } else {
-        (format!("--term={LAUNCHER_TERMINAL}"), "--term-mode=kitty")
+        let look = Look {
+            title: Some("{name}"),
+            ..Look::default()
+        };
+        let line = tools.terminal.command(look, ["{cmdline@}".to_owned()]);
+        line.join(" ")
     };
     let mut argv = vec![
         J4_DMENU_DESKTOP.to_owned(),
         format!("--dmenu={dmenu}"),
-        term,
-        term_mode.to_owned(),
+        format!("--term={term}"),
+        format!("{TERM_MODE}=custom"),
         "--no-generic".to_owned(),
         "--case-insensitive".to_owned(),
     ];
@@ -151,24 +202,16 @@ pub fn plan_launcher(
     }
 }
 
-fn terminal_fallback(missing: Vec<&'static str>) -> LauncherCommand {
+fn terminal_fallback(terminal: &Terminal, missing: Vec<&'static str>) -> LauncherCommand {
+    let look = Look {
+        app_id: Some(FALLBACK_APP_ID),
+        title: Some("Trellis Launcher"),
+        size: Some((680, 440)),
+    };
+    let command = [APP_WRAPPER_PROGRAM, "--launcher"].map(str::to_owned);
     LauncherCommand {
         kind: LauncherKind::TerminalFallback { missing },
-        argv: [
-            LAUNCHER_TERMINAL,
-            "-a",
-            FALLBACK_APP_ID,
-            "-T",
-            "Trellis Launcher",
-            "-w",
-            "680x440",
-            "-e",
-            APP_WRAPPER_PROGRAM,
-            "--launcher",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect(),
+        argv: terminal.command(look, command),
     }
 }
 
@@ -252,7 +295,7 @@ pub fn bemenu_args(config: &TrellisConfig) -> Vec<String> {
             "autohide",
             "--counter",
             "always",
-            "--single-instance",
+            SINGLE_INSTANCE,
         ]
         .into_iter()
         .map(str::to_owned),
@@ -304,31 +347,6 @@ pub fn shell_quote(word: &str) -> Option<String> {
     (!word.is_empty() && word.chars().all(safe)).then(|| format!("'{word}'"))
 }
 
-/// Whether `program` can be run: an executable regular file at `program` itself when it
-/// contains a `/`, otherwise in one of the directories of `path_var` (a `PATH` value).
-#[must_use]
-pub fn program_on_path(program: &str, path_var: Option<&OsStr>) -> bool {
-    find_program(program, path_var).is_some()
-}
-
-/// Where the program is that [`program_on_path`] says can be run.
-#[must_use]
-pub fn find_program(program: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
-    let executable = |p: &Path| {
-        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    if program.is_empty() {
-        return None;
-    }
-    if program.contains('/') {
-        return Some(PathBuf::from(program)).filter(|program| executable(program));
-    }
-    std::env::split_paths(path_var?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
-        .find(|program| executable(program))
-}
-
 /// Where `j4-dmenu-desktop` keeps its usage counts.
 ///
 /// `$XDG_STATE_HOME/trellis/launcher-usage`, or `$HOME/.local/state/trellis/launcher-usage`.
@@ -359,6 +377,55 @@ mod tests {
         true
     }
 
+    /// With `foot` and current versions of the programs that `on_path` says are there.
+    fn plan_with(
+        config: &TrellisConfig,
+        usage_log: Option<&Path>,
+        sessions: bool,
+        on_path: &dyn Fn(&str) -> bool,
+    ) -> LauncherCommand {
+        let tools = Tools {
+            terminal: Terminal::new("foot"),
+            on_path,
+            knows: &|_, _| true,
+        };
+        plan_launcher(config, usage_log, sessions, &tools)
+    }
+
+    #[test]
+    fn old_versions_get_only_options_they_have() {
+        let cfg = TrellisConfig::default();
+        let plan = |lacks: &str| {
+            let tools = Tools {
+                terminal: Terminal::new("kitty"),
+                on_path: &|_| true,
+                knows: &|_, option| option != lacks,
+            };
+            plan_launcher(&cfg, None, false, &tools)
+        };
+        let old_menu = plan(SINGLE_INSTANCE);
+        assert_eq!(old_menu.kind, LauncherKind::Bemenu);
+        assert!(!old_menu.argv.join(" ").contains(SINGLE_INSTANCE));
+        assert!(plan("").argv.join(" ").contains(SINGLE_INSTANCE));
+        // Without the newer j4-dmenu-desktop: Trellis' own, in the terminal that is there.
+        let old_list = plan(TERM_MODE);
+        let missing = vec![J4_DMENU_DESKTOP];
+        assert_eq!(old_list.kind, LauncherKind::TerminalFallback { missing });
+        assert_eq!(old_list.argv.first().map(String::as_str), Some("kitty"));
+        assert!(
+            old_list
+                .argv
+                .ends_with(&["--", "trellis-shell", "--launcher"].map(str::to_owned))
+        );
+    }
+
+    #[test]
+    fn a_program_is_asked_for_its_options() {
+        assert!(has_option("ls", "--almost-all") && has_option("ls", "--color"));
+        assert!(!has_option("ls", "--almost") && !has_option("ls", "--single-instance"));
+        assert!(!has_option("no-such-program-here", "--help"));
+    }
+
     /// The value following `flag` in `args`.
     fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
         args.iter()
@@ -370,7 +437,7 @@ mod tests {
     #[test]
     fn terminal_apps_run_in_sessions_when_those_are_enabled() {
         let cfg = TrellisConfig::default();
-        let plan = plan_launcher(&cfg, None, true, |_| true);
+        let plan = plan_with(&cfg, None, true, &|_| true);
         assert_eq!(
             plan.argv.get(2..4),
             Some(
@@ -381,10 +448,13 @@ mod tests {
             )
         );
         for plan in [
-            plan_launcher(&cfg, None, false, |_| true),
-            plan_launcher(&cfg, None, true, |p| p != RUNNER_PROGRAM),
+            plan_with(&cfg, None, false, &|_| true),
+            plan_with(&cfg, None, true, &|p| p != RUNNER_PROGRAM),
         ] {
-            assert!(plan.argv.contains(&"--term=foot".to_owned()));
+            assert!(
+                plan.argv
+                    .contains(&"--term=foot -T {name} -e {cmdline@}".to_owned())
+            );
         }
     }
 
@@ -449,7 +519,7 @@ mod tests {
             "autohide",
             "--counter",
             "always",
-            "--single-instance",
+            SINGLE_INSTANCE,
         ]
         .into_iter()
         .map(str::to_owned)
@@ -506,7 +576,7 @@ mod tests {
         let mut cfg = TrellisConfig::default();
         cfg.bar.font_family = "monospace".to_owned();
         let usage = PathBuf::from("/home/u/.local/state/trellis/launcher-usage");
-        let plan = plan_launcher(&cfg, Some(&usage), false, all_present);
+        let plan = plan_with(&cfg, Some(&usage), false, &all_present);
         assert_eq!(plan.kind, LauncherKind::Bemenu);
         assert_eq!(
             plan.argv,
@@ -521,8 +591,8 @@ mod tests {
                  '#1c201dff' '--scf' '#8f9b8eff' '--scrollbar' 'autohide' '--counter' \
                  'always' '--single-instance'"
                     .to_owned(),
-                "--term=foot".to_owned(),
-                "--term-mode=kitty".to_owned(),
+                "--term=foot -T {name} -e {cmdline@}".to_owned(),
+                "--term-mode=custom".to_owned(),
                 "--no-generic".to_owned(),
                 "--case-insensitive".to_owned(),
                 "--usage-log=/home/u/.local/state/trellis/launcher-usage".to_owned(),
@@ -545,7 +615,7 @@ mod tests {
             },
             ..TrellisConfig::default()
         };
-        let plan = plan_launcher(&cfg, None, false, |_| false);
+        let plan = plan_with(&cfg, None, false, &|_| false);
         assert_eq!(plan.kind, LauncherKind::Custom);
         assert_eq!(plan.argv, argv);
     }
@@ -560,7 +630,7 @@ mod tests {
             ..TrellisConfig::default()
         };
         assert_eq!(
-            plan_launcher(&cfg, None, false, all_present).kind,
+            plan_with(&cfg, None, false, &all_present).kind,
             LauncherKind::Bemenu
         );
     }
@@ -591,7 +661,7 @@ mod tests {
                 vec![J4_DMENU_DESKTOP, BEMENU],
             ),
         ] {
-            let plan = plan_launcher(&cfg, None, false, |p| !absent.contains(&p));
+            let plan = plan_with(&cfg, None, false, &|p| !absent.contains(&p));
             assert_eq!(plan.kind, LauncherKind::TerminalFallback { missing });
             assert_eq!(plan.argv, fallback_argv);
         }
@@ -600,7 +670,7 @@ mod tests {
     #[test]
     fn optional_pieces_are_left_out_when_unavailable() {
         let cfg = TrellisConfig::default();
-        let plan = plan_launcher(&cfg, None, false, |p| p != APP_WRAPPER_PROGRAM);
+        let plan = plan_with(&cfg, None, false, &|p| p != APP_WRAPPER_PROGRAM);
         assert_eq!(plan.kind, LauncherKind::Bemenu);
         assert!(!plan.argv.iter().any(|a| a.starts_with("--wrapper")));
         assert!(!plan.argv.iter().any(|a| a.starts_with("--usage-log")));
@@ -643,7 +713,7 @@ mod tests {
             cfg.bar.font_family = family.to_owned();
             let args = bemenu_args(&cfg);
             assert!(!args.iter().any(|a| a == "--fn"), "{family:?} kept");
-            let plan = plan_launcher(&cfg, None, false, all_present);
+            let plan = plan_with(&cfg, None, false, &all_present);
             assert_eq!(plan.kind, LauncherKind::Bemenu);
             let dmenu = plan.argv.get(1).map(String::as_str).unwrap_or_default();
             assert!(!dmenu.contains(family), "{dmenu}");
@@ -702,38 +772,6 @@ mod tests {
             None
         );
         assert_eq!(usage_log_path(None, None), None);
-    }
-
-    #[test]
-    fn program_lookup_needs_an_executable_file_on_an_absolute_path_dir()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!(
-            "trellis-launcher-path-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub"))?;
-        let exe = dir.join("menu");
-        std::fs::write(&exe, "#!/bin/sh\n")?;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
-        let plain = dir.join("plain");
-        std::fs::write(&plain, "")?;
-        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644))?;
-        let path_var = std::env::join_paths([dir.as_path(), Path::new("relative")])?;
-
-        assert!(program_on_path("menu", Some(&path_var)));
-        assert!(!program_on_path("plain", Some(&path_var)));
-        assert!(!program_on_path("sub", Some(&path_var)));
-        assert!(!program_on_path("absent", Some(&path_var)));
-        assert!(!program_on_path("menu", None));
-        assert!(!program_on_path("", Some(&path_var)));
-        let exe_str = exe.to_str().ok_or("utf-8 temp path")?;
-        assert!(program_on_path(exe_str, None));
-        let plain_str = plain.to_str().ok_or("utf-8 temp path")?;
-        assert!(!program_on_path(plain_str, None));
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
     }
 
     #[test]

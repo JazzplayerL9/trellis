@@ -21,8 +21,6 @@
 
 use std::time::{Duration, Instant};
 
-use smithay::reexports::wayland_server::Resource as _;
-
 use trellis_proto::scene::SceneTab;
 
 use super::HeadlessWaylandState;
@@ -358,10 +356,7 @@ impl HeadlessWaylandState {
 
     fn process_of_window(&self, id: u64) -> Option<i32> {
         if let Some(tracked) = self.toplevels.values().find(|t| t.window_id == id) {
-            let surface = tracked.surface.wl_surface().id();
-            let client = self.display_handle.get_client(surface).ok()?;
-            let credentials = client.get_credentials(&self.display_handle).ok()?;
-            return Some(credentials.pid);
+            return tracked.pid;
         }
         let mut x11 = self.x11_windows.values();
         let tracked = x11.find(|t| t.window_id == Some(id))?;

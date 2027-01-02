@@ -12,17 +12,14 @@ use std::time::{Duration, Instant};
 use trellis_proto::TrellisConfig;
 
 use super::desktop::{AutostartPlan, PlanInputs, autostart_dirs_from, format_plan, plan_autostart};
+use trellis_proto::programs::is_installed;
+
 use crate::session_wrapper::SessionApps;
 
 use super::manager::{AutostartManager, SystemdScopeRunner, current_desktops, session_env};
 
 /// Default Wayland display name when `WAYLAND_DISPLAY` is unset (matches `trellis-session`).
 const DEFAULT_WAYLAND_DISPLAY: &str = "wayland-trellis-0";
-
-/// Whether `program` is installed (absolute path, or on this process's `PATH`).
-fn is_installed(program: &str) -> bool {
-    crate::launcher::program_on_path(program, std::env::var_os("PATH").as_deref())
-}
 
 /// Plans autostart from this process's environment and `config`.
 #[must_use]

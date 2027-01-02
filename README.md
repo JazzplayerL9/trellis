@@ -113,9 +113,23 @@ The lock screen:
 
 ## Install
 
-There are no releases or distribution packages yet; you build from source.
-([`packaging/arch`](./packaging/arch/PKGBUILD) has the recipe for the first release.) You need Rust 1.95 or
-newer. The build downloads crates and ONNX Runtime (for the built-in voice).
+There is no release yet, so for now you build from source. From the first one on, the
+[releases page](https://github.com/JazzplayerL9/trellis/releases) has a package for each of these,
+which brings the programs it needs along:
+
+| System | Install the downloaded file with |
+| :-- | :-- |
+| Ubuntu 24.04 and 26.04 | `sudo apt install ./trellis-desktop_*.deb` |
+| RHEL 10 and its rebuilds | `sudo dnf install epel-release`, then `sudo dnf install ./trellis-desktop-*.rpm` |
+| Arch Linux | `sudo pacman -U trellis-desktop-*.pkg.tar.zst` |
+
+They are built and installed on clean systems by [a workflow](./.github/workflows/release.yml), but
+Trellis has only been run as a desktop on Arch Linux. RHEL has neither `foot` nor `bemenu`: there
+the terminal is `kitty`, and `Super+R` is a plain list in it.
+
+### From source
+
+You need Rust 1.95 or newer. The build downloads crates and ONNX Runtime (for the built-in voice).
 
 On Arch Linux:
 
@@ -128,7 +142,7 @@ cargo build --release --locked --workspace
 ```
 
 On other distributions, [the CI file](./.github/workflows/ci.yml) lists the Ubuntu packages the
-build needs. Trellis has only been run as a desktop on Arch Linux.
+build needs.
 
 **Look at it first.** This opens Trellis in a window on your current desktop, with `Alt` in
 place of `Super`:
@@ -162,7 +176,7 @@ sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
 
 | Program | For |
 | :-- | :-- |
-| `foot` | The default terminal. The launcher fallback and safe mode need it. |
+| `foot` | The default terminal. Without it `kitty`, `alacritty`, `konsole` or `wezterm` is used; set `TERMINAL` to choose. |
 | `bemenu-wayland`, `j4-dmenu-desktop` | The `Super+R` launcher; without them it is a plain list in a terminal. |
 | `shpool` (AUR) | Programs in terminals survive `trellis-reload`. |
 | `xorg-xwayland` | X11 apps. |

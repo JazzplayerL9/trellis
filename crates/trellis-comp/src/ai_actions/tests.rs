@@ -4,13 +4,17 @@
 //! `trellis-ai`'s `desktop_actions_e2e`.
 
 use trellis_proto::documents::{Document, DocumentRisk, OpenRequest};
+use trellis_proto::terminals::Terminal;
 use trellis_proto::{ActionGroup, Rect, TrellisConfig, WmState};
 
 use super::*;
-use crate::app_start::{TERMINAL, app_command, scope_in_cgroup, scope_name};
-use crate::launcher::program_on_path;
+use crate::app_start::{app_command, scope_in_cgroup, scope_name};
 use crate::rules::WindowKind;
 use crate::workspace::NewWindowSpec;
+use trellis_proto::programs::program_on_path;
+
+/// The terminal these tests open.
+const TERMINAL: &str = "foot";
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -697,12 +701,12 @@ fn launched_apps_get_their_own_kind_of_scope() {
     };
     let wrapper = ["w".to_owned()];
     assert_eq!(
-        app_command(&app, &wrapper, false),
+        app_command(&app, &wrapper, Some(&Terminal::new("foot"))),
         ["w", "foot", "-e", "btop"]
     );
     // With sessions it survives a reload, like one picked in the launcher.
     assert_eq!(
-        app_command(&app, &wrapper, true),
+        app_command(&app, &wrapper, None),
         [
             "w",
             "trellis-comp",
@@ -718,7 +722,7 @@ fn launched_apps_get_their_own_kind_of_scope() {
         window_class: None,
         ..app
     };
-    assert_eq!(app_command(&window_app, &wrapper, true), ["w", "btop"]);
+    assert_eq!(app_command(&window_app, &wrapper, None), ["w", "btop"]);
 }
 
 #[test]

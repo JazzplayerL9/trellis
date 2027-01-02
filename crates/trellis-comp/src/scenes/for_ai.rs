@@ -10,8 +10,8 @@ use trellis_proto::scene::{self, Scene, SceneWorkspace};
 use trellis_proto::scene_plan::ScenePlan;
 
 use super::{Approved, Apps, May, SceneServer};
-use crate::launcher::find_program;
 use crate::wayland_headless::HeadlessWaylandServer;
+use trellis_proto::programs::find_program;
 
 /// The AI waits this long between two scenes: each can start two dozen programs.
 const GAP: Duration = Duration::from_secs(30);

@@ -129,10 +129,7 @@ impl HeadlessWaylandState {
         }
         let scale = self.output_scale.max(1);
         let wm = self.presented_wm_state();
-        let tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let tags = self.core.shown_tags();
         let radius = WindowLook::from_theme(&self.shown_theme(), scale).radius();
         let cover = self.presented_cover();
         for window in wm.windows.iter().filter(|w| (w.tag_mask & tags) != 0) {

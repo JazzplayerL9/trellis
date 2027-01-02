@@ -25,6 +25,8 @@ use tracing::{info, warn};
 use trellis_proto::LayoutId;
 use trellis_proto::desktop_apps::{application_dirs, find_app};
 use trellis_proto::key_sheet::{KEY_SHEET_NAMESPACE, KeySheet, encode};
+use trellis_proto::programs::is_installed;
+use trellis_proto::terminals::{self, Terminal};
 
 use super::{CapturedShmBuffer, HeadlessWaylandServer, layer_shell};
 use crate::key_table::{KeyTable, SheetNames};
@@ -82,28 +84,20 @@ pub(super) struct KeySheetLink {
 }
 
 /// The terminals tried for a new terminal window, the user's choice first.
-pub(super) fn terminal_programs() -> Vec<String> {
-    let chosen = std::env::var("TERMINAL").ok();
-    let known = ["foot", "kitty", "alacritty", "konsole", "wezterm"];
-    chosen
-        .into_iter()
-        .filter(|program| !program.trim().is_empty())
-        .chain(known.map(str::to_owned))
-        .collect()
+pub(super) fn terminal_programs() -> Vec<Terminal> {
+    terminals::candidates(std::env::var("TERMINAL").ok())
 }
 
 /// The program `Super+Enter` opens: the first of the terminals that is installed.
 pub fn default_terminal() -> Option<String> {
-    let path = std::env::var_os("PATH");
-    terminal_programs()
-        .into_iter()
-        .find(|program| crate::launcher::program_on_path(program, path.as_deref()))
+    let chosen = std::env::var("TERMINAL").ok();
+    terminals::first_installed(chosen, is_installed).map(|found| found.program().to_owned())
 }
 
 /// What the windows of [`terminal_programs`] are called, in lower case.
 pub fn terminal_names() -> Vec<String> {
-    let name = |program: String| {
-        let name = std::path::Path::new(&program).file_name()?;
+    let name = |terminal: Terminal| {
+        let name = std::path::Path::new(terminal.program()).file_name()?;
         Some(name.to_str()?.to_lowercase())
     };
     let other = [

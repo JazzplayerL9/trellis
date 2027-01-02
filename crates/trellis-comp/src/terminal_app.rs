@@ -25,9 +25,10 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::Command;
 
+use trellis_proto::terminals::{self, Look, Terminal};
+
 use crate::persistence::{
     find_in_path, is_trellis_session_name, new_session_name, shpool_available,
-    terminal_supports_sessions,
 };
 
 /// The first argument that selects this mode of `trellis-comp`.
@@ -39,9 +40,6 @@ pub const RUNNER_PROGRAM: &str = "trellis-comp";
 /// Environment variable telling `trellis-shell --launcher` to start terminal programs through
 /// the program it names, called as [`RUNNER_PROGRAM`] is.
 pub const RUNNER_ENV: &str = "TRELLIS_TERMINAL_RUNNER";
-
-/// The terminal programs run in.
-const TERMINAL: &str = "foot";
 
 /// Quotes `word` for shpool's `--cmd` (POSIX single quotes: everything inside is literal, and
 /// a single quote becomes `'\''`).
@@ -65,16 +63,22 @@ pub fn shpool_command(command: &[OsString]) -> Option<String> {
     words.filter(|w| !w.is_empty()).map(|w| w.join(" "))
 }
 
-/// The arguments for `foot` that show `command` under `title`: in shpool session `session` (with
+/// The arguments for `terminal` that show `command` under `title`: in shpool session `session` (with
 /// [`crate::shpool_config::attach_command`]), or
 /// directly if there is none or shpool cannot be given the command.
 #[must_use]
 pub fn terminal_args(
+    terminal: &Terminal,
     title: &str,
     command: &[OsString],
     session: Option<(Vec<String>, &str)>,
 ) -> Vec<OsString> {
-    let mut args: Vec<OsString> = ["-T", title, "-e"].map(OsString::from).to_vec();
+    let look = Look {
+        title: Some(title),
+        ..Look::default()
+    };
+    let args = terminal.run_args(look).into_iter();
+    let mut args: Vec<OsString> = args.map(OsString::from).collect();
     match session.zip(shpool_command(command)) {
         Some(((attach, session), cmd)) => {
             args.extend(attach.into_iter().map(OsString::from));
@@ -123,10 +127,13 @@ pub fn exec(args: Vec<OsString>) -> std::io::Error {
     {
         *program = found.into();
     }
-    let session = shpool_available().then(new_session_name);
+    let terminal = terminals::usual();
+    // One that ends at once would end the session with it.
+    let sessions = terminal.has_own_process() && shpool_available();
+    let session = sessions.then(new_session_name);
     let session = session.as_deref().map(|name| (attach_command(), name));
-    Command::new(TERMINAL)
-        .args(terminal_args(&title, &command, session))
+    Command::new(terminal.program())
+        .args(terminal_args(&terminal, &title, &command, session))
         .exec()
 }
 
@@ -141,10 +148,9 @@ pub fn session_of_terminal(cmdline: &[u8]) -> Option<String> {
         .collect();
     let args = args?;
     let attaches = crate::shpool_config::is_attach(&args);
-    let terminal = args.first().is_some_and(|t| {
-        let name = Path::new(t).file_name().and_then(|n| n.to_str());
-        name.is_some_and(terminal_supports_sessions)
-    });
+    let terminal = args
+        .first()
+        .is_some_and(|t| Terminal::new(*t).has_own_process());
     args.last()
         .filter(|name| terminal && attaches && is_trellis_session_name(name))
         .map(|name| (*name).to_owned())
@@ -193,10 +199,12 @@ mod tests {
 
     #[test]
     fn a_command_shpool_would_change_runs_without_a_session() {
+        let foot = Terminal::new("foot");
         for bad in ["{workspace}", "a{", "}"] {
             assert_eq!(shpool_command(&os(&["prog", bad])), None);
             assert_eq!(
                 terminal_args(
+                    &foot,
                     "T",
                     &os(&["prog", bad]),
                     Some((plain_attach(), "trellis-1-2-3"))
@@ -206,7 +214,7 @@ mod tests {
         }
         assert_eq!(shpool_command(&[]), None);
         assert_eq!(
-            terminal_args("T", &os(&["btop"]), None),
+            terminal_args(&foot, "T", &os(&["btop"]), None),
             os(&["-T", "T", "-e", "btop"])
         );
     }
@@ -217,6 +225,7 @@ mod tests {
         let attach = attach.map(str::to_owned).to_vec();
         let mut argv = os(&["/usr/bin/foot"]);
         argv.extend(terminal_args(
+            &Terminal::new("foot"),
             "--Odd",
             &os(&["btop", "x y"]),
             Some((attach, "trellis-1-2-3")),

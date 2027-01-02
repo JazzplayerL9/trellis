@@ -44,6 +44,7 @@ use super::{
     subsurface_loc,
 };
 use crate::transaction::{Ghost, LayoutEntry, Presented, ReadyWhen, RelayoutOutcome};
+use crate::workspace::WindowSpot;
 
 /// What a surface of a transaction member showed when the transaction started.
 #[derive(Debug)]
@@ -232,15 +233,11 @@ impl HeadlessWaylandState {
     /// Reports the layout after a relayout. `waits` holds, per window, the configure serial
     /// (Wayland) or buffer size (X11) a resized window must answer with.
     pub(super) fn record_layout(&mut self, waits: &HashMap<u64, ReadyWhen>) {
-        let wm = self.core.export_wm_state();
-        let active_tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let active_tags = self.core.shown_tags();
         let roots = self.window_roots();
-        let entries: Vec<LayoutEntry> = wm
-            .windows
-            .iter()
+        let entries: Vec<LayoutEntry> = self
+            .core
+            .spots()
             .filter(|w| (w.tag_mask & active_tags) != 0)
             .map(|w| {
                 let shown_size = self
@@ -341,13 +338,11 @@ impl HeadlessWaylandState {
         if self.session_locked || !(tiled || fades) {
             return;
         }
-        let Some((tag_mask, rect)) = self
-            .core
-            .export_wm_state()
-            .windows
-            .iter()
-            .find(|w| w.id == window_id)
-            .map(|w| (w.tag_mask, w.geometry))
+        let Some(WindowSpot {
+            tag_mask,
+            geometry: rect,
+            ..
+        }) = self.core.spot(window_id)
         else {
             return;
         };
@@ -466,11 +461,7 @@ impl HeadlessWaylandState {
     /// Shows the pending layout now. Closed windows start to fade out where they were (or
     /// are freed, with animations off).
     fn commit_layout_transaction(&mut self) {
-        let wm = self.core.export_wm_state();
-        let tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let tags = self.core.shown_tags();
         for ghost in self.show_pending_layout() {
             if (ghost.tag_mask & tags) == 0 {
                 self.release_snapshot(ghost.snapshot);

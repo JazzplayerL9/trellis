@@ -23,6 +23,7 @@
 use std::path::Path;
 
 use trellis_proto::terminal_command::TerminalCommand;
+use trellis_proto::terminals::{Look, Terminal};
 
 use super::HeadlessWaylandServer;
 
@@ -30,30 +31,28 @@ use super::HeadlessWaylandServer;
 /// script alive when Ctrl+C ends the command; commands do not inherit it.
 const SCRIPT: &str = r#"trap : INT; "$0" "$1" "$2"; exec "$0" -i"#;
 
-/// Terminals that run one process per window, with the option before a command.
-const TERMINALS: &[(&str, &str)] = &[("foot", "-e"), ("kitty", "--"), ("alacritty", "-e")];
-
 /// `word` quoted for a POSIX shell.
 fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// The arguments that make terminal `bin` run `command` in `shell`, inside shpool session
+/// The arguments that make `terminal` run `command` in `shell`, inside shpool session
 /// `session` (with the command that attaches to one) if given. `None` for a terminal this is not known to work with.
 fn terminal_args(
-    bin: &str,
+    terminal: &Terminal,
     session: Option<(Vec<String>, &str)>,
     shell: &str,
     command: &str,
 ) -> Option<Vec<String>> {
-    let name = Path::new(bin).file_name()?.to_str()?;
-    let (_, run) = TERMINALS.iter().find(|(known, _)| *known == name)?;
+    if !terminal.has_own_process() {
+        return None;
+    }
     let options = match Path::new(shell).file_name()?.to_str()? {
         "bash" | "fish" => "-ic",
         _ => "-c",
     };
     let script = ["/bin/sh", "-c", SCRIPT, shell, options, command];
-    let mut args = vec![(*run).to_owned()];
+    let mut args = terminal.run_args(Look::default());
     if let Some((attach, session)) = session {
         let script = script.map(quoted).join(" ");
         args.extend(attach);
@@ -92,30 +91,24 @@ impl HeadlessWaylandServer {
             return None;
         }
         let (terminals, shell) = match self.command_programs.clone() {
-            Some((terminal, shell)) => (vec![terminal], shell),
-            None => (
-                std::env::var("TERMINAL")
-                    .into_iter()
-                    .chain(TERMINALS.iter().map(|(name, _)| (*name).to_owned()))
-                    .collect(),
-                user_shell(),
-            ),
+            Some((terminal, shell)) => (vec![Terminal::new(terminal)], shell),
+            None => (super::key_sheet::terminal_programs(), user_shell()),
         };
         let session = self
             .terminal_persistence
             .then(crate::persistence::new_session_name);
-        for bin in terminals {
+        for terminal in terminals {
             let kept = session.as_deref().map(|name| (self.attach_command(), name));
-            let Some(args) = terminal_args(&bin, kept, &shell, &what.command) else {
+            let Some(args) = terminal_args(&terminal, kept, &shell, &what.command) else {
                 continue;
             };
-            let mut cmd = self.terminal_command(&bin);
+            let mut cmd = self.terminal_command(terminal.program());
             cmd.args(args).current_dir(&what.dir);
             match cmd.spawn() {
                 Ok(child) => {
                     let pid = child.id();
                     // The command itself is in the supervisor's log only.
-                    tracing::info!(terminal = %bin, pid, "opened a terminal for an approved command");
+                    tracing::info!(terminal = %terminal.program(), pid, "opened a terminal for an approved command");
                     if let Some(session) = session {
                         self.terminal_sessions.insert(pid, session);
                     }
@@ -125,7 +118,7 @@ impl HeadlessWaylandServer {
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => {
-                    tracing::warn!(terminal = %bin, error = %err, "failed to launch terminal candidate");
+                    tracing::warn!(terminal = %terminal.program(), error = %err, "failed to launch terminal candidate");
                 }
             }
         }
@@ -146,8 +139,13 @@ mod tests {
 
     #[test]
     fn the_command_stays_one_argument() -> TestResult {
-        let args = terminal_args("/usr/bin/foot", None, "/usr/bin/bash", HOSTILE)
-            .ok_or("foot is known")?;
+        let args = terminal_args(
+            &Terminal::new("/usr/bin/foot"),
+            None,
+            "/usr/bin/bash",
+            HOSTILE,
+        )
+        .ok_or("foot is known")?;
         assert_eq!(
             args,
             [
@@ -162,7 +160,8 @@ mod tests {
         );
         let attach = vec!["shpool".to_owned(), "attach".to_owned()];
         let kept = Some((attach, "trellis-1"));
-        let args = terminal_args("kitty", kept, "/bin/zsh", HOSTILE).ok_or("kitty")?;
+        let args =
+            terminal_args(&Terminal::new("kitty"), kept, "/bin/zsh", HOSTILE).ok_or("kitty")?;
         let [
             "--",
             "shpool",
@@ -186,7 +185,10 @@ mod tests {
             format!("/bin/sh\n-c\n{SCRIPT}\n/bin/zsh\n-c\n{HOSTILE}\n")
         );
         for unknown in ["gnome-terminal", "konsole", "", "foot; id"] {
-            assert_eq!(terminal_args(unknown, None, "/bin/sh", "ls"), None);
+            assert_eq!(
+                terminal_args(&Terminal::new(unknown), None, "/bin/sh", "ls"),
+                None
+            );
         }
         Ok(())
     }

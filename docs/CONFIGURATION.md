@@ -515,7 +515,8 @@ position = "center"             # "top" or "bottom"
 
 `Super+R` opens `bemenu` with your installed applications from `j4-dmenu-desktop`, most used
 first, in the bar's font and the theme's colours. If either program is missing, it opens a
-simple launcher in the `foot` terminal instead.
+simple launcher in a terminal instead: `$TERMINAL` if that is set, otherwise the first installed of
+`foot`, `kitty`, `alacritty`, `konsole` and `wezterm`.
 
 ## Notifications
 
@@ -1249,10 +1250,12 @@ A panel you start yourself with `trellis-shell --chat` closes the microphone on 
 Blackout too, but cannot be sure when they are over. Press Esc and open it again to go on. It does
 not react to `Super+Ctrl+Space`.
 
-Only the text goes to the AI. Install the engine and a model once:
+Only the text goes to the AI. Install the engine, whisper.cpp, and a model once. The engine is the
+program `whisper-cli`; if your distribution has no package for it, build it from
+[its source](https://github.com/ggml-org/whisper.cpp).
 
 ```sh
-sudo pacman -S whisper-cpp
+sudo pacman -S whisper-cpp    # Arch Linux
 trellis-voice-setup           # downloads the model (60 MB) and checks it
 trellis-voice-setup --check   # optional: read five sentences aloud and compare; each recording is
                               # in a private file in memory until it was recognised

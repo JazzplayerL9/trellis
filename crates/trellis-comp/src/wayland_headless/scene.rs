@@ -276,7 +276,7 @@ impl HeadlessWaylandState {
         };
         let mut nodes = self.layer_nodes(false);
         self.leaving_nodes(&wm, &look, false, &mut nodes);
-        self.ghost_nodes(&wm, &look, |id| cover != Some(id), &mut nodes);
+        self.ghost_nodes(&look, |id| cover != Some(id), &mut nodes);
         self.window_nodes(&wm, &look, |w| !w.floating && !is_cover(w), &mut nodes);
         let mut landing = self.landing_nodes(&look);
         if !self.moves_floating() {
@@ -300,7 +300,7 @@ impl HeadlessWaylandState {
             });
             layers = above;
             nodes.extend::<Vec<_>>(hidden);
-            self.ghost_nodes(&wm, &look, |id| cover == Some(id), &mut nodes);
+            self.ghost_nodes(&look, |id| cover == Some(id), &mut nodes);
             self.window_nodes(&wm, &look, is_cover, &mut nodes);
             self.leaving_nodes(&wm, &look, true, &mut nodes);
             self.window_nodes(&wm, &look, rose, &mut nodes);
@@ -541,11 +541,8 @@ impl HeadlessWaylandState {
         nodes: &mut Vec<SceneNode<'a>>,
     ) {
         let cover = self.presented_cover();
-        let tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, trellis_proto::OutputState::window_tags);
-        for window in self.stacked(wm) {
+        let tags = self.core.shown_tags();
+        for window in self.stacked(wm.windows.iter().collect()) {
             if !wanted(window) || (window.tag_mask & tags) == 0 {
                 continue;
             }
@@ -651,16 +648,12 @@ impl HeadlessWaylandState {
     /// Closed windows still in their tiles while a layout transaction is pending.
     fn ghost_nodes<'a>(
         &'a self,
-        wm: &WmState,
         look: &WindowLook,
         wanted: impl Fn(u64) -> bool,
         nodes: &mut Vec<SceneNode<'a>>,
     ) {
         let cover = self.presented_cover();
-        let tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let tags = self.core.shown_tags();
         for ghost in self.layout_txn.ghosts() {
             if !wanted(ghost.id) || (ghost.tag_mask & tags) == 0 {
                 continue;
