@@ -577,18 +577,20 @@ impl HeadlessWaylandState {
             };
             let surfaces = self.window_surfaces(window.id, window.geometry);
             let node = self.window_node(look, &draw, surfaces);
-            let strip = node.as_ref().and_then(|_| self.strip_node(&draw));
+            let strip = node
+                .as_ref()
+                .and_then(|_| self.strip_node(window.id, &draw));
             nodes.extend(node);
             nodes.extend(strip);
         }
     }
 
-    /// The tabs above the window of `draw`, if it is in a group. They move with it.
-    fn strip_node(&self, draw: &WindowDraw) -> Option<SceneNode<'_>> {
+    /// The tabs above window `window`, drawn as `draw`, if it is in a group. They move with it.
+    fn strip_node(&self, window: u64, draw: &WindowDraw) -> Option<SceneNode<'_>> {
         if draw.plain {
             return None;
         }
-        let (id, picture) = self.strip_above(draw.window?)?;
+        let (id, picture) = self.strip_above(window)?;
         let scale = self.output_scale.max(1);
         let layout = physical_rect(draw.rect, scale);
         let (rect, alpha) = draw
@@ -603,7 +605,7 @@ impl HeadlessWaylandState {
         };
         let mut node = SceneNode::bare(NodeKind::Tabs, vec![surface], dst);
         node.alpha = alpha;
-        node.private = self.has_private_tab(draw.window?);
+        node.private = self.has_private_tab(window);
         Some(node)
     }
 
@@ -638,7 +640,10 @@ impl HeadlessWaylandState {
                     window.fullscreen,
                     self.is_private(&window.app_id),
                 );
-                nodes.extend(self.window_node(look, &draw, surfaces));
+                let node = self.window_node(look, &draw, surfaces);
+                let strip = node.as_ref().and_then(|_| self.strip_node(id, &draw));
+                nodes.extend(node);
+                nodes.extend(strip);
             }
         }
         for (snapshot, rect, pose) in self.motions.closing() {

@@ -260,3 +260,65 @@ fn turning_off_or_resetting_drops_everything_at_once() -> TestResult {
     let _ = m.configure(Some(Duration::ZERO));
     check(!m.enabled(), "zero length must mean off")
 }
+
+#[test]
+fn fingers_pull_the_next_workspace_in_and_letting_go_finishes_it() -> TestResult {
+    let t0 = Instant::now();
+    let mut m = resting(t0);
+    let x = |m: &Motions<_>, id, rect| m.pose(id, rect).map(|p| (p.x, p.alpha));
+    let out = |m: &Motions<_>| m.leaving().map(|(id, _, p)| (id, p.x)).collect::<Vec<_>>();
+    m.pull(-20.0, 200.0, Some(vec![shown(2, LEFT)]));
+    check(m.pulled_from() == Some(200.0), "where it is")?;
+    check(x(&m, 1, FULL) == Some((-20.0, 1.0)), "it does not follow")?;
+    check(out(&m) == [(2, 180.0)], "the other is not beside it")?;
+    check(!m.active(), "nothing is timed")?;
+    check(
+        m.observe(t0, 1, &[shown(1, FULL)], false).redraw,
+        "no frame",
+    )?;
+    check(
+        !m.observe(t0, 1, &[shown(1, FULL)], false).redraw,
+        "frames while the fingers lie still",
+    )?;
+    m.pull(-60.0, 200.0, None);
+    check(out(&m) == [(2, 140.0)], "its windows are forgotten")?;
+
+    // They let go, and it is the next workspace: on from there, and nothing fades.
+    let _ = m.observe(t0, 2, &[shown(2, LEFT)], false);
+    check(x(&m, 2, LEFT) == Some((140.0, 1.0)), "it jumps")?;
+    check(out(&m) == [(1, -60.0)], "the old one jumps")?;
+    let _ = m.observe(t0 + LEN / 2, 2, &[shown(2, LEFT)], false);
+    let half = x(&m, 2, LEFT).unwrap_or_default();
+    check(half.0 > 0.0 && half.0 < 140.0 && near(half.1, 1.0), "stuck")?;
+    let _ = m.observe(t0 + LEN, 2, &[shown(2, LEFT)], false);
+    check(!m.active() && m.leaving().next().is_none(), "not at rest")
+}
+
+#[test]
+fn a_workspace_pulled_halfway_goes_back() -> TestResult {
+    let t0 = Instant::now();
+    let mut m = resting(t0);
+    let both = vec![shown(2, LEFT), shown(1, FULL)];
+    m.pull(30.0, -200.0, Some(both));
+    check(
+        m.pose(1, FULL).is_some_and(|p| near(p.x, 0.0)),
+        "a window on both workspaces moves",
+    )?;
+    m.pull(30.0, -200.0, Some(vec![shown(2, LEFT)]));
+    m.let_go(t0);
+    let _ = m.observe(t0, 1, &[shown(1, FULL)], false);
+    check(
+        m.pose(1, FULL).is_some_and(|p| near(p.x, 30.0)),
+        "it jumps back",
+    )?;
+    let end = m.observe(t0 + LEN, 1, &[shown(1, FULL)], false);
+    check(end.redraw && !m.active(), "not at rest")?;
+    check(m.leaving().next().is_none(), "the other one stays")?;
+
+    m.pull(30.0, -200.0, Some(vec![shown(2, LEFT)]));
+    let _ = m.reset();
+    check(m.leaving().next().is_none(), "it outlives the lock")?;
+    let _ = m.configure(None);
+    m.pull(30.0, -200.0, Some(vec![shown(2, LEFT)]));
+    check(m.pulled_from().is_none(), "animations are off")
+}

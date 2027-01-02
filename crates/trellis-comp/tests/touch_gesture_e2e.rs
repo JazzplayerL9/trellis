@@ -2,9 +2,10 @@
 
 mod scene_support;
 
-use scene_support::{GREEN, Scene, TestResult, check};
+use scene_support::{GREEN, RED, Scene, TestResult, check, expect_absent, expect_fill, inner};
+use trellis_comp::actions::{KeyModifiers, KeySymbol};
 use trellis_comp::touch_gesture::{TouchGesture, What};
-use trellis_proto::TrellisConfig;
+use trellis_proto::{Rect, TrellisConfig};
 
 fn send(scene: &Scene, all: &[What]) -> TestResult {
     for (time, what) in (1_000..).step_by(10).zip(all) {
@@ -54,6 +55,82 @@ fn three_fingers_go_to_the_next_workspace_and_back() -> TestResult {
     scene.server()?.state_mut().apply_config(config)?;
     swipe(&mut scene, 3, -40.0, false)?;
     check(shown(&scene)? == 1, "switched off, and it changed")
+}
+
+#[test]
+fn the_next_workspace_comes_along_with_the_fingers() -> TestResult {
+    let mut config = TrellisConfig::default();
+    config.theme.animation_ms = 100;
+    let mut scene = Scene::start("swipe-picture", config)?;
+    let t0 = std::time::Instant::now();
+    let at = |scene: &Scene, ms: u64| -> TestResult {
+        let now = t0 + std::time::Duration::from_millis(ms);
+        scene.server()?.state_mut().set_motion_clock(Some(now));
+        Ok(())
+    };
+    at(&scene, 0)?;
+    let go = |scene: &mut Scene, tag| -> TestResult {
+        scene
+            .server()?
+            .simulate_key(KeyModifiers::SUPER, KeySymbol::Digit(tag))?;
+        scene.roundtrip()
+    };
+    let left = scene.open("left")?;
+    scene.answer(&left, RED)?;
+    go(&mut scene, 2)?;
+    let right = scene.open("right")?;
+    scene.answer(&right, GREEN)?;
+    go(&mut scene, 1)?;
+    at(&scene, 1_000)?;
+    scene.roundtrip()?;
+    let place = scene.geometry("left")?;
+    let whole = scene.frame()?;
+    let moved = |rect: Rect, by: i32| Rect {
+        x: rect.x + by,
+        width: rect.width / 4,
+        ..rect
+    };
+    let wide = i32::try_from(whole.width())?;
+    expect_absent(&whole, GREEN, "at rest")?;
+
+    // 216 pixels: 16 to settle, and half a workspace.
+    send(
+        &scene,
+        &[What::SwipeBegin(3), What::SwipeUpdate(-216.0, 0.0)],
+    )?;
+    scene.roundtrip()?;
+    let half = scene.frame()?;
+    let in_middle = Rect {
+        x: wide / 2 + 40,
+        ..moved(inner(place)?, 0)
+    };
+    expect_fill(&half, in_middle, GREEN, "the next one is half in")?;
+    let still = Rect { x: 40, ..in_middle };
+    expect_fill(&half, still, RED, "this one is half out")?;
+    check(shown(&scene)? == 1, "it changed before the fingers lifted")?;
+
+    // Back with them: nothing has happened.
+    send(
+        &scene,
+        &[What::SwipeUpdate(200.0, 0.0), What::SwipeEnd(false)],
+    )?;
+    at(&scene, 2_000)?;
+    scene.roundtrip()?;
+    check(shown(&scene)? == 1, "it changed although they went back")?;
+    expect_absent(&scene.frame()?, GREEN, "after going back")?;
+
+    // Without the round corners.
+    let middle = Rect {
+        y: in_middle.y + 20,
+        height: in_middle.height - 40,
+        ..moved(place, 40)
+    };
+    swipe(&mut scene, 3, -80.0, false)?;
+    at(&scene, 3_000)?;
+    scene.roundtrip()?;
+    check(shown(&scene)? == 0b10, "it did not change")?;
+    expect_fill(&scene.frame()?, middle, GREEN, "the next one")?;
+    expect_absent(&scene.frame()?, RED, "after the change")
 }
 
 #[test]

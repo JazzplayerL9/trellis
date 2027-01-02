@@ -6,7 +6,8 @@
 //!
 //! - Three fingers sideways are ours, if the setting says so. All other gestures belong to the
 //!   program under the pointer, such as a pinch that makes a page larger.
-//! - Nothing happens until the fingers lift, so going back with them is a way out.
+//! - The picture goes with the fingers, and the workspace changes once they lift, so going back
+//!   with them is a way out.
 //! - It counts as soon as the fingers went 200 pixels, or left the touchpad quickly.
 //!
 //! # Research
@@ -14,7 +15,8 @@
 //! niri (`input/mod.rs`) and Hyprland (`UnifiedWorkspaceSwipeGesture.cpp`). All decide when the
 //! fingers lift. GNOME has the best rule, by way or by speed, so a short quick stroke is enough;
 //! the direction is settled after 16 pixels there and in niri, and follows "natural scrolling".
-//! They also move the picture along with the fingers, which Trellis does not do yet.
+//! The picture goes with the fingers as in all of them, a workspace for GNOME's 400 pixels; past
+//! the last one it does not move.
 
 use smithay::backend::input::{
     Event as _, GestureBeginEvent as _, GestureEndEvent as _, GesturePinchUpdateEvent as _,
@@ -27,8 +29,11 @@ pub const FINGERS: u32 = 3;
 /// Movement in pixels after which it is settled whether it goes sideways.
 const SETTLED: f64 = 16.0;
 
-/// Movement in pixels that is enough however slow it was: half of GNOME's 400 for a workspace.
-const FAR: f64 = 200.0;
+/// Movement in pixels that moves the picture by a whole workspace, as in GNOME.
+const WORKSPACE: f64 = 400.0;
+
+/// Movement in pixels that is enough however slow it was.
+const FAR: f64 = WORKSPACE / 2.0;
 
 /// Speed in pixels per millisecond that is enough for a short way.
 const FAST: f64 = 0.6;
@@ -161,6 +166,17 @@ impl Swipe {
         self.recent.push((time, x));
     }
 
+    /// How far the picture is to the right now, as a share of the screen from -1 to 1. `None` as
+    /// long as it is not settled that it goes sideways. `natural` as in [`Self::lifted`].
+    #[must_use]
+    pub fn share(&self, natural: bool) -> Option<f64> {
+        self.sideways.filter(|sideways| *sideways)?;
+        // From where it was settled, so that the picture does not jump.
+        let way = (self.x.abs() - SETTLED).max(0.0).copysign(self.x);
+        let way = if natural { way } else { -way };
+        Some((way / WORKSPACE).clamp(-1.0, 1.0))
+    }
+
     fn forget(&mut self, now: u32) {
         self.recent
             .retain(|(time, _)| now.wrapping_sub(*time) <= RECENT_MS);
@@ -215,6 +231,21 @@ mod tests {
         assert_eq!(swipe(&[(-2.0, 0.0); 60], 400, true), None, "not far enough");
         assert_eq!(swipe(&[(12.0, 1.0); 6], 0, true), Some(Previous), "quick");
         assert_eq!(swipe(&[(12.0, 1.0); 6], 400, true), None, "then it stopped");
+    }
+
+    #[test]
+    fn the_picture_goes_with_the_fingers() {
+        let mut swipe = Swipe::default();
+        swipe.moved(0, -10.0, 1.0);
+        assert_eq!(swipe.share(true), None, "not settled");
+        swipe.moved(10, -106.0, 1.0);
+        assert_eq!(swipe.share(true), Some(-0.25));
+        assert_eq!(swipe.share(false), Some(0.25));
+        swipe.moved(20, -900.0, 1.0);
+        assert_eq!(swipe.share(true), Some(-1.0), "no further than one");
+        let mut up = Swipe::default();
+        up.moved(0, 3.0, 40.0);
+        assert_eq!(up.share(true), None);
     }
 
     #[test]

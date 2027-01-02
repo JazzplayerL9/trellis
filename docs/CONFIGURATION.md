@@ -404,7 +404,8 @@ Latin ones, or else as the US letter in the same place.
 
 ### Touchpad gestures
 
-Move **three fingers sideways** to go to the workspace before or after this one. It changes when you
+Move **three fingers sideways** to go to the workspace before or after this one. That
+workspace comes along with your fingers (not with `animations = false`), and it changes when you
 lift them, if they went far enough or left quickly; go back with them first and nothing happens. With
 `touchpad_natural_scroll` three fingers to the left go on to the next one, without it to the right. It
 stops at workspaces 1 and 9. `three_finger_tag_swipe = false` turns it off.
