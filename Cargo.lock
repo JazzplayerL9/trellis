@@ -4150,6 +4150,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellis-machine"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "trellis-test-support",
+]
+
+[[package]]
 name = "trellis-mcp"
 version = "0.1.0"
 dependencies = [
@@ -4278,6 +4286,7 @@ dependencies = [
  "trellis-layout",
  "trellis-layout-script",
  "trellis-lock",
+ "trellis-machine",
  "trellis-notify",
  "trellis-proto",
  "trellis-rhai-host",

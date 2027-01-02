@@ -486,6 +486,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
 | `trellis-clip` | The clipboard keeper: what was copied stays when its program closes. The session starts it; it also works on any compositor with `ext-data-control-v1`. |
+| `trellis-machine` | What a Linux machine is busy with: its programs, how long they wait for memory, processor and disk, and ending one process without hitting another. Knows nothing of Trellis. |
 | `trellis-values` | Named values with their age: whoever measures something sets it, whoever wants it reads the last one and can tell whether it is still good. Knows nothing of Trellis. |
 | `trellis-watch` | Counts what each piece of a program takes and how often it was late (`trellis-pieces` shows it), and sends the service manager a sign of life (`sd_notify`) from a program's main loop, so that one that hangs is started again. Knows nothing of Trellis. |
 | `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |

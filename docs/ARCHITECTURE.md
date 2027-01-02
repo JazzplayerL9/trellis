@@ -374,7 +374,7 @@ Triggered via hardcoded compositor hotkey or automatically upon screen lock (`ex
 ## 4. Proposed Rust Workspace Layout
 
 This is the target. Today's crates are listed in the [README](../README.md#how-it-is-built):
-`trellis-client`, `trellis-clip`, `trellis-draw`, `trellis-layout`, `trellis-layout-script`, `trellis-lock`, `trellis-notify`, `trellis-pointer`, `trellis-values`, `trellis-watch`,
+`trellis-client`, `trellis-clip`, `trellis-draw`, `trellis-layout`, `trellis-layout-script`, `trellis-lock`, `trellis-machine`, `trellis-notify`, `trellis-pointer`, `trellis-values`, `trellis-watch`,
 `trellis-sandbox`, `trellis-settings`, `trellis-shot`, `trellis-speak`, `trellis-tray`,
 `trellis-workshop` and `trellis-test-support` have been added; `trellis-rescue-tui` and
 `trellis-safe-shell` are programs inside `trellis-boot-guard` and `trellis-shell`; and

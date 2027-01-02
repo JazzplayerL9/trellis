@@ -32,7 +32,7 @@ chrono.workspace = true
 clap.workspace = true
 eframe = { workspace = true, optional = true }
 egui.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "param", "stdio", "time"] }
+rustix = { workspace = true, features = ["event", "fs", "stdio", "time"] }
 smithay-client-toolkit = { workspace = true, features = ["calloop"] }
 thiserror.workspace = true
 tokio.workspace = true
@@ -46,6 +46,7 @@ trellis-lock.workspace = true
 trellis-notify.workspace = true
 trellis-tray.workspace = true
 trellis-rhai-host = { path = "../trellis-rhai-host" }
+trellis-machine.workspace = true
 trellis-values.workspace = true
 trellis-watch.workspace = true
 trellis-sandbox.workspace = true

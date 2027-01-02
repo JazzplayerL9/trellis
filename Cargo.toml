@@ -15,6 +15,7 @@ members = [
     "crates/trellis-notify",
     "crates/trellis-client",
     "crates/trellis-pointer",
+    "crates/trellis-machine",
     "crates/trellis-values",
     "crates/trellis-watch",
     "crates/trellis-layout",
@@ -69,6 +70,7 @@ trellis-tray = { path = "crates/trellis-tray" }
 trellis-sandbox = { path = "crates/trellis-sandbox" }
 trellis-client = { path = "crates/trellis-client" }
 trellis-pointer = { path = "crates/trellis-pointer" }
+trellis-machine = { path = "crates/trellis-machine" }
 trellis-values = { path = "crates/trellis-values" }
 trellis-watch = { path = "crates/trellis-watch" }
 trellis-layout = { path = "crates/trellis-layout" }

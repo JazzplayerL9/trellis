@@ -12,9 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::processes::Processes;
+use trellis_machine::processes::{Program, Watch};
 use trellis_rhai_host::SystemReadings;
-use trellis_rhai_host::api::state::MAX_HISTORY;
+use trellis_rhai_host::api::state::{BusyProgram, MAX_BUSY_PROGRAMS, MAX_HISTORY};
 
 /// hwmon drivers of processors.
 const CPU_SENSORS: [&str; 4] = ["coretemp", "k10temp", "zenpower", "cpu_thermal"];
@@ -26,7 +26,7 @@ pub struct Sampler {
     /// Busy and total processor time at the last sample, in ticks.
     cpu: (u64, u64),
     sensor: Option<PathBuf>,
-    processes: Processes,
+    processes: Watch,
     readings: SystemReadings,
 }
 
@@ -44,7 +44,7 @@ impl Sampler {
             root: root.to_path_buf(),
             cpu: (0, 0),
             sensor: find_sensor(&root.join("sys/class/hwmon")),
-            processes: Processes::default(),
+            processes: Watch::default(),
             readings: SystemReadings::default(),
         }
     }
@@ -71,7 +71,10 @@ impl Sampler {
             }
             self.cpu = (busy, total);
             r.busy_programs = if programs {
-                self.processes.busiest(&self.root.join("proc"), passed)
+                let busiest = self
+                    .processes
+                    .busiest(&self.root.join("proc"), MAX_BUSY_PROGRAMS);
+                busiest.map(|all| all.into_iter().map(|p| shown(p, passed)).collect())
             } else {
                 self.processes.forget();
                 None
@@ -117,18 +120,27 @@ impl Sampler {
     }
 }
 
+/// `program`, while the whole machine had `passed` ticks.
+fn shown(program: Program, passed: u64) -> BusyProgram {
+    BusyProgram {
+        name: program.name,
+        cpu_pct: percent(program.ticks, passed),
+        memory_gb: gib(program.memory / 1024),
+    }
+}
+
 // Counters stay far below 2^52, where the conversion is exact.
 #[allow(clippy::cast_precision_loss)]
 fn ratio(part: u64, whole: u64) -> f64 {
     part as f64 / whole.max(1) as f64
 }
 
-pub(super) fn percent(part: u64, whole: u64) -> f64 {
+fn percent(part: u64, whole: u64) -> f64 {
     tenth((ratio(part, whole) * 100.0).clamp(0.0, 100.0))
 }
 
 /// `kib` KiB in GiB.
-pub(super) fn gib(kib: u64) -> f64 {
+fn gib(kib: u64) -> f64 {
     tenth(ratio(kib, 1024 * 1024))
 }
 
