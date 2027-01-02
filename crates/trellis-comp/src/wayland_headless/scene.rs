@@ -32,7 +32,7 @@ use trellis_proto::{Rect, WindowSummary, WmState};
 
 use super::behind::solid_parts;
 use super::layout_txn::{ClosingSnapshot, SnapshotContent};
-use super::private_windows::black_out;
+use super::private_windows::{black_out, is_left_out, is_private_widget};
 use super::{
     CapturedShmBuffer, DmabufSurfacePlacement, HeadlessWaylandState, PixelSource,
     build_dmabuf_placement, clipboard_list, layer_shell, shm_physical_size_from_states,
@@ -321,7 +321,7 @@ impl HeadlessWaylandState {
         let private: Vec<ObjectId> = self
             .layer_surfaces
             .iter()
-            .filter(|surface| clipboard_list::is_the_list(surface))
+            .filter(|surface| clipboard_list::is_the_list(surface) || is_left_out(surface))
             .map(|surface| surface.wl_surface().id())
             .collect();
         let mut nodes = self.scene();
@@ -446,6 +446,8 @@ impl HeadlessWaylandState {
     }
 
     fn layer_nodes(&self, above: bool) -> Vec<SceneNode<'_>> {
+        let widgets = self.layer_surfaces.iter().filter(|s| is_private_widget(s));
+        let private: Vec<ObjectId> = widgets.map(|s| s.wl_surface().id()).collect();
         self.free_layer_placements(above)
             .into_iter()
             .map(|p| {
@@ -455,13 +457,16 @@ impl HeadlessWaylandState {
                     width: p.phys_w,
                     height: p.phys_h,
                 };
+                let is_private = private.contains(&p.surface_id);
                 let surface = SceneSurface {
                     solid: Vec::new(),
                     id: PixelSource::Client(p.surface_id),
                     content: SurfaceContent::Shm(p.buffer),
                     dst,
                 };
-                SceneNode::bare(NodeKind::Layer, vec![surface], dst)
+                let mut node = SceneNode::bare(NodeKind::Layer, vec![surface], dst);
+                node.private = is_private;
+                node
             })
             .collect()
     }

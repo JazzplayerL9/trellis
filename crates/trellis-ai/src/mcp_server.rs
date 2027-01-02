@@ -44,6 +44,7 @@ use trellis_mcp::protocol::{LEGACY_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSION};
 
 use trellis_proto::desktop_apps::InstalledApp;
 use trellis_proto::documents::OpenRequest;
+use trellis_proto::system_report::ReportKind;
 use trellis_proto::widget_tool::WidgetReply;
 use trellis_proto::{ActionGroup, ActionResult, DesktopAction};
 
@@ -108,6 +109,18 @@ pub trait Desktop {
     fn conjure(&mut self, tool: &str, args: &Value) -> Result<WidgetReply, String> {
         let _ = (tool, args);
         Err("This desktop has no widgets.".to_owned())
+    }
+
+    /// Tells about the machine what the user agrees to. Waits for them.
+    ///
+    /// # Errors
+    /// Why not; the message goes to the model.
+    fn report(&mut self, about: ReportKind) -> ActionResult {
+        let _ = about;
+        Err(trellis_proto::ActionError::new(
+            trellis_proto::ActionErrorCode::Unsupported,
+            "Nothing can be told about this computer here.",
+        ))
     }
 
     /// Looks up on the web what the user typed.
@@ -363,6 +376,8 @@ fn act(tool: &str, args: &Value, desktop: &mut dyn Desktop) -> Value {
     }
     let result = if tool == "run_in_terminal" {
         action_tools::proposed_command(args).map(|command| desktop.propose(command))
+    } else if tool == "system_report" {
+        action_tools::report_about(args).map(|about| desktop.report(about))
     } else {
         action_tools::action(tool, args).map(|action| match OpenRequest::from_action(&action) {
             Some(what) => desktop.open(what),

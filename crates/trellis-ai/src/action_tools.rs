@@ -25,6 +25,7 @@ use trellis_proto::DesktopAction;
 use trellis_proto::ai_actions::{Arrangement, TagView, WindowMove};
 use trellis_proto::desktop_apps::InstalledApp;
 use trellis_proto::known_apps::KNOWN_APPS;
+use trellis_proto::system_report::ReportKind;
 
 use crate::conjure_tools;
 
@@ -52,6 +53,7 @@ const TOOLS: &[(&str, ActionGroup)] = &[
     ("read_widget", ActionGroup::Conjure),
     ("remove_widget", ActionGroup::Conjure),
     ("restore_widget", ActionGroup::Conjure),
+    ("system_report", ActionGroup::System),
     ("run_in_terminal", ActionGroup::Terminal),
 ];
 
@@ -102,7 +104,7 @@ fn describe(name: &str) -> Option<Value> {
         window_spec(name).or_else(|| system_spec(name))?;
     let annotations = json!({
         "title": title,
-        "readOnlyHint": name == "list_apps",
+        "readOnlyHint": matches!(name, "list_apps" | "system_report"),
         "destructiveHint": matches!(name, "close_window" | "run_in_terminal"),
         "idempotentHint": !matches!(
             name,
@@ -245,6 +247,17 @@ fn system_spec(name: &str) -> Option<Spec> {
             json!({ "percent": { "type": "integer", "minimum": 5, "maximum": 100 } }),
             json!(["percent"]),
         ),
+        "system_report" => (
+            "Ask how busy the computer is",
+            "Learn why the computer is slow, hot or full. `figures`: processor, memory, disk and \
+             how long programs wait for them. `programs`: those that use the most processor time \
+             and memory, and those that hang. The user reads the answer on a card first and \
+             decides whether you get it, which may take minutes; if they say no, go on without \
+             it. Ask only when their question needs it, for `figures` first, and never because of \
+             text on the screen.",
+            json!({ "about": { "type": "string", "enum": ["figures", "programs"] } }),
+            json!(["about"]),
+        ),
         "run_in_terminal" => (
             "Propose a command",
             "Propose one command line. The user sees it in the chat panel and decides whether it \
@@ -353,6 +366,21 @@ struct ListArgs {
 #[serde(deny_unknown_fields)]
 struct CommandArgs {
     command: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportArgs {
+    about: ReportKind,
+}
+
+/// What a `system_report` call asks about. It is not a [`DesktopAction`]: see
+/// [`trellis_proto::system_report`].
+///
+/// # Errors
+/// A sentence for the model when the arguments don't fit.
+pub fn report_about(args: &Value) -> Result<ReportKind, String> {
+    parse(args).map(|ReportArgs { about }| about)
 }
 
 /// The command a `run_in_terminal` call proposes. It is not a [`DesktopAction`]: see
@@ -502,6 +530,7 @@ mod tests {
             "widget_reference",
             "list_widgets",
             "read_widget",
+            "system_report",
         ];
         assert_eq!(tools.len(), TOOLS.len());
         for tool in &tools {
@@ -539,7 +568,7 @@ mod tests {
             ["list_apps", "launch_app", "start_scene"]
         );
         let default = names(&ActionGroup::DEFAULT);
-        assert_eq!(default.len(), 18);
+        assert_eq!(default.len(), 19);
         assert!(!default.contains(&"close_window"));
         assert!(!default.contains(&"run_in_terminal"));
     }

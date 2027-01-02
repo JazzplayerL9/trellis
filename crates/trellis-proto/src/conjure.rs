@@ -57,6 +57,12 @@ impl ConjureConfig {
 /// of their layer, so none can cover the drawer, the chat panel or anything else of the desktop's.
 pub const WIDGET_NAMESPACE: &str = "trellis-widget";
 
+/// The same for a widget that shows which programs run.
+///
+/// No picture of the screen shows it, the AI's least of all ([`crate::system_report`]). One of Trellis's own is left out of them, as a
+/// black box has a size, which the script chooses; what another program gives this name is black.
+pub const PRIVATE_WIDGET_NAMESPACE: &str = "trellis-widget-private";
+
 /// What the AI is asked when the user wants the widget `wish`, from the drawer or the command line.
 #[must_use]
 pub fn wish_prompt(wish: &str) -> String {

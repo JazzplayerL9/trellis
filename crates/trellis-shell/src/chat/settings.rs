@@ -100,6 +100,7 @@ impl Settings {
         self.web
             || self.actions.allows(ActionGroup::Terminal)
             || self.actions.allows(ActionGroup::Open)
+            || self.actions.allows(ActionGroup::System)
     }
 
     /// Why the user cannot talk, if so.

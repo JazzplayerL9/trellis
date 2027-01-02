@@ -42,6 +42,7 @@ pub mod dbus;
 pub mod error;
 pub mod helpers;
 pub mod pipewire;
+pub mod report;
 pub mod role_verify;
 pub mod server;
 pub mod watcher;

@@ -4348,6 +4348,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trellis-client",
+ "trellis-machine",
  "trellis-proto",
  "trellis-sandbox",
  "trellis-test-support",

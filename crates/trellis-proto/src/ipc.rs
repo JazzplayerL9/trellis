@@ -192,6 +192,15 @@ pub enum IpcRequest {
     /// ([`ClientRole::Shell`] only, on the connection that sent [`Self::ShowOffers`]). Added in
     /// protocol 0.1.6, together with `chat` there and `decision` in [`Self::AnswerOffer`].
     EndChat,
+    /// Tell the AI about the machine, once the user has read the answer and agreed
+    /// ([`crate::system_report`]). From [`ClientRole::AiActions`]; the answer,
+    /// [`IpcResponse::Action`], comes after the decision.
+    ReportSystem {
+        /// The token of the question being answered.
+        question: String,
+        /// What about.
+        about: crate::system_report::ReportKind,
+    },
     /// The user's decision about a [`SupervisorEvent::Offer`], on the connection it was
     /// sent to; answered with [`IpcResponse::Action`].
     AnswerOffer {

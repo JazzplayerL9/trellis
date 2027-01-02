@@ -54,7 +54,7 @@ impl SupervisorBroker {
         })
     }
 
-    fn record_refusal<T>(&self, shown: &Result<T, ActionError>) {
+    pub(super) fn record_refusal<T>(&self, shown: &Result<T, ActionError>) {
         if let Err(error) = shown
             && error.code != ActionErrorCode::PrivacyBlackout
         {
@@ -147,7 +147,7 @@ impl SupervisorBroker {
         let result = match &approved.what {
             Proposal::TerminalCommand(what) => self.run_command(what.clone()).await,
             Proposal::OpenDocument(offer) => self.open_approved(offer.clone(), approved.chat).await,
-            Proposal::WorkshopCall(_) => self.hand_back(approved).await,
+            Proposal::WorkshopCall(_) | Proposal::SystemReport(_) => self.hand_back(approved).await,
         };
         if let Err(error) = &result {
             self.actions
@@ -157,14 +157,26 @@ impl SupervisorBroker {
         result
     }
 
-    /// Tells the workshop chat that waits for it, if work may still go on.
+    /// Tells whoever waits for it, if work may still go on.
     async fn hand_back(&self, approved: Approved) -> ActionResult {
         let guard = self.inner.read().await;
         user_can_decide(&guard.privacy)?;
+        if let Some(group) = approved.what.group() {
+            guard.config.ai.actions.require(group)?;
+        }
+        if let (Proposal::SystemReport(report), Some(chat)) = (&approved.what, approved.chat) {
+            self.actions
+                .confirm()
+                .allow_report_for_chat(chat, report.kind);
+        }
+        let summary = match approved.chat {
+            Some(_) => "Approved, for this chat.",
+            None => "Approved, this once.",
+        };
         approved.hand_back()?;
         drop(guard);
         Ok(ActionReport {
-            summary: "Approved, this once.".to_owned(),
+            summary: summary.to_owned(),
             undo: None,
             document: None,
         })
@@ -179,6 +191,9 @@ impl SupervisorBroker {
         let desk = self.actions.confirm();
         if !config.ai.actions.allows(ActionGroup::Open) {
             desk.forget_chat();
+        }
+        if !config.ai.actions.allows(ActionGroup::System) {
+            desk.forget_reports();
         }
         if !config.ai.web.is_on() {
             desk.end_lookups();

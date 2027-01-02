@@ -40,9 +40,8 @@ use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::shell::wlr_layer::LayerSurface;
 use trellis_proto::ShowDesktop;
-use trellis_proto::conjure::WIDGET_NAMESPACE;
 
-use super::layer_shell::has_namespace;
+use super::layer_shell::is_widget;
 use super::{DEFAULT_HEADLESS_OUTPUT, HeadlessWaylandState};
 use crate::actions::{
     ActionOutcome, KeyModifiers, KeySymbol, evdev_to_key_symbol, evdev_to_modifier,
@@ -63,7 +62,7 @@ impl HeadlessWaylandState {
 
     /// Whether layer surface `surface` is a widget that is out of view now.
     pub(super) fn is_hidden_widget(&self, surface: &LayerSurface) -> bool {
-        self.shown_desktop().hides_widgets() && has_namespace(surface, WIDGET_NAMESPACE)
+        self.shown_desktop().hides_widgets() && is_widget(surface)
     }
 
     /// Whether the surface tree with `root` is one of the things this module takes out of view:

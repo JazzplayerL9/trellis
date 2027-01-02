@@ -68,6 +68,7 @@ use trellis_proto::confirm::{
     ConfirmEvent, ConfirmLogEntry, Decision, OFFER_LIFETIME, Offer, Origin, Proposal,
 };
 use trellis_proto::documents::{ChatScope, Document};
+use trellis_proto::system_report::ReportKind;
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::web::Lane;
 use trellis_proto::{ActionError, ActionErrorCode, SupervisorEvent};
@@ -98,6 +99,8 @@ struct Chat {
     /// Tells it from the same conversation before a lock, for which something was allowed.
     number: u64,
     allowed: Vec<ChatScope>,
+    /// What the AI is told about the machine without asking again.
+    reports: Vec<ReportKind>,
 }
 
 /// Names a conversation for [`ConfirmDesk::allow_for_chat`].
@@ -419,6 +422,7 @@ impl ConfirmDesk {
                 token,
                 number,
                 allowed: Vec::new(),
+                reports: Vec::new(),
             });
         }
         state.last_generation = state.last_generation.wrapping_add(1);
@@ -486,6 +490,35 @@ impl ConfirmDesk {
             && !chat.allowed.contains(&scope)
         {
             chat.allowed.push(scope);
+        }
+    }
+
+    /// Whether the user allowed reports about `kind` for the conversation that question `token`,
+    /// which the panel has open, is part of.
+    #[must_use]
+    pub fn chat_allows_report(&self, token: &str, kind: ReportKind) -> bool {
+        let state = self.state();
+        state.question.as_ref().is_some_and(|q| q.token == token)
+            && state
+                .chat
+                .as_ref()
+                .is_some_and(|chat| chat.reports.contains(&kind))
+    }
+
+    /// Allows reports about `kind` for the conversation `chat`, unless that is over.
+    pub fn allow_report_for_chat(&self, chat: ChatNumber, kind: ReportKind) {
+        let mut state = self.state();
+        if let Some(chat) = state.chat.as_mut().filter(|c| c.number == chat.0)
+            && !chat.reports.contains(&kind)
+        {
+            chat.reports.push(kind);
+        }
+    }
+
+    /// Forgets which reports were allowed for the conversation.
+    pub fn forget_reports(&self) {
+        if let Some(chat) = self.state().chat.as_mut() {
+            chat.reports.clear();
         }
     }
 
@@ -583,18 +616,15 @@ impl ConfirmDesk {
         }
     }
 
-    /// Shows `what` and returns the offer's id.
-    fn show(
-        &self,
-        token: &str,
-        what: Proposal,
-        asker: Option<oneshot::Sender<Proposal>>,
-    ) -> Result<u64, ActionError> {
-        // Not in the log or anywhere else before the user has decided.
-        let id = random_id().map_err(|e| {
-            ActionError::new(ActionErrorCode::Failed, format!("No random numbers: {e}"))
-        })?;
-        let mut state = self.state();
+    /// Whether something could be offered for question `token` now.
+    ///
+    /// # Errors
+    /// Why not, as a sentence for the model.
+    pub fn check_offer(&self, token: &str) -> Result<(), ActionError> {
+        Self::may_offer(&mut self.state(), token).map(|_| ())
+    }
+
+    fn may_offer<'a>(state: &'a mut State, token: &str) -> Result<&'a mut Question, ActionError> {
         let Some(question) = state.question.as_mut().filter(|q| q.token == token) else {
             return Err(ActionError::new(
                 ActionErrorCode::Unsupported,
@@ -626,6 +656,22 @@ impl ConfirmDesk {
                  can ask again.",
             ));
         }
+        Ok(question)
+    }
+
+    /// Shows `what` and returns the offer's id.
+    fn show(
+        &self,
+        token: &str,
+        what: Proposal,
+        asker: Option<oneshot::Sender<Proposal>>,
+    ) -> Result<u64, ActionError> {
+        // Not in the log or anywhere else before the user has decided.
+        let id = random_id().map_err(|e| {
+            ActionError::new(ActionErrorCode::Failed, format!("No random numbers: {e}"))
+        })?;
+        let mut state = self.state();
+        let question = Self::may_offer(&mut state, token)?;
         let offer = Offer {
             id,
             what,

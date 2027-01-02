@@ -898,9 +898,7 @@ fn names_of_running_programs_stay_on_the_screen() -> TestResult {
     let kept = f.desk.store().active()?;
     for widget in &kept {
         assert!(widget.storage.is_empty(), "{}", widget.title);
-        let error = widget.error.clone().unwrap_or_default();
-        assert!(!error.contains("private"), "{error}");
-        assert_eq!(widget.id == failing, !error.is_empty(), "{}", widget.title);
+        assert_eq!(widget.error, None, "{}", widget.title);
     }
     Ok(())
 }

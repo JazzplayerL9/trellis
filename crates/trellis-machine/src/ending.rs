@@ -6,8 +6,12 @@
 //! (`pidfd_open(2)`) before that is compared: from then on the kernel itself makes sure that a
 //! signal reaches this process or none.
 //!
-//! Whether a process *may* be ended is for the caller to decide. Here only those of other users
-//! are refused, as the kernel would do.
+//! Whether a process *may* be ended is for the caller to decide. Here those that do not belong to
+//! the user are refused. In `/proc` that includes processes of theirs that let nobody look into
+//! them, such as `ssh-agent`.
+//!
+//! A process can become another program and stay the same process (`execve(2)`), so a caller that
+//! showed its name compares that again.
 //!
 //! # Research (Rule #0); see `ATTRIBUTION.md`
 //! earlyoom opens the descriptor before it sends the signal and waits on it; it asks (`SIGTERM`)
@@ -28,7 +32,7 @@ use crate::processes::{self, Identity};
 pub enum Gone {
     /// It has ended.
     Ended,
-    /// It belongs to somebody else.
+    /// It belongs to somebody else, or lets nobody look into it.
     NotYours,
 }
 
@@ -58,7 +62,8 @@ impl Held {
         Ok(Self { fd })
     }
 
-    /// Asks it to end, which lets it save and tidy up. Returns whether it was there to hear it.
+    /// Asks it to end, which lets it save and tidy up. Returns whether that could be
+    /// sent, which is also so for one that has ended and is still listed.
     #[must_use]
     pub fn ask(&self) -> bool {
         pidfd_send_signal(&self.fd, Signal::TERM).is_ok()

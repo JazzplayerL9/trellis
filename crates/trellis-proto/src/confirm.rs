@@ -17,8 +17,8 @@
 //! step out itself.
 //!
 //! # More kinds, more origins
-//! Kinds so far: a terminal command, a document to open ([`crate::documents`]) and a workshop
-//! step. Another is a [`Proposal`] variant: its exact content, its check in
+//! Kinds so far: a terminal command, a document to open ([`crate::documents`]), a workshop
+//! step and what the AI is told about the machine ([`crate::system_report`]). Another is a [`Proposal`] variant: its exact content, its check in
 //! [`Proposal::validate`], its [`CardText`], its log line and what carries it out. The panel
 //! draws every kind from its [`CardText`] alone. The matches on it have no catch-all, so the
 //! compiler asks for each.
@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai_actions::{ActionError, ActionErrorCode, ActionGroup};
 use crate::documents::DocumentOffer;
+use crate::system_report::SystemReport;
 use crate::terminal_command::{CommandWarning, TerminalCommand, warnings};
 use crate::workshop_call::WorkshopCall;
 
@@ -85,6 +86,8 @@ pub enum Proposal {
     WorkshopCall(WorkshopCall),
     /// Open this document, and perhaps later ones without asking.
     OpenDocument(DocumentOffer),
+    /// Tell the AI exactly this about the machine.
+    SystemReport(SystemReport),
 }
 
 impl Proposal {
@@ -96,16 +99,19 @@ impl Proposal {
         match self {
             Self::TerminalCommand(what) => what.validate(),
             Self::OpenDocument(offer) => offer.validate(),
+            Self::SystemReport(report) => report.validate(),
             Self::WorkshopCall(what) => what.validate(),
         }
     }
 
-    /// The same, as it is written to the log: without lines of the user's files.
+    /// The same, as it is written to the log: without lines of the user's files, or what a
+    /// report says.
     #[must_use]
     pub fn for_log(&self) -> Self {
         match self {
             Self::TerminalCommand(_) | Self::OpenDocument(_) => self.clone(),
             Self::WorkshopCall(what) => Self::WorkshopCall(what.for_log()),
+            Self::SystemReport(report) => Self::SystemReport(report.for_log()),
         }
     }
 
@@ -116,6 +122,7 @@ impl Proposal {
         match self {
             Self::TerminalCommand(_) => Some(ActionGroup::Terminal),
             Self::OpenDocument(_) => Some(ActionGroup::Open),
+            Self::SystemReport(_) => Some(ActionGroup::System),
             Self::WorkshopCall(_) => None,
         }
     }
@@ -139,6 +146,7 @@ impl Proposal {
             },
             Self::WorkshopCall(what) => what.card_text(),
             Self::OpenDocument(offer) => offer.card_text(),
+            Self::SystemReport(report) => report.card_text(),
         }
     }
 }

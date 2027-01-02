@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use trellis_proto::confirm::OFFER_LIFETIME;
 use trellis_proto::documents::OpenRequest;
+use trellis_proto::system_report::ReportKind;
 use trellis_proto::workshop_call::WorkshopCall;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
@@ -72,6 +73,16 @@ pub async fn open_document(socket: &Path, question: String, what: OpenRequest) -
 /// As for [`act`].
 pub async fn web_lookup(socket: &Path, question: String) -> ActionResult {
     request_for(socket, IpcRequest::WebLookup { question }, LOOKUP_TIMEOUT).await
+}
+
+/// Asks the supervisor at `socket` about the machine while answering `question`, and waits for
+/// the user to agree. The summary is the text they read. See [`trellis_proto::system_report`].
+///
+/// # Errors
+/// As for [`act`], also if they did not agree.
+pub async fn system_report(socket: &Path, question: String, about: ReportKind) -> ActionResult {
+    let request = IpcRequest::ReportSystem { question, about };
+    request_for(socket, request, DECISION_TIMEOUT).await
 }
 
 /// Asks the user, through the supervisor at `socket`, about `call`, a step of the workshop chat

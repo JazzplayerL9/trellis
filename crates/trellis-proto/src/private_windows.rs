@@ -64,9 +64,104 @@ pub fn is_private(app_id: &str, more: &[String]) -> bool {
     pinentry || PASSWORD_PROGRAMS.into_iter().any(is) || more.iter().any(|id| is(id))
 }
 
+/// Starts of the process names of such programs and their helpers, in lower case.
+const PASSWORD_PROCESSES: [&str; 22] = [
+    "1password",
+    "authenticator",
+    "bitwarden",
+    "dashlane",
+    "enpass",
+    "ente_auth",
+    "gcr-",
+    "gnome-keyring",
+    "gpg-agent",
+    "keepass",
+    "keeper",
+    "ksecret",
+    "ksshaskpass",
+    "kwallet",
+    "lastpass",
+    "nordpass",
+    "pass",
+    "proton-pass",
+    "qtpass",
+    "seahorse",
+    "secret",
+    "ssh-",
+];
+
+/// Process names of such programs for the terminal, too short to go by how they start.
+const PASSWORD_COMMANDS: [&str; 7] = ["bw", "gopass", "gpg", "gpg2", "lpass", "op", "rbw"];
+
+/// Most characters the kernel keeps of a process's name (`TASK_COMM_LEN`, without its end).
+const MAX_PROCESS_NAME: usize = 15;
+
+/// Whether the process called `name` belongs to a private program.
+///
+/// A process is not called as its windows are: the kernel has the file's name, cut to 15
+/// characters, and helpers have names of their own. So this goes by how a name starts, and by the
+/// last part of an `app_id` in `more` (`org.gnucash.GnuCash` runs as `gnucash`). It hides a few
+/// others, too, which does less harm than naming one too many.
+#[must_use]
+pub fn is_private_process(name: &str, more: &[String]) -> bool {
+    let name = name.trim().trim_start_matches('.').to_ascii_lowercase();
+    let starts = |known: &str| {
+        let known: String = known.to_ascii_lowercase();
+        let known: String = known.chars().take(MAX_PROCESS_NAME).collect();
+        !known.is_empty() && name.starts_with(&known)
+    };
+    let of_more = |id: &String| {
+        let id = id.trim();
+        let id = id.strip_suffix(".desktop").unwrap_or(id);
+        starts(id) || id.rsplit('.').next().is_some_and(starts)
+    };
+    name.contains("pinentry")
+        || PASSWORD_COMMANDS.contains(&name.as_str())
+        || PASSWORD_PROCESSES.into_iter().any(starts)
+        || more.iter().any(of_more)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processes_of_private_programs_are_known_by_their_short_names() {
+        let more = [
+            "org.gnucash.GnuCash".to_owned(),
+            "my-very-long-diary-app".to_owned(),
+        ];
+        for name in [
+            "keepassxc",
+            "keepassxc-proxy",
+            "keepassxc-cli",
+            "KeePassXC",
+            ".keepassxc-wrap",
+            "secrets",
+            "ksshaskpass",
+            "authenticator",
+            "gnome-keyring-d",
+            "bitwarden-deskt",
+            "1Password-Brows",
+            "kwalletd6",
+            "pinentry-qt",
+            "gcr-prompter",
+            "ssh-agent",
+            "op",
+            "gpg",
+            "gnucash",
+            "my-very-long-di",
+        ] {
+            assert!(is_private_process(name, &more), "{name}");
+        }
+        for name in ["firefox", "opera", "bwrap", "foot", "sshd", "gnuplot", ""] {
+            assert!(!is_private_process(name, &more), "{name}");
+        }
+        assert!(!is_private_process(
+            "firefox",
+            &[String::new(), "org.x.".to_owned()]
+        ));
+    }
 
     #[test]
     fn password_managers_are_private_whatever_is_configured() {

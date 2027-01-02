@@ -297,9 +297,10 @@ fn desktop_server(
         config.web.is_on()
             || actions.contains(&ActionGroup::Terminal)
             || actions.contains(&ActionGroup::Open)
+            || actions.contains(&ActionGroup::System)
     });
     if question.is_none() {
-        actions.retain(|group| *group != ActionGroup::Terminal);
+        actions.retain(|group| !matches!(group, ActionGroup::Terminal | ActionGroup::System));
     }
     let mut args = vec![
         "--supervisor-socket".to_owned(),

@@ -38,6 +38,9 @@ use trellis_supervisor::web::WebDesk;
 #[path = "commands/workshop_calls.rs"]
 mod workshop_calls;
 
+#[path = "commands/system_reports.rs"]
+mod system_reports;
+
 #[path = "commands/web_lookup.rs"]
 mod web_lookup;
 
@@ -287,7 +290,7 @@ fn answer(offer: &Offer, approve: bool) -> IpcRequest {
 fn text(offer: &mut Offer) -> std::io::Result<&mut TerminalCommand> {
     match &mut offer.what {
         Proposal::TerminalCommand(what) => Ok(what),
-        Proposal::OpenDocument(_) | Proposal::WorkshopCall(_) => {
+        Proposal::OpenDocument(_) | Proposal::WorkshopCall(_) | Proposal::SystemReport(_) => {
             Err(std::io::Error::other("not a command"))
         }
     }

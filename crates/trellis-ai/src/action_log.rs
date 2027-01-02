@@ -122,6 +122,15 @@ fn render_decision(entry: &ConfirmLogEntry) -> String {
                 .join(" "),
             offer.document.path
         ),
+        (event, Some(Proposal::SystemReport(report))) => format!(
+            "system_report  approved by the user{}: {:?}",
+            if *event == ConfirmEvent::ApprovedForChat {
+                ", for the rest of the chat"
+            } else {
+                ", once"
+            },
+            report.kind
+        ),
         (ConfirmEvent::Failed(code), None) => format!("approved, but failed: {}", code.describe()),
         (event, None) => format!("{event:?}"),
     };

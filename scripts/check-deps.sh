@@ -57,7 +57,7 @@ ALLOW = {
         "trellis-machine", "trellis-rhai-host", "trellis-tray", "trellis-values", "trellis-watch",
         "trellis-sandbox",  # the clipboard window protects itself like the keeper
     },
-    "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-watch", "trellis-web"},
+    "trellis-supervisor": {"trellis-machine", "trellis-proto", "trellis-sandbox", "trellis-watch", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},
 }
 

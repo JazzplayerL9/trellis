@@ -387,6 +387,7 @@ pub struct HeadlessWaylandState {
     /// Pure-Rust `dwl` tiling core.
     pub core: CompositorCore,
     display_handle: DisplayHandle,
+    widget_program: private_windows::WidgetProgram,
     compositor_state: CompositorState,
     shm_state: ShmState,
     dmabuf_state: DmabufState,
@@ -575,6 +576,7 @@ impl HeadlessWaylandState {
             shortcuts: key_sheet::Shortcuts::of(&core),
             core,
             display_handle: dh.clone(),
+            widget_program: private_windows::widget_program(),
             compositor_state,
             shm_state: ShmState::new::<Self>(dh, vec![]),
             dmabuf_state: DmabufState::new(),
@@ -2703,6 +2705,7 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
         self.output.enter(surface.wl_surface());
         layer_shell::record_layer_namespace(&surface, &namespace);
         clipboard_list::record_surface(&surface);
+        self.record_private_widget(&surface);
         debug!(%namespace, "registered wlr-layer-shell surface (awaiting initial commit)");
         self.layer_surfaces.push(surface);
     }

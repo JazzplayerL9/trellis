@@ -17,6 +17,7 @@ use trellis_proto::desktop_apps::{InstalledApp, application_dirs, list_apps};
 use trellis_proto::documents::OpenRequest;
 use trellis_proto::private_windows::is_private;
 use trellis_proto::state::{OutputState, StateSnapshot, WindowSummary};
+use trellis_proto::system_report::ReportKind;
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
 use trellis_proto::{ActionError, ActionErrorCode, ActionGroup, ActionResult, DesktopAction};
 
@@ -210,6 +211,15 @@ impl Desktop for LiveDesktop {
                 .map_err(|e| e.message)?;
         }
         self.widget_tool(snapshot, tool, args)
+    }
+
+    fn report(&mut self, about: ReportKind) -> ActionResult {
+        let question = self.question.clone().unwrap_or_default();
+        self.runtime.block_on(trellis_client::system_report(
+            &self.supervisor_socket,
+            question,
+            about,
+        ))
     }
 
     fn web_lookup(&mut self) -> ActionResult {

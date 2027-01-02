@@ -818,7 +818,7 @@ endpoint = "http://127.0.0.1:8080"   # an OpenAI-compatible server, plain HTTP
 max_tool_rounds = 8             # 1 to 32
 
 [ai.actions]
-allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "brightness", "conjure"]
+allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "brightness", "conjure", "system"]
 ```
 
 - **Providers.** `claude` runs the Claude Code program (`claude`), `gemini` the Antigravity
@@ -848,6 +848,15 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
 - **Actions** in the list run without asking you. `allow = []` makes the AI read-only. `close`
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
+- **How busy the computer is.** `system` lets the AI ask why the computer is slow. Trellis reads
+  the figures (processor, memory, disk, how long programs wait) or the list of the busiest and
+  hanging programs, and a card shows you the exact text. The AI gets it only if you agree: to
+  the list each time, to the figures once or for the rest of the chat. What a cloud provider's AI
+  is told leaves your computer. The list has the programs' names and no command lines, folders or
+  window titles. It leaves out password managers, and programs in `[privacy] private_windows`
+  whose process is named like the last part of the `app_id`. The AI cannot end a program.
+- **Widgets that show running programs** are left out of every screenshot and recording, yours
+  too, and have no picture in the drawer. The AI is not told whether such a widget works.
 - **Documents and folders.** `open` lets the AI open a document of yours in its default
   application, and a folder in a terminal, file manager or picture viewer. It asks with a card in
   the chat panel:

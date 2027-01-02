@@ -79,6 +79,9 @@ pub enum ActionGroup {
     Brightness,
     /// Conjure desktop widgets, change them and take them off the screen (`trellis-conjure`).
     Conjure,
+    /// Ask to be told how busy the machine is ([`crate::system_report`]). The user reads each
+    /// answer first; no [`DesktopAction`] belongs here.
+    System,
     /// Ask a window to close (off by default: an app may discard unsaved work).
     #[serde(alias = "close_window")]
     Close,
@@ -89,7 +92,7 @@ pub enum ActionGroup {
 
 impl ActionGroup {
     /// Every group.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
@@ -99,13 +102,14 @@ impl ActionGroup {
         Self::Volume,
         Self::Brightness,
         Self::Conjure,
+        Self::System,
         Self::Close,
         Self::Terminal,
     ];
 
     /// The groups allowed when the user's config says nothing: everything but [`Self::Close`]
     /// and [`Self::Terminal`].
-    pub const DEFAULT: [Self; 9] = [
+    pub const DEFAULT: [Self; 10] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
@@ -115,6 +119,7 @@ impl ActionGroup {
         Self::Volume,
         Self::Brightness,
         Self::Conjure,
+        Self::System,
     ];
 
     /// The name used in config files and on command lines.
@@ -130,6 +135,7 @@ impl ActionGroup {
             Self::Volume => "volume",
             Self::Brightness => "brightness",
             Self::Conjure => "conjure",
+            Self::System => "system",
             Self::Close => "close",
             Self::Terminal => "terminal",
         }

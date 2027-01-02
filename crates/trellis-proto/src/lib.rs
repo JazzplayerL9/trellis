@@ -109,6 +109,7 @@ pub mod speech;
 pub mod state;
 pub mod stay_awake;
 pub mod synced_folders;
+pub mod system_report;
 pub mod terminal_command;
 pub mod tool_lifecycle;
 pub mod trusted_folders;

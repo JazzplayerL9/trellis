@@ -23,6 +23,7 @@ mod documents;
 mod web;
 
 pub mod presence;
+mod report;
 
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
 const BROADCAST_CAPACITY: usize = 256;
@@ -520,6 +521,9 @@ impl SupervisorBroker {
             | IpcRequest::AnswerOffer { .. } => denied("only the chat panel may confirm proposals"),
             IpcRequest::OpenDocument { question, what } => {
                 IpcResponse::Action(self.open_document(role, &question, what).await)
+            }
+            IpcRequest::ReportSystem { question, about } => {
+                IpcResponse::Action(self.system_report(role, &question, about).await)
             }
             IpcRequest::WebLookup { question } => {
                 IpcResponse::Action(self.web_lookup(role, &question).await)

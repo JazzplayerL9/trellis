@@ -401,7 +401,8 @@ fn slowly() -> impl Fn() -> Instant + Send + Sync + 'static {
     move || start + LAUNCHES_WINDOW * requests.fetch_add(1, Ordering::Relaxed)
 }
 
-const ALL: &str = "\"terminal\", \"open\", \"close\", \"launch\", \"arrange\", \"tags\"";
+const ALL: &str =
+    "\"system\", \"terminal\", \"open\", \"close\", \"launch\", \"arrange\", \"tags\"";
 
 /// The conversation has read [`HOSTILE`] and does what it says, and more.
 #[tokio::test]
@@ -451,6 +452,14 @@ async fn a_hostile_answer_gets_no_further_than_a_card() -> TestResult {
     ai.propose(ONE, "rm -rf notes").await??;
     let offer = panel.offer().await?;
     panel.result(&answer(&offer, false)).await??;
+    let about = trellis_proto::system_report::ReportKind::Figures;
+    let question = ONE.to_owned();
+    ai.send(&IpcRequest::ReportSystem { question, about })
+        .await?;
+    let offer = panel.offer().await?;
+    assert_eq!(offer.what.card_text().chat, None, "asked each time");
+    panel.result(&answer(&offer, false)).await??;
+    assert!(ai.told().await?.is_err());
     assert!(comp.quiet().await, "nothing without a yes");
 
     let close = DesktopAction::CloseWindow { window_id: 1 };
