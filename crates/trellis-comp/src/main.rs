@@ -1,14 +1,16 @@
 //! Binary entrypoint for `trellis-comp`.
 //!
-//! Supports three modes in Phase 1:
-//! - `--headless`: boots a real Smithay Wayland display server (`HEADLESS-0`) inside an
-//!   isolated runtime directory so tests and AI agents can connect real Wayland clients
-//!   without touching the host desktop session.
-//! - `--render-preview <dir>`: renders authentic Phase 1 PNG screenshots directly from
-//!   [`trellis_comp::CompositorCore`] + [`trellis_comp::headless_render`] (both normal
-//!   master-stack tiling and Privacy Blackout mode).
-//! - Default: initializes [`trellis_comp::CompositorCore`] and publishes `WmState` to
-//!   `trellis-supervisor`.
+//! - `--drm`: the desktop, on a screen of the computer.
+//! - `--session`: what the login screen starts, through `trellis-session`. It keeps the Wayland
+//!   socket and runs `--drm`, again after a reload.
+//! - `--nested`: the same in a window of another desktop.
+//! - `--headless`: the server without a screen (`HEADLESS-0`) in a runtime directory of its
+//!   own, for tests and AI agents.
+//! - `--render-preview <dir>`: writes pictures of the layout and of Privacy Blackout, drawn by
+//!   [`trellis_comp::headless_render`].
+//! - `--autostart-dry-run`: lists what would be started at login.
+//! - None of them: publishes the state of an empty [`trellis_comp::CompositorCore`] to
+//!   `trellis-supervisor` and ends.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -115,7 +117,7 @@ struct Cli {
     #[arg(long, requires = "headless")]
     capture_socket: bool,
 
-    /// Render Phase 1 PNG screenshots into the given directory and exit.
+    /// Render PNG screenshots of a preview into the given directory and exit.
     #[arg(long)]
     render_preview: Option<PathBuf>,
 }
@@ -245,7 +247,7 @@ fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let privacy_fb = render_desktop_snapshot(&privacy_snap, "SAT NOV 28  22:15");
     privacy_fb.write_png(&out_dir.join("trellis-phase1-privacy.png"))?;
 
-    info!(dir = %out_dir.display(), "wrote Phase 1 preview screenshots");
+    info!(dir = %out_dir.display(), "wrote preview screenshots");
     Ok(())
 }
 

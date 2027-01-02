@@ -632,7 +632,9 @@ fn a_document_that_changed_at_the_last_moment_does_not_open() -> TestResult {
 /// "Open btop": the entry says `Terminal=true`, and a real `foot` opens a window running it.
 #[test]
 fn a_terminal_program_opens_in_a_terminal_of_its_own() -> TestResult {
-    if !program_on_path(TERMINAL, std::env::var_os("PATH").as_deref()) {
+    if trellis_proto::terminals::usual().program() != TERMINAL
+        || !program_on_path(TERMINAL, std::env::var_os("PATH").as_deref())
+    {
         return Ok(());
     }
     let mut desk = Desk::new("terminal", TrellisConfig::default())?;

@@ -272,7 +272,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Ctrl+R` | Reload Trellis (press twice if it warns that a program would end) |
 | `Super+Ctrl+Shift+R` | Safe mode |
 | Power button / `Super+Escape` | Power menu: lock, sleep, restart, shut down, log out |
-| `Super+Shift+E` | Log out, at once and without asking |
+| `Super+Shift+E` | Log out; asks first if programs would close. Pressed again: yes |
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
 | Media keys | Volume, mute, microphone mute, brightness, play, next, previous, stop; also while locked |
 | **On the cup in the bar** | |

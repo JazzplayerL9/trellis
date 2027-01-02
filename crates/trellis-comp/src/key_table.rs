@@ -368,7 +368,7 @@ impl KeyTable {
             row(Session, NONE, Elsewhere("Power button"), "Power menu"),
             hatch(Session, SC, key('r', A::ReloadSession), "Reload Trellis"),
             hatch(Session, SCS, key('r', A::EnterSafeModeRollback), "Safe mode"),
-            hatch(Session, SS, key('e', A::ExitSession), "Log out at once"),
+            hatch(Session, SS, key('e', A::ExitSession), "Log out"),
             row(Session, CA, Elsewhere("+F1 … F12"), "Another virtual terminal"),
             row(Session, NONE, Elsewhere("Media keys"), "Volume, microphone, brightness, music"),
         ];

@@ -30,7 +30,7 @@ use tracing::info;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
 
-use crate::actions::{ActionOutcome, EvdevKeyTracker};
+use crate::actions::EvdevKeyTracker;
 use crate::gles_composite::{ShmTextureCache, composite_frame_gles, upload_base_texture};
 use crate::scroll::Scroll;
 use crate::wayland_headless::{BaseFrame, HeadlessError, HeadlessWaylandServer};
@@ -162,14 +162,7 @@ pub fn run_nested_winit(
                 server.state_mut().drag_loses_input();
             }
             WinitEvent::Input(input) => {
-                handle_nested_input(
-                    input,
-                    mod_key,
-                    &mut keys,
-                    &mut server,
-                    &mut should_exit,
-                    &mut dirty,
-                );
+                handle_nested_input(input, mod_key, &mut keys, &mut server, &mut dirty);
             }
             WinitEvent::Focus(true) => {}
         });
@@ -195,7 +188,6 @@ fn handle_nested_input(
     mod_key: NestedModKey,
     keys: &mut EvdevKeyTracker,
     server: &mut HeadlessWaylandServer,
-    should_exit: &mut bool,
     dirty: &mut bool,
 ) {
     match input {
@@ -209,10 +201,7 @@ fn handle_nested_input(
                     NestedModKey::Alt => raw_mods.map_alt_to_super(),
                     NestedModKey::Super => raw_mods,
                 };
-                if let Ok(Some(outcome)) = server.key_chord(effective_mods, sym, xkb_keycode) {
-                    if outcome == ActionOutcome::ExitRequested {
-                        *should_exit = true;
-                    }
+                if let Ok(Some(_)) = server.key_chord(effective_mods, sym, xkb_keycode) {
                     *dirty = true;
                     return;
                 }

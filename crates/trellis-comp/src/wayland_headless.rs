@@ -1,12 +1,32 @@
-//! Headless Smithay Wayland display server for isolated sandbox self-testing and off-screen
-//! verification.
+//! The Wayland and X11 server of Trellis, whatever shows its picture.
 //!
-//! Inspired by Niri's unified virtual-output pathway and Hyprland's `HEADLESS-0` fallback
-//! (see `docs/RESEARCH_COMPOSITOR.md`), this module boots a real Wayland display server
-//! inside a caller-specified `runtime_dir` (for example `/tmp/trellis-test-XXXX`) so real
-//! Wayland clients can connect, negotiate `ServerSide` decorations, map `xdg_toplevel` and
-//! `wlr-layer-shell` surfaces, and receive exact `dwl` tiled geometry from
-//! [`crate::CompositorCore`]—without ever touching the host user's live desktop session.
+//! [`HeadlessWaylandServer`] speaks to the programs, asks [`crate::CompositorCore`] where their
+//! windows go, and says what is on the screen. It draws nothing and has no screen itself, hence
+//! its name: the DRM backend and the window of `--nested` feed it with input and paint what it
+//! lists, and with `--headless` nobody does. So the tests run the same server as the desktop,
+//! in a `runtime_dir` of their own and without touching the user's session. (Niri has one path
+//! for real and virtual outputs, too; Hyprland falls back to an output `HEADLESS-0`. See
+//! `docs/RESEARCH_COMPOSITOR.md`.)
+//!
+//! # Which module has what
+//! - **Windows:** `size_limits`, `dialogs`, `content`, `stacking`, `tab_strip`, `fullscreen`,
+//!   `newcomer`, `show_desktop`, `x11_menus`, `popup_place`.
+//! - **Changing the layout:** `layout_txn` (all windows at once), `motion_state`,
+//!   `pointer_drag`, `window_keys`, `layout_folder`.
+//! - **Keyboard and pointer:** `keyboard_focus`, `activation`, `pointer_target`,
+//!   `pointer_constraint`, `client_cursor`.
+//! - **Pictures:** `buffer_ingest` and `shm_store` (what the programs draw), `scene` (all there is
+//!   to paint, in order), `base_frame`, `behind`, `frame_pacing`, `daylight_state`,
+//!   `night_light_state`, `screen_power`.
+//! - **Clipboard, capture and who may see what:** `selections`, `selection_policy`,
+//!   `clipboard_keeper`, `capture_protocol`, `private_windows`.
+//! - **Parts of Trellis that are programs of their own:** `layer_shell`, `bar_request`,
+//!   `chat_panel`, `clipboard_list`, `key_sheet`, `power_menu`.
+//! - **Starting programs, and finding their windows again:** `app_windows`, `ai_windows`,
+//!   `command_terminal`, `terminal_apps`, `scene_windows`, `places`, `kept_title`,
+//!   `crash_guard`.
+//! - **Power:** `idle_inhibit`, `low_battery`, `power_press`.
+//! - **Waking up when there is something to do:** `wake_fds`.
 //!
 //! # Mapping toplevels at their initial commit
 //! An `xdg_toplevel` joins the layout at its initial commit, not at `get_toplevel`, so
@@ -3458,6 +3478,7 @@ impl HeadlessWaylandServer {
             }
             ActionOutcome::NightLightRequested(cmd) => self.state.apply_night_light(cmd),
             ActionOutcome::PowerMenuRequested => self.open_power_menu(),
+            ActionOutcome::ExitRequested => self.ask_to_log_out(),
             ActionOutcome::KeySheetRequested => self.toggle_key_sheet(),
             ActionOutcome::SceneRequested(ref id) => {
                 self.state.scene_windows.asked = Some(id.clone());
@@ -3471,7 +3492,6 @@ impl HeadlessWaylandServer {
             }
             ActionOutcome::PrivacyChanged(_)
             | ActionOutcome::ShellSignal(_)
-            | ActionOutcome::ExitRequested
             | ActionOutcome::ReloadRequested
             | ActionOutcome::NoOp => {}
         }

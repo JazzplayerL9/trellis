@@ -1379,12 +1379,8 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
                 && let Ok(Some(outcome)) = state.server.key_chord(mods, sym, xkb_keycode)
             {
-                match outcome {
-                    ActionOutcome::ExitRequested => {
-                        state.exit_reason = Some(SessionExit::Logout);
-                    }
-                    ActionOutcome::ReloadRequested => state.request_reload(ReloadRequest::Chord),
-                    _ => {}
+                if outcome == ActionOutcome::ReloadRequested {
+                    state.request_reload(ReloadRequest::Chord);
                 }
                 state.mark_scene_dirty();
                 return;

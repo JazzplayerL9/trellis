@@ -108,8 +108,8 @@ pub struct Tools<'a> {
 
 /// Whether the help text of `program` names `option`.
 ///
-/// Distributions ship old versions, and one option too many makes them do nothing. Asks each program once, as an update while Trellis
-/// runs is not worth a wait every time.
+/// Distributions ship old versions, and one option too many makes them do nothing. Asks each program once, as an
+/// update while Trellis runs is not worth a wait every time.
 #[must_use]
 pub fn has_option(program: &str, option: &str) -> bool {
     static HELP: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -131,7 +131,8 @@ pub fn has_option(program: &str, option: &str) -> bool {
                 },
             )
         })
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '=' | '[' | '<'))
+        // Some put links and colours into it.
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
         .any(|word| word == option)
 }
 
