@@ -6,20 +6,11 @@ word, are in the [session log archive](./docs/SESSION_LOG_ARCHIVE.md).
 
 ---
 
-## Current state (2026-12-26)
+## Current state (2027-01-01)
 
 Trellis runs as the author's daily desktop on one Arch Linux laptop. `dev` holds everything below;
-`main` was brought up to `dev` on 2026-12-25, after a full `verify.sh`, a green CI run, a morning's
-use on the laptop, and `cargo mutants` and Miri on the parts listed under Session 21.
-
-## Active Work in Progress
-
-On branch `clipboard-list`: the list of earlier copies, see the newest log entry. Started or agreed:
-
-- 3D printers in workshop chats: in `dev`, tried against stand-ins only; guided set-up and slicing are not started
-- Daily-driver track, in this order: screenshots of an area; screen sharing; configurable keys and keyboard layouts; touch and gestures, then fractional scaling
-- Using Trellis in pieces: the first steps are in `dev`. Still to do, among others: standard protocols for workspaces and windows (`ext-workspace-v1`), so that the shell runs on other compositors
-- Web search for the AI: in `dev` for typed questions; spoken ones are refused for now
+`main` was last brought up to `dev` on 2026-12-31. What is being worked on and what is open, in
+order: the [punch list](https://github.com/JazzplayerL9/trellis/blob/handoff/PUNCHLIST.md).
 
 ## Completed
 
@@ -140,16 +131,12 @@ Later on 2026-12-30, the packages of `66ab0f8` and `939da62`:
 Collected from all entries. Remove a line only when it is fixed or decided.
 
 **Security and AI**
+- Programs of the same user that run outside a sandbox are trusted: Trellis does not protect itself
+  from them yet. Details are not listed here until that is done.
 - If `trellis-ai` is ended while a provider takes more than a second to start, that program can be left running (`watch.rs`).
-- Put off: `trellis-comp` does not protect its own memory (`trellis_sandbox::harden`), as the
-  clipboard keeper does. With Yama's `ptrace_scope = 1`, the default of most distributions, only a
-  parent process can read it. Without that setting any program of the same user can. Hardening it
-  would cost crash dumps, and `role_verify.rs` could not read its `/proc/<pid>/exe` any more; that
-  check needs another way first. `/proc/self` would belong to root, too: ask `getuid` instead.
-- Programs of the same user outside a sandbox can use the capture socket and can defeat the supervisor's check of who is connecting (`role_verify.rs`).
 - Window ids start again after a compositor restart.
-- Of the deliberate breaks prepared for the AI actions (62 left) and the chat panel (33 of 34 left), the rest had not been reported as run.
-- Privacy Blackout does not freeze helper processes (cgroups), mute the microphone, cut the network or stop other programs. `PrivacyGate` has rules for clipboard observation (data-control) and synthetic input (virtual keyboard and pointer), but the compositor offers data control only to its own clipboard keeper and no protocol for input, so nothing uses those rules yet; whoever adds the protocols must connect them. `trellis-sandbox` sets no memory, CPU or process limits.
+- Privacy Blackout does not freeze helper processes, mute the microphone, cut the network or stop other programs. `PrivacyGate` has rules for clipboard observation and synthetic input, but the compositor offers neither to programs; whoever adds the protocols must connect them.
+- `trellis-sandbox` sets no memory, CPU or process limits.
 
 **Compositor**
 - Fullscreen is not kept across a reload and has no direct scanout; the output a client asks for is ignored.
@@ -177,20 +164,6 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - `cargo mutants` partial: `stay_awake.rs` in `trellis-comp`, 7 of 40 missed when time ran out (`set_blocker`; the guard in `set_wanted`). `capture_protocol.rs`: 4 survivors. `trellis-mcp`: 34 missed before its test rework, not repeated since.
 - Miri NOT RUN on the cheaper redraws, nor on `trellis-sandbox` (its `unsafe` is FFI, which Miri cannot execute).
 
-## Next Up (Ordered TODO)
-
-The agreed order is in the [roadmap](./docs/ROADMAP.md#what-comes-next). Next:
-
-1. `trellis-conjure` on the laptop: widgets after a reload and a login, hiding on lock and in Privacy Blackout. (Confirmed 2026-12-24 with Claude: conjuring, changing by request, floating.)
-2. Check the two security fixes with the real programs: one Workshop batch with a build in the sandbox, one Claude question that looks at the desktop, one Gemini question.
-3. Try the list under "Not yet confirmed on hardware" in a live session.
-4. `cargo mutants` and Miri on what the merge to `main` of 2026-12-25 left out; see Session 21.
-
-Technical follow-ups:
-
-1. A restricted Wayland listener for sandboxed helpers (as with `wp_security_context_v1` or niri's `-restricted` socket), freezing helpers during blackout, resource limits, and starting helpers from the settings.
-2. NetworkManager, BlueZ, backlight and `wlr-gamma-control`.
-
 ## Known Blockers / Environment Notes
 
 - **Toolchain:** Rust 1.95 or newer (Edition 2024); development uses `rustc 1.101`, `cargo-mutants 27.1.0` and nightly with Miri on Arch Linux.
@@ -198,7 +171,7 @@ Technical follow-ups:
 - **`/tmp`:** a tmpfs. For large mutant runs use `TMPDIR=$HOME/.cache/trellis-mutants cargo mutants ...`.
 - **Build folder:** this Cargo puts test binaries under `target/debug/build/<pkg>/<hash>/out/`, not `target/debug/deps/`. Tests that look for workspace binaries search upwards (`crates/trellis-supervisor/tests/helpers.rs::real_launcher`).
 - **Offline builds:** a new crate needs one online `cargo fetch`; after that `--offline` works for clippy, tests, docs and mutants.
-- **Packaging:** the Arch `PKGBUILD`s live in a folder next to the checkout (`../TrellisDesktop-pkgbuilds`), not in this repository.
+- **Packaging:** `packaging/arch/PKGBUILD` waits for the first release tag.
 
 ---
 
@@ -262,10 +235,7 @@ survives locking, and copy and paste are off while locked.
   is started instead of looking for the socket; it is known by that and not by a namespace, so no other
   program can hide from captures; text that comes with files is shown; a choice that the compositor
   refuses changes nothing; clicks go by what was drawn; locking ends pastes under way; three small ones.
-  Documented only: hibernation writes the copies to disk. **Open:** any unsandboxed program of the
-  user can read windows' shared memory through `/proc/<pid>/fd` of `trellis-comp`; making it
-  non-dumpable is a step of its own, as it may affect `trellis-reload`. The other windows that
-  the compositor starts (power menu, list of shortcuts, chat) still connect by path.
+  Documented only: hibernation writes the copies to disk.
 - Next: hardware.
 
 ### 2026-12-30 — Clipboard keeper (branch `clipboard`)

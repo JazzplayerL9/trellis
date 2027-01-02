@@ -760,3 +760,15 @@ No code was copied.
 | **niri** (`src/backend/tty.rs`) | GPL-3.0-or-later *(behaviour only; zero code copied)* | The model: it starts without switching the screens off, and removes what the one before left on all planes but the primary ones. |
 | **COSMIC** (`src/backend/kms/device.rs`) | GPL-3.0-only *(behaviour only; zero code copied)* | Starts without a reset too. |
 | **Anvil** (`anvil/src/udev.rs`) | MIT *(no code copied)* | Switches everything off first. Kept for several screens, a kernel that refuses, and after a crash. |
+
+## Smaller pieces of behavior (`trellis-comp`, `trellis-workshop`)
+
+Each is described in the `//!` docs of its module. No code was copied.
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **Hyprland** (`start-hyprland`) and **KWin** (its wrapper) | BSD-3-Clause; GPL-2.0-or-later *(behaviour only; zero code copied)* | `crash_recovery`: starting again in a safe mode, locked if it was locked (Hyprland), on the same socket (KWin). The limit is Trellis' own. |
+| **sway** (`sway/desktop/xwayland.c`) and **dwl** | MIT; GPL-3.0 *(behaviour only; zero code copied)* | `wayland_headless::x11_menus`: an X11 menu goes in front of the others when it opens. |
+| **Anvil** and **niri** | MIT; GPL-3.0-or-later *(behaviour only; zero code copied)* | `wayland_headless::popup_place`: the screen is the room a menu is fitted into. Smithay computes the place, in the order xdg-shell sets. |
+| **KDE** and **GNOME** session saving, **i3** (`i3-save-tree`) | GPL; BSD-3-Clause *(behaviour only; zero code copied)* | `scenes::save`: read and compared, for making a scene of what is open. |
+| **Obsidian** and **Logseq** | proprietary; AGPL-3.0 *(behaviour only; zero code copied)* | `notes_file`: notes are plain Markdown in the user's own folder. |

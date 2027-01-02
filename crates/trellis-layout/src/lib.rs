@@ -55,8 +55,8 @@
 //!
 //! # Not built yet
 //! The trait already has the room for them, so they can come without breaking layouts: greatest
-//! sizes ([`Tile::max`] is not read), layouts that answer to drags and commands
-//! ([`Layout::resize`], [`Layout::message`]), and layouts with memory.
+//! sizes ([`Tile::max`] is not read), and memory and commands for layouts written as scripts. The
+//! only layout with a memory of its own is `tree`.
 //!
 //! # Research (Rules #0 and #5; see `ATTRIBUTION.md`)
 //! The rules were written down on 2026-12-30 from how these desktops behave. Awesome, niri and

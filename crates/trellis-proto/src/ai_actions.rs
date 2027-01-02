@@ -167,7 +167,7 @@ impl std::str::FromStr for ActionGroup {
 /// ```toml
 /// [ai.actions]
 /// allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "brightness",
-///          "conjure"]
+///          "conjure", "system"]
 /// ```
 ///
 /// `allow = []` makes the AI read-only again. `close` and `terminal` are the groups that

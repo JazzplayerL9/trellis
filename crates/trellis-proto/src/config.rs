@@ -493,7 +493,7 @@ pub enum BarEdge {
     Bottom,
 }
 
-/// Built-in status bar module identifiers that can be toggled and reordered in TOML.
+/// Built-in status bar module identifiers that can be switched off in TOML. Their order has no effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BarModule {
@@ -980,7 +980,7 @@ pub struct PrivacyConfig {
     pub fingerprint_finger: Option<String>,
     /// Stay-awake level the compositor starts a login with (`"off"`, the default; `"idle"`
     /// or `"on"`: no idle lock; `"sleep"`: also block suspend and lid-close
-    /// sleep). Applied at login only: a live edit does not override `trellis-awake` or the
+    /// sleep; `"screen"`: also keep the screen on). Applied at login only: a live edit does not override `trellis-awake` or the
     /// keybinding, and an in-session reload keeps the level that was on.
     pub stay_awake_default: crate::stay_awake::StayAwakeLevel,
 }

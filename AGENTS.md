@@ -11,7 +11,7 @@ Before modifying any code:
 3. Read [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) for the subsystem you are touching so you respect crate boundaries (especially compositor vs. shell separation and Privacy Blackout boundaries). It describes the *target* design; STATUS.md says what exists.
 4. Run the verification gate to confirm a clean starting point:
    ```bash
-   ./scripts/verify.sh     # fmt --check, clippy -D warnings (all targets+features), tests, rustdoc -D warnings
+   ./scripts/verify.sh     # crate boundaries, package recipe, fmt, clippy (also without features), tests, rustdoc
    ```
 
 ---
@@ -29,7 +29,7 @@ Before modifying any code:
 - `missing_docs = "warn"` is enabled workspace-wide and treated as an error in CI/Clippy checks.
 
 ### Rule #2: If There's a Way to Break It, Someone's Gonna Break It
-- **No panics, anywhere:** Workspace lints warn on `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `indexing_slicing`, `dbg_macro`, `print_stdout`, `print_stderr`, `pedantic`, and `nursery`, and `./scripts/verify.sh` turns every warning into an error. **This applies to tests too:** test functions return `Result` and use `?` / `ok_or(..)?`; do not add `#[allow(clippy::unwrap_used)]`. The only tolerated `unreachable!` is one forced by an external trait signature with no fallible return (currently Smithay's `XwmHandler::xwm_state`), with its invariant documented at the call site.
+- **No panics, anywhere:** Workspace lints warn on `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, `indexing_slicing`, `dbg_macro`, `print_stdout`, `print_stderr`, `pedantic`, and `nursery`, and `./scripts/verify.sh` turns every warning into an error. **This applies to tests too:** test functions return `Result` and use `?` / `ok_or(..)?`; do not add `#[allow(clippy::unwrap_used)]`. The only tolerated `unreachable!` is one forced by an external trait signature with no fallible return (currently Smithay's `XwmHandler::xwm_state`), with its invariant documented at the call site.
 - **Prefer total, fallible APIs:** Use typed `thiserror` errors, `.get(...)`, saturating/checked arithmetic, bounded buffers, and explicit schema validation before state mutation.
 - **Test adversarially:** Write unit and integration tests for malformed inputs, boundary values (`0`, `u32::MAX`, empty strings, duplicate IDs, zero-size rectangles, disconnect-while-focused, invalid regex, corrupted TOML, oversized IPC frames, Privacy Mode bypass attempts).
 - **Mutation-testing mindset (`cargo mutants`):** Tests must assert *exact behavior and invariants* (not just `is_ok()`), so flipping a `<` to `<=`, deleting a guard clause, or swapping a bitmask causes a test failure.
@@ -58,7 +58,7 @@ Before modifying any code:
 
 ### Rule #8: Branching Strategy (`dev` → `main`)
 - All day-to-day development happens on the **`dev`** branch (or short-lived feature branches merged into `dev`).
-- **Never commit work-in-progress directly to `main`.** Only merge `dev` into `main` when a milestone is complete and passes the full verification suite (`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo mutants`, and Miri on pure-Rust crates).
+- **Never commit work-in-progress directly to `main`.** Only merge `dev` into `main` when a milestone is complete and passes the full verification suite (`./scripts/verify.sh`, `cargo mutants`, and Miri on pure-Rust crates).
 
 ### Rule #9: Commit and Log As You Go
 - Gate every commit on the verify script's **own** exit code: `./scripts/verify.sh && git commit ...` (not on a `grep` of its output, which hides failures).
@@ -74,6 +74,7 @@ Before modifying any code:
 ### Rule #11: Usable in Pieces
 - Take it all, take pieces, take one thing: logic that isn't tied to one program goes into a crate that works without the rest of Trellis running, with documentation and an example.
 - Pieces may share a common crate (`trellis-proto`); keep it light. Don't split off what nobody would use alone.
+- A new crate, or a new dependency between crates, needs a line in `scripts/check-deps.sh`; a new program needs one in `packaging/arch/PKGBUILD`. `verify.sh` checks both.
 
 ### Rule #12: Easy by Default
 - People want things done for them. Every feature works without setup where it can, sets itself up with one confirmation where it can't, and is found without reading the documentation.
