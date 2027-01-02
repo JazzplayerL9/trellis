@@ -83,6 +83,24 @@ impl CompositorCore {
             .collect();
     }
 
+    /// One window takes the other's place in everything the layouts remember: the tile of a group
+    /// stays where it is, whichever of its tabs is shown.
+    pub(in crate::workspace) fn trade_in_memories(&mut self, one: u64, other: u64) {
+        for memory in self.layouts.memory.values_mut() {
+            if !memory.is_about(|id| id == one || id == other) {
+                continue;
+            }
+            let traded = memory.renamed(|id| match id {
+                id if id == one => other,
+                id if id == other => one,
+                id => id,
+            });
+            if let Some(traded) = traded {
+                *memory = traded;
+            }
+        }
+    }
+
     /// What is remembered at `place`, and whether that is from before a reload.
     pub(super) fn remembered_at(&mut self, place: &MemoryPlace) -> (Memory, bool) {
         let memory = self.as_it_is_now(place).unwrap_or_default();
@@ -253,6 +271,69 @@ mod tests {
         let (_, _) = (come_back(&mut core, 0), come_back(&mut core, 1));
         core.adjust_mfact(-0.1);
         assert!(core.layouts.expected.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_stays_in_its_place_when_a_new_window_joins_it() -> Result<(), ProtoError> {
+        let mut core = core()?;
+        let browser = open(&mut core, "browser");
+        let terminal = open(&mut core, "terminal");
+        let before = places(&core, &[browser, terminal]);
+        // It opens beside the browser, which is in use, and a rule puts it with the terminal.
+        core.focus_window(Some(browser));
+        let new = open(&mut core, "terminal");
+        core.join(new, terminal);
+        core.relayout_all();
+        let now = places(&core, &[browser, new]);
+        assert_eq!(now.first(), before.first(), "the browser stays");
+        let sides = |at: Option<&Option<Rect>>| at.copied().flatten().map(|r| (r.x, r.width));
+        assert_eq!(sides(now.get(1)), sides(before.get(1)));
+        // The other tab has the same tile.
+        assert!(core.step_tab(true));
+        assert_eq!(places(&core, &[browser, terminal]), now);
+        Ok(())
+    }
+
+    #[test]
+    fn moved_borders_are_there_again_after_another_layout() -> Result<(), ProtoError> {
+        let mut core = core()?;
+        let left = open(&mut core, "a");
+        let right = open(&mut core, "b");
+        let below = open(&mut core, "c");
+        core.focus_window(Some(left));
+        let last = open(&mut core, "d");
+        let all = [left, last, right, below];
+        for _ in 0..3 {
+            core.adjust_mfact(0.05);
+        }
+        core.even_out();
+        let even = places(&core, &all);
+        let width = |at: Option<&Option<Rect>>| at.copied().flatten().map(|at| at.width);
+        assert_eq!(width(even.first()), width(even.get(2)), "both halves");
+        for _ in 0..3 {
+            core.adjust_mfact(0.05);
+        }
+        let uneven = places(&core, &all);
+        let share = uneven
+            .first()
+            .copied()
+            .flatten()
+            .map(|at| at.width * 100 / 1920);
+        assert!(
+            share.is_some_and(|share| (63..=65).contains(&share)),
+            "{share:?}"
+        );
+        for (away, back) in [(true, false), (false, true)] {
+            assert!(core.step_layout_on("eDP-1", away));
+            assert_ne!(places(&core, &all), uneven);
+            assert!(core.step_layout_on("eDP-1", back));
+            assert_eq!(places(&core, &all), uneven, "{away}");
+        }
+        core.unmap_window(last);
+        let now = places(&core, &[left, right, below]);
+        assert_eq!(now.get(1..), uneven.get(2..), "the others stay");
+        assert_eq!(width(now.first()), width(uneven.first()));
         Ok(())
     }
 }
