@@ -229,8 +229,12 @@ impl HeadlessWaylandServer {
         self.state.stay_awake.hand_over()
     }
 
-    /// Ends stay-awake at logout: releases the logind inhibitor and removes the status file.
+    /// Ends stay-awake at logout: releases the logind inhibitor and removes the status file, and
+    /// that of a scene which changed it.
     pub fn end_stay_awake(&mut self) {
+        if let Some(runtime) = self.socket_path().parent() {
+            crate::scenes::forget_settings(runtime);
+        }
         self.state.stay_awake.end_session();
         self.state.refresh_idle_inhibit();
     }

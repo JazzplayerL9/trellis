@@ -106,7 +106,8 @@ impl SceneServer {
         let apps: Apps = wanted
             .filter_map(|id| Some((id.clone(), self.starter.find(id)?)))
             .collect();
-        let mut leaves_out = false;
+        // Settings are for the user to change.
+        let mut leaves_out = scene.while_on.is_some();
         let mut folders = Vec::new();
         let mut items: Vec<ForAi> = Vec::new();
         let mut places = Vec::new();

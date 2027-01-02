@@ -141,6 +141,8 @@ pub struct SceneWindows {
     programs: Vec<Program>,
     /// The scene whose shortcut was pressed, until [`crate::scenes::SceneServer`] takes it.
     pub(super) asked: Option<String>,
+    /// The scene that is on wants do-not-disturb.
+    pub(super) quiet: bool,
 }
 
 impl Default for SceneWindows {
@@ -153,6 +155,7 @@ impl Default for SceneWindows {
             groups: Vec::new(),
             programs: Vec::new(),
             asked: None,
+            quiet: false,
         }
     }
 }
@@ -371,6 +374,12 @@ impl HeadlessWaylandState {
         })
     }
 
+    /// Whether the scene that is on wants do-not-disturb, for the bar.
+    pub(crate) const fn set_scene_quiet(&mut self, quiet: bool) {
+        self.scene_windows.quiet = quiet;
+        self.surface_dirty = true;
+    }
+
     /// The window of `what` that a scene for `tags` should take: one there, or else another, but
     /// none of those `taken`.
     pub(crate) fn window_for_scene(
@@ -554,6 +563,7 @@ mod tests {
             scope_of: Box::new(|pid| (pid == 7).then(|| "slicer.scope".to_owned())),
             scope_lives: Box::new(|_, _| false),
             asked: None,
+            quiet: false,
             groups: Vec::new(),
             programs: vec![
                 program(app("slicer.scope"), "slicer", ago(PLACED_FOR)?),
@@ -622,6 +632,7 @@ mod tests {
             scope_of: Box::new(|_| None),
             scope_lives: Box::new(|_, _| false),
             asked: None,
+            quiet: false,
             groups: Vec::new(),
             programs: vec![program(Started::Terminal(parent), "foot", Instant::now())],
         };

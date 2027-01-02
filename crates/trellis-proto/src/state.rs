@@ -208,6 +208,10 @@ pub struct WmState {
     /// compositor's table in effect. Added in protocol 0.2.1; empty from older compositors.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layout_keys: BTreeMap<LayoutId, String>,
+    /// A scene that wants do-not-disturb is on. Added in protocol 0.2.3; `false` from older
+    /// compositors.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scene_quiet: bool,
 }
 
 impl WmState {

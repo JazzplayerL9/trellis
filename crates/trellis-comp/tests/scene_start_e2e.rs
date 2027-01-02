@@ -15,6 +15,7 @@ use trellis_comp::scenes::{May, SceneServer, run_cli};
 use trellis_comp::{KeyModifiers, KeySymbol, TagMask};
 use trellis_proto::programs::program_on_path;
 use trellis_proto::scene::SceneItem;
+use trellis_proto::stay_awake::{AwakeCommand, StayAwakeLevel};
 use trellis_proto::{LayoutId, TrellisConfig};
 use trellis_test_support::install_executable;
 
@@ -126,6 +127,88 @@ fn check_twice(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestRe
         again,
     )?;
     desk.close(&two)?;
+    Ok(())
+}
+
+/// Settings are there while a scene is on, and put back unless the user changed them.
+fn check_while_on(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let write = |id: &str, settings: &str| {
+        let text =
+            format!("name = \"{id}\"\n{settings}\n[[workspace]]\nnumber = 9\napps = [\"twice\"]\n");
+        std::fs::write(dir.join(format!("scenes/{id}.toml")), text)
+    };
+    write(
+        "film",
+        "while_on = { stay_awake = \"screen\", do_not_disturb = true }",
+    )?;
+    write("plain", "")?;
+    command(desk, scenes, dir, &["start", "plain"])??;
+    let window = desk.open("twice")?;
+    let now = || -> Result<_, String> {
+        let server = desk.server()?;
+        let level = server.state().stay_awake_status().level;
+        Ok((level, server.wm_state().scene_quiet))
+    };
+    let (off, film) = ((StayAwakeLevel::Off, false), (StayAwakeLevel::Screen, true));
+    check(now()? == off, "not off at first")?;
+    check(
+        command(desk, scenes, dir, &["end"])?.is_err(),
+        "nothing to end",
+    )?;
+    let runtime = desk.server()?.socket_path().parent().map(PathBuf::from);
+    let runtime = runtime.ok_or("no folder")?;
+    let in_menu = || {
+        let _ = trellis_comp::scenes::menu_data_dirs(&dir.join("scenes"), &runtime, None);
+        runtime
+            .join("trellis/menu/applications/trellis-scene-END.desktop")
+            .exists()
+    };
+
+    let told = command(desk, scenes, dir, &["start", "film"])??;
+    check(told.contains("trellis-scene end"), &told)?;
+    check(now()? == film && in_menu(), "the settings of film")?;
+    // Twice is once: it still knows what there was before.
+    command(desk, scenes, dir, &["start", "film"])??;
+    command(desk, scenes, dir, &["end"])??;
+    check(now()? == off && !in_menu(), "not put back at the end")?;
+
+    // Another scene ends it too, and so does one after a reload.
+    command(desk, scenes, dir, &["start", "film"])??;
+    command(desk, scenes, dir, &["start", "plain"])??;
+    check(now()? == off, "not put back by another scene")?;
+    command(desk, scenes, dir, &["start", "film"])??;
+    *scenes = SceneServer::isolated(
+        dir.join("scenes"),
+        vec![dir.join("applications")],
+        dir.join("home"),
+    );
+    command(desk, scenes, dir, &["end"])??;
+    check(now()? == off, "not put back after a reload")?;
+
+    // The user's own choice stays.
+    let set = |cmd| -> Result<_, String> { Ok(desk.server()?.state_mut().apply_stay_awake(cmd)) };
+    command(desk, scenes, dir, &["start", "film"])??;
+    set(AwakeCommand::Set(StayAwakeLevel::Idle))?;
+    command(desk, scenes, dir, &["end"])??;
+    check(now()?.0 == StayAwakeLevel::Idle, "the user's choice")?;
+    // With its end, if it had one; and nothing if that has passed.
+    let soon = trellis_comp::stay_awake::boot_secs() + 1000;
+    for (end, after) in [(soon, StayAwakeLevel::Sleep), (1, StayAwakeLevel::Off)] {
+        set(AwakeCommand::Until(StayAwakeLevel::Sleep, end))?;
+        command(desk, scenes, dir, &["start", "film"])??;
+        command(desk, scenes, dir, &["end"])??;
+        check(now()?.0 == after, format!("{end}"))?;
+        let until = desk.server()?.state().stay_awake_status().until_boot_secs;
+        check(until.is_some() == (end == soon), format!("{until:?}"))?;
+    }
+    set(AwakeCommand::Set(StayAwakeLevel::Off))?;
+    // The AI changes none, and the card says that there is more.
+    let plan = scenes.plan_for_ai(&TrellisConfig::default().ai.actions, "film")?;
+    check(plan.leaves_out, "the AI's card")?;
+    for id in ["film", "plain"] {
+        std::fs::remove_file(dir.join(format!("scenes/{id}.toml")))?;
+    }
+    desk.close(&window)?;
     Ok(())
 }
 
@@ -627,6 +710,7 @@ fn inside() -> TestResult {
     check_groups(&desk, &mut scenes, &dir)?;
     check_tree(&desk, &mut scenes, &dir)?;
     check_twice(&mut desk, &mut scenes, &dir)?;
+    check_while_on(&mut desk, &mut scenes, &dir)?;
     desk.close(&slicer)?;
     desk.close(&mine)?;
     Ok(())

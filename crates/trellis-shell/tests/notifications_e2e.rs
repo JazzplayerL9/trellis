@@ -673,6 +673,55 @@ fn do_not_disturb_stays_on_over_a_reload() -> TestResult {
 }
 
 #[test]
+fn a_scene_has_do_not_disturb_only_while_it_is_on() -> TestResult {
+    let mut desk = Desk::start("dnd-scene")?;
+    let status = trellis_proto::stay_awake::status_path(&desk.dir);
+    desk.bar.set_stay_awake_status(&status);
+    desk.settle()?;
+    let scene = |d: &mut Desk, quiet: bool| -> TestResult {
+        d.with_state(|s| s.snapshot.wm.scene_quiet = quiet)?;
+        d.settle()
+    };
+    let is_on = |d: &Desk| d.notify.read(|c| c.badge().dnd) == Some(true);
+    scene(&mut desk, true)?;
+    assert!(is_on(&desk));
+    // The shell starts again while it is on.
+    let _ = desk.notify.with(|c, now| c.set_dnd(now, false));
+    desk.bar.set_notifications(Some(desk.notify.clone()));
+    desk.settle()?;
+    assert!(is_on(&desk));
+    scene(&mut desk, false)?;
+    assert!(!is_on(&desk), "it ends with the scene");
+
+    // The user had it on before.
+    click_bell(&mut desk, RIGHT)?;
+    scene(&mut desk, true)?;
+    scene(&mut desk, false)?;
+    assert!(is_on(&desk));
+    click_bell(&mut desk, RIGHT)?;
+    // Or switches it while the scene is on.
+    scene(&mut desk, true)?;
+    click_bell(&mut desk, RIGHT)?;
+    desk.settle()?;
+    assert!(!is_on(&desk));
+    // That stays over a start of the shell, which hears of the scene a moment later.
+    desk.with_state(|s| s.snapshot.wm.scene_quiet = false)?;
+    desk.bar.set_notifications(Some(desk.notify.clone()));
+    desk.settle()?;
+    scene(&mut desk, true)?;
+    assert!(!is_on(&desk));
+    scene(&mut desk, false)?;
+    // The next scene has it again.
+    scene(&mut desk, true)?;
+    assert!(is_on(&desk));
+    click_bell(&mut desk, RIGHT)?;
+    click_bell(&mut desk, RIGHT)?;
+    scene(&mut desk, false)?;
+    assert!(is_on(&desk));
+    Ok(())
+}
+
+#[test]
 fn resting_on_the_bell_shows_a_tooltip_in_icon_and_text_style() -> TestResult {
     for style in [BarStyle::Icons, BarStyle::Text] {
         let mut desk = Desk::start("tooltip")?;

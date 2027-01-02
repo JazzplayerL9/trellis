@@ -3402,6 +3402,7 @@ impl HeadlessWaylandServer {
                 .filter(|pid| *pid > 0);
         }
         wm.layout_keys = self.layout_keys();
+        wm.scene_quiet = self.state.scene_windows.quiet;
         wm
     }
 

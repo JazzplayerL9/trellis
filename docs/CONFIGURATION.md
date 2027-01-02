@@ -851,6 +851,17 @@ terminals = ["~", "~/Projects"]            # one terminal in each folder
 groups = [{ tabs = ["~", "~/Projects"], shown = "~/Projects" }]   # share one tile, as tabs; may be left out
 ```
 
+It can also change settings for as long as it is on. This goes above the first `[[workspace]]`:
+
+```toml
+while_on = { stay_awake = "screen", do_not_disturb = true }   # each may be left out
+```
+
+`stay_awake` is `on` (does not lock by itself), `sleep` (stays awake) or `screen` (the screen stays on too).
+A scene is on until `trellis-scene end`, "End scene" in the launcher, the start of another scene, or the end
+of the session. Then each setting is as it was before, unless you changed it meanwhile: your choice stays. The
+cup and the bell in the bar show both. A scene that the AI starts changes no settings.
+
 A scene can also belong to a project and open its files, folders and web pages. `lamp.toml`:
 
 ```toml
@@ -901,6 +912,7 @@ open = [
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
+| `trellis-scene end` | Puts back the settings of the scene that is on. Its windows stay open. |
 | `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters, the groups, the order and sizes of the tiles and the shape of a tree. Not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`, earlier ones as `3d-printing.toml.old.1` and so on. |
 | `trellis-scene save --project ~/Projects/lamp Lamp` | A scene for that project: also the files and folders in it that programs were started with, for instance from your file manager. What a scene opened is saved in every case. |

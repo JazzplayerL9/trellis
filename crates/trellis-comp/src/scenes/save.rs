@@ -273,6 +273,7 @@ pub(super) fn scene_of(
     let scene = Scene {
         name: name.trim().to_owned(),
         show,
+        while_on: None,
         project: making
             .project
             .and_then(|project| whole_text(project, making.home)),

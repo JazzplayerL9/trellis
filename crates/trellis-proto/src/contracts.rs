@@ -20,10 +20,12 @@ use crate::state::{PrivacyState, WmState};
 /// 0.2.1: [`crate::state::WmState::layout_keys`]; empty from older compositors.
 ///
 /// 0.2.2: [`crate::state::WmState::hidden_tabs`]; empty from older compositors.
+///
+/// 0.2.3: [`crate::state::WmState::scene_quiet`]; `false` from older compositors.
 pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 0,
     minor: 2,
-    patch: 2,
+    patch: 3,
 };
 
 /// Semantic version negotiated during [`crate::ipc::IpcRequest::Hello`] handshakes.
