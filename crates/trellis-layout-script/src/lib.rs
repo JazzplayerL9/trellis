@@ -70,6 +70,11 @@
 //!
 //! `examples/layouts/hinge.rhai` has both.
 //!
+//! Keep windows themselves, as in `#{ big: t.window }`, and not their numbers in text: a window gets
+//! another number when Trellis is reloaded, and only the first is brought up to date. A memory of
+//! more than 16 KiB makes the answer invalid. `resize` is first asked with no movement at all,
+//! to see whether there is a border: answer with the memory as it is.
+//!
 //! A function in a call on `ctx`, as in `ctx.tiles.map(|t| ...)`, cannot use `ctx` itself: put what
 //! it needs into a variable before.
 //!

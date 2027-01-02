@@ -46,6 +46,7 @@ pub mod local;
 pub mod mcp_config;
 pub mod mcp_server;
 pub mod memory;
+pub mod outside;
 pub mod provider;
 pub mod run;
 pub mod search_worker;

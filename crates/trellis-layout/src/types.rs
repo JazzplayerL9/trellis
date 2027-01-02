@@ -461,6 +461,9 @@ pub enum LayoutError {
     /// No layout has this id.
     #[error("there is no layout named `{0}`")]
     Unknown(LayoutId),
+    /// The layout leaves a command to the window manager, which does what it does in most layouts.
+    #[error("the layout leaves `{0}` to the window manager")]
+    NotMine(String),
     /// The answer has another number of rectangles than there are windows.
     #[error("the layout answered with {got} rectangles for {expected} windows")]
     WrongCount {

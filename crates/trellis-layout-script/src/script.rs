@@ -22,10 +22,11 @@ pub const MAX_SCRIPT_BYTES: usize = 32 * 1024;
 /// How many steps one call may take.
 pub const MAX_OPERATIONS: u64 = 50_000;
 
-/// How long one call may take. The window manager waits for it, so it is a part of one picture.
-pub const MAX_TIME: Duration = Duration::from_millis(5);
+/// How long one call may take. [`MAX_OPERATIONS`] is the real limit, and takes a part of this: a
+/// computer that is busy with something else must not make a good script look slow.
+pub const MAX_TIME: Duration = Duration::from_millis(50);
 
-/// A script that was too slow this often is not asked again.
+/// A script that was too slow this often in a row is not asked again.
 pub const MAX_LATE: u32 = 3;
 
 /// Look at the clock after this many steps.
@@ -223,12 +224,13 @@ impl ScriptLayout {
             let words = "the script was too slow several times; change its file to try again";
             return Err(LayoutError::Refused(words.to_owned()));
         }
-        call(&self.engine, &self.ast, &self.deadline, name, args).map_err(|failure| {
-            if failure.late {
-                self.late.fetch_add(1, Ordering::Relaxed);
-            }
-            LayoutError::Refused(failure.words)
-        })
+        let answer = call(&self.engine, &self.ast, &self.deadline, name, args);
+        if answer.as_ref().is_err_and(|failure| failure.late) {
+            self.late.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.late.store(0, Ordering::Relaxed);
+        }
+        answer.map_err(|failure| LayoutError::Refused(failure.words))
     }
 }
 
@@ -261,8 +263,8 @@ impl Layout for ScriptLayout {
     fn message(&self, input: &Input<'_>, text: &str) -> Result<Option<Change>, LayoutError> {
         // Nothing said: the host does what it does in every layout.
         let change = self.told(input, text)?;
-        let words = || LayoutError::Refused(format!("{} does not know `{text}`", self.info.id));
-        change.map(Some).ok_or_else(words)
+        let not_mine = || LayoutError::NotMine(text.to_owned());
+        change.map(Some).ok_or_else(not_mine)
     }
 
     fn resize(&self, input: &Input<'_>, at: usize, edges: Edges, by: (i32, i32)) -> Option<Change> {
@@ -593,6 +595,17 @@ mod tests {
         let change = hinge.drop_at(&asked(&tiles, &params, &memory), 1, (500, 10));
         assert_eq!(change.and_then(|change| change.order), Some(vec![2, 1]));
         Ok(())
+    }
+
+    #[test]
+    fn a_script_that_calls_itself_is_stopped() {
+        // As deep as the limits let it: the stack has to last, also in a build for tests.
+        let deep = format!("{}deeper(n + 1){}", "(1 + ".repeat(14), ")".repeat(14));
+        let script = format!(
+            "fn info() {{ #{{ name: \"Deep\" }} }} fn deeper(n) {{ {deep} }} \
+             fn arrange(ctx) {{ deeper(0) }}"
+        );
+        assert!(ScriptLayout::new(LayoutId::TILE, &script).is_err());
     }
 
     #[test]

@@ -16,7 +16,7 @@ use trellis_client::Answer;
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, list_apps};
 use trellis_proto::documents::OpenRequest;
 use trellis_proto::private_windows::is_private;
-use trellis_proto::secrets::looks_like_secret;
+use trellis_proto::secrets::secret_in_message;
 use trellis_proto::state::{OutputState, StateSnapshot, WindowSummary};
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
 use trellis_proto::{ActionError, ActionErrorCode, ActionGroup, ActionResult, DesktopAction};
@@ -313,7 +313,7 @@ const SECRET_TITLE: &str = "(title left out: it may have a secret in it)";
 
 /// `title`, unless it may have a secret in it: a page's address, a file's name, a command.
 fn told_title(title: &str) -> &str {
-    if looks_like_secret(title).is_some() {
+    if secret_in_message(title).is_some() {
         SECRET_TITLE
     } else {
         title

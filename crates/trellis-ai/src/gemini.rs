@@ -347,6 +347,7 @@ impl Provider for GeminiProvider {
                 cwd: &workspace,
                 env: &[],
                 stdin: stdin.as_bytes(),
+                outside: None,
                 shield: Some(AiShield::gemini(
                     &self.agy,
                     store.temporary(self.kind()),

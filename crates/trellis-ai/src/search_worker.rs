@@ -137,6 +137,7 @@ impl SearchWorker {
                 cwd,
                 env: &env,
                 stdin: prompt.as_bytes(),
+                outside: None,
                 shield: Some(AiShield::claude(&self.claude, cwd, cwd.join("tmp"), None)),
             };
             run_once(&run, watch, report)

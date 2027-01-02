@@ -29,7 +29,7 @@ chrono.workspace = true
 clap = { workspace = true, features = ["wrap_help"] }
 serde.workspace = true
 serde_json.workspace = true
-rustix = { workspace = true, features = ["event", "termios"] }
+rustix = { workspace = true, features = ["event", "net", "process", "termios"] }
 thiserror.workspace = true
 toml.workspace = true
 tokio.workspace = true

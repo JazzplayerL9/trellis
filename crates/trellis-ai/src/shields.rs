@@ -8,6 +8,7 @@
 //! | program | its own | sockets |
 //! |---|---|---|
 //! | Claude Code | its conversations here; reads its sign-in and `~/.claude.json` | the desktop tools' |
+//! | Claude Code in a workshop chat | the same | that of its server |
 //! | Claude Code, searching the web | the same | none |
 //! | agy | `~/.gemini`; reads its workspace | the desktop tools', for web lookups |
 //! | the local model's desktop tools | – | the desktop tools' |
@@ -15,7 +16,8 @@
 //! Each has a folder of its own for temporary files in place of `/tmp`. The desktop tools also get
 //! the user's widgets and fonts. None can read the folder with the conversations of the others, and
 //! nothing that looks like a password or a key is left in their environment.
-//! Workshop chats are not shielded: they start the user's own servers, such as CAD programs.
+//! The server of a workshop chat is not shielded, as it starts the user's own programs, such as
+//! CAD: [`crate::outside`].
 //!
 //! # What follows from that
 //! - **Claude Code sees its sign-in and the conversations of this folder, not the rest of
@@ -116,6 +118,14 @@ impl AiShield {
             all.add_desktop(desktop);
         }
         all
+    }
+
+    /// The same, and it may start `relay` and connect to `socket` with it.
+    #[must_use]
+    pub fn with_relay(mut self, relay: &Path, socket: &Path) -> Self {
+        self.may_run(relay);
+        self.shield.sockets.push(socket.to_path_buf());
+        self
     }
 
     /// For `agy`, which works in `workspace`, with its `web` server and that one's arguments.

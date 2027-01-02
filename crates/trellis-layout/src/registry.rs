@@ -58,7 +58,8 @@ pub trait Layout: Send + Sync {
     /// A command only this layout knows, like Hyprland's `layoutmsg`.
     ///
     /// # Errors
-    /// [`LayoutError::Refused`] with words for the user if the command means nothing here.
+    /// [`LayoutError::Refused`] with words for the user if the command means nothing here,
+    /// [`LayoutError::NotMine`] if the window manager should do what it does in most layouts.
     fn message(&self, _input: &Input<'_>, _text: &str) -> Result<Option<Change>, LayoutError> {
         Ok(None)
     }

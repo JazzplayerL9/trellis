@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tracing::warn;
-use trellis_layout::{Edges, Fill, Gaps, Info, Memory, Params, Registry, Request, Tile};
+use trellis_layout::{
+    Edges, Fill, Gaps, Info, LayoutError, Memory, Params, Registry, Request, Tile,
+};
 use trellis_proto::config::{MasterFill, TilingConfig};
 use trellis_proto::layout_request::{LayoutChange, LayoutRequest};
 use trellis_proto::{LayoutId, Rect};
@@ -239,9 +241,12 @@ impl CompositorCore {
     fn remember(&mut self, place: MemoryPlace, memory: Memory) {
         let windows = &self.windows;
         self.layouts.memory.insert(place, memory);
-        self.layouts.memory.retain(|_, memory| {
-            // One without windows, of a script, is about the workspace.
-            !memory.is_about(|_| true) || memory.is_about(|id| windows.contains_key(&id))
+        let registry = &self.layouts.registry;
+        self.layouts.memory.retain(|(_, _, layout), memory| {
+            // One without windows, of a script, is about the workspace, for as long as there is
+            // such a layout.
+            (!memory.is_about(|_| true) && registry.info(*layout).is_some())
+                || memory.is_about(|id| windows.contains_key(&id))
         });
     }
 
@@ -322,13 +327,19 @@ impl CompositorCore {
     }
 
     /// Gives the layout of window `id`'s workspace a command of its own. `None` if it
-    /// does not know that command, and so the default is meant, else whether anything changed.
+    /// leaves that command to the window manager, else whether anything changed.
     pub(super) fn tell_layout(&mut self, id: u64, text: &str) -> Option<bool> {
         let (place, asked, memory, _) = self.remembered_for(id)?;
         let request = asked.request(&memory);
         let change = self.layouts.registry.message(place.2, &request, text);
-        let Some(change) = change.ok()? else {
-            return Some(false);
+        let change = match change {
+            Ok(Some(change)) => change,
+            Ok(None) => return Some(false),
+            Err(LayoutError::NotMine(_)) => return None,
+            Err(error) => {
+                warn!(layout = %place.2, %error, "a layout did not take a command");
+                return Some(false);
+            }
         };
         if let Some(order) = change.order {
             self.reorder(&order);

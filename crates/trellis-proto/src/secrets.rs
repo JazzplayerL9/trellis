@@ -200,7 +200,7 @@ pub fn looks_like_secret(text: &str) -> Option<Secret> {
     if words.iter().any(|word| is_token(word)) {
         return Some(Secret::Token);
     }
-    if names_a_secret(text) {
+    if names_a_secret(text, |_, rest| value_follows(rest)) {
         return Some(Secret::Named);
     }
     if is_card(text) {
@@ -210,6 +210,106 @@ pub fn looks_like_secret(text: &str) -> Option<Secret> {
         .iter()
         .any(|word| looks_random(word))
         .then_some(Secret::Random)
+}
+
+/// Words after "password is ..." that say how it is, besides [`NOT_VALUES`].
+const STATES: &[&str] = &[
+    "broken",
+    "correct",
+    "empty",
+    "forgotten",
+    "gone",
+    "ignored",
+    "invalid",
+    "lost",
+    "missing",
+    "none",
+    "null",
+    "rejected",
+    "unknown",
+    "visible",
+];
+
+/// Secret words that mean something else so often that a value counts only after a link.
+const NEED_LINK: &[&str] = &[
+    "login",
+    "combination",
+    "secret",
+    "pass",
+    "bearer",
+    "pwd",
+    "pw",
+];
+
+/// The same for what a person writes to somebody: a question or an order, or the title of a window.
+///
+/// [`looks_like_secret`] refuses much that is harmless, which costs little for a note to keep; a
+/// warning that comes with every second message is not read any more. So here a value has to look
+/// like one: a digit in it, a `:` or `=` before it, or the last word after "is". The id of
+/// a git commit does not count.
+#[must_use]
+pub fn secret_in_message(text: &str) -> Option<Secret> {
+    const COMMIT_ID: usize = 40;
+    let digits = |word: &str| word.chars().filter(char::is_ascii_digit).count();
+    let in_use = |kind: Secret, word: &str| match kind {
+        Secret::Token if word.contains("://") => !is_short_query(word),
+        Secret::Token => digits(word) > 0,
+        Secret::Random => core(word).len() != COMMIT_ID && digits(word) > 1,
+        _ => true,
+    };
+    if text.contains("-----BEGIN") && text.contains("PRIVATE KEY") {
+        return Some(Secret::PrivateKey);
+    }
+    let words = || text.split_whitespace();
+    if words().any(|word| is_token(word) && in_use(Secret::Token, word)) {
+        Some(Secret::Token)
+    } else if names_a_secret(text, value_in_message) {
+        Some(Secret::Named)
+    } else if is_card(text) {
+        Some(Secret::Card)
+    } else {
+        words()
+            .any(|word| looks_random(word) && in_use(Secret::Random, word))
+            .then_some(Secret::Random)
+    }
+}
+
+/// Whether what the query of an address calls a key is too short for one. Not if the address has a
+/// password in it.
+fn is_short_query(word: &str) -> bool {
+    const LEAST: usize = 8;
+    let (place, query) = word.split_once('?').unwrap_or((word, ""));
+    !in_address(place)
+        && query.split(['&', '#']).all(|pair| {
+            let value = pair.split_once('=').map_or("", |(_, value)| value);
+            value.len() < LEAST || !in_address(&format!("?{pair}"))
+        })
+}
+
+/// [`value_follows`] for [`secret_in_message`], after the secret word `name`.
+fn value_in_message(name: &str, rest: &[&str]) -> bool {
+    const LEAST: usize = 4;
+    const LEAST_WORD: usize = 6;
+    let is_link = |word: &&&str| STRONG_LINKS.contains(*word) || STRONG_LINKS.contains(&bare(word));
+    let links = rest.iter().take_while(is_link).count();
+    let written = rest
+        .iter()
+        .take(links)
+        .any(|word| matches!(*word, ":" | "="));
+    let Some(next) = rest.get(links) else {
+        return false;
+    };
+    let word = bare(next);
+    // A place or a variable.
+    let elsewhere = next.starts_with(['/', '~', '$', '<']);
+    if word.is_empty() || elsewhere || NOT_VALUES.contains(&word) || STATES.contains(&word) {
+        return false;
+    }
+    let has_digit = word.len() >= LEAST && word.chars().any(|c| c.is_ascii_digit());
+    let last = rest.len() == links.saturating_add(1);
+    written
+        || (has_digit && (links > 0 || !NEED_LINK.contains(&name)))
+        || (links > 0 && last && word.len() >= LEAST_WORD)
 }
 
 /// The part of `word` between any quotes, brackets and sentence punctuation around it.
@@ -258,8 +358,8 @@ fn in_address(word: &str) -> bool {
 }
 
 /// Whether `text` has a secret word followed (after at most one linking word) by something
-/// that reads as its value.
-fn names_a_secret(text: &str) -> bool {
+/// that reads as its value, which `follows` says of the secret word and the words after it.
+fn names_a_secret(text: &str, follows: impl Fn(&str, &[&str]) -> bool) -> bool {
     let lower = text.to_lowercase();
     // `api_key`, `api-key` and `apikey` all become `api key`; `=` and `:` become words.
     let spaced: String = lower
@@ -276,8 +376,8 @@ fn names_a_secret(text: &str) -> bool {
         .replace("pass word", "password")
         .replace("pass phrase", "passphrase");
     let words: Vec<&str> = spaced.split_whitespace().collect();
-    SECRET_WORDS.iter().any(|name| {
-        let name: Vec<&str> = name.split(' ').collect();
+    SECRET_WORDS.iter().any(|secret| {
+        let name: Vec<&str> = secret.split(' ').collect();
         (0..words.len()).any(|at| {
             let here = words.iter().skip(at);
             let named = here
@@ -289,7 +389,8 @@ fn names_a_secret(text: &str) -> bool {
             let rest = words
                 .get(at.saturating_add(name.len())..)
                 .unwrap_or_default();
-            named && (value_follows(rest) || value_follows_later(rest))
+            let follows = |rest: &[&str]| follows(secret, rest);
+            named && (follows(rest) || value_follows_later(rest, follows))
         })
     })
 }
@@ -324,7 +425,7 @@ fn value_follows(rest: &[&str]) -> bool {
 
 /// "the password **for the router is** tulip42": after the secret word comes one of
 /// [`FOR_WORDS`], then within [`MAX_BETWEEN`] words one of [`STRONG_LINKS`] and a value.
-fn value_follows_later(rest: &[&str]) -> bool {
+fn value_follows_later(rest: &[&str], follows: impl Fn(&[&str]) -> bool) -> bool {
     if !rest
         .first()
         .is_some_and(|word| FOR_WORDS.contains(&bare(word)))
@@ -334,7 +435,7 @@ fn value_follows_later(rest: &[&str]) -> bool {
     (1..=MAX_BETWEEN).any(|at| {
         rest.get(at)
             .is_some_and(|word| STRONG_LINKS.contains(word) || STRONG_LINKS.contains(&bare(word)))
-            && value_follows(rest.get(at..).unwrap_or_default())
+            && follows(rest.get(at..).unwrap_or_default())
     })
 }
 
@@ -405,6 +506,64 @@ fn luhn(digits: &[u32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_people_ask_a_desktop_is_no_secret() {
+        for text in [
+            "pin to workspace 2",
+            "pin 3 windows side by side",
+            "the pin of the chip is bent",
+            "what's the key combination to close a window",
+            "what is the combination of keys for a screenshot",
+            "login to github in the browser",
+            "my login is broken after the update",
+            "my password is being rejected by sudo",
+            "the token is invalid, what now",
+            "tokens are 4 chars on average",
+            "my api key is broken",
+            "why is pwd = /home/me in this script",
+            "pass 2 arguments to the script",
+            "the secret to good tiling is gaps",
+            "revert commit 3a1a124c7bbdea920eb6a6e487ad59b374aa4800",
+            "rename WaylandHeadlessCompositor2Test to something shorter",
+            "set npm_config_legacy_peer_deps to true",
+            "open https://maps.example.com/maps?q=cafe&key=abc",
+            "login - GitHub",
+            "Reset password - Browser",
+            "API Keys - Example Platform",
+            "my token for the build is in the env file",
+            "how do I change my password?",
+        ] {
+            assert_eq!(secret_in_message(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_secret_in_a_message_is_found() {
+        for (text, kind) in [
+            ("my wifi password is hunter2", Secret::Named),
+            ("the password is swordfish", Secret::Named),
+            ("the password for the router is tulip42", Secret::Named),
+            ("my PIN is 4821", Secret::Named),
+            ("bank pin 4821", Secret::Named),
+            ("\"password\": \"hunter\"", Secret::Named),
+            (
+                "export AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG",
+                Secret::Named,
+            ),
+            ("mysql --password=tulip", Secret::Named),
+            (
+                "use ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+                Secret::Token,
+            ),
+            ("https://me:tulip@example.com/x", Secret::Token),
+            ("https://example.com/?token=abcdefgh1", Secret::Token),
+            ("aB3dE5gH7jK9mN1pQ3sT5vW7", Secret::Random),
+            ("4111 1111 1111 1111", Secret::Card),
+        ] {
+            assert_eq!(secret_in_message(text), Some(kind), "{text}");
+        }
+    }
 
     #[test]
     fn obvious_secrets_are_recognised() {

@@ -25,6 +25,7 @@ use std::process::{Command, Stdio};
 use trellis_proto::confirm::QUESTION_ENV;
 
 use crate::guard::Guard;
+use crate::outside::Outside;
 use crate::provider::{AiProvider, BrainEvent, Outcome, ProviderError, reads_as_unavailable};
 use crate::shields::{AiShield, secrets_in_environment};
 use crate::watch::{SpawnError, Watch};
@@ -176,6 +177,8 @@ pub struct ProcessRun<'a> {
     pub stdin: &'a [u8],
     /// What keeps it from the user's other files.
     pub shield: Option<AiShield>,
+    /// The server it uses that is not behind the shield.
+    pub outside: Option<Outside>,
 }
 
 /// How a CLI provider's process ended.
@@ -288,6 +291,9 @@ pub fn stream_process(
 ) -> Result<ProcessEnd, ProviderError> {
     std::fs::create_dir_all(run.cwd).map_err(|e| failed("creating the working folder", &e))?;
     let guard = Guard::start().map_err(|e| failed("starting the provider's guard", &e))?;
+    let serve = |outside: &Outside| outside.serve(run.cwd, guard.group());
+    let serving = run.outside.as_ref().map(serve).transpose();
+    let serving = serving.map_err(|e| failed("making room for the workshop's server", &e))?;
     let mut command = Command::new(run.program);
     if run.shield.is_some() {
         for name in secrets_in_environment() {
@@ -348,6 +354,7 @@ pub fn stream_process(
     let status = watch
         .reap(&mut child)
         .map_err(|e| failed("waiting for the provider", &e))?;
+    drop(serving);
     guard.dismiss();
     result?;
     let stderr = stderr
@@ -542,6 +549,7 @@ mod tests {
                 env: &[],
                 stdin: b"",
                 shield: None,
+                outside: None,
             },
             &crate::watch::tests::clear(),
             |_| Ok(()),

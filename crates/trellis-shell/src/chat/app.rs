@@ -329,6 +329,7 @@ impl App {
         self.hold.lift();
         self.cancel_talk();
         self.model.clear_notice();
+        self.outgoing.forget();
         // What Ctrl+Enter was offered for is out of sight: the offer goes with it.
         self.model.end_offer();
     }
@@ -665,12 +666,9 @@ impl App {
             }
             return;
         }
-        if self.holds_secret() {
-            return;
-        }
         // Before the new question is there: the card belongs to the old one.
         if self.model.phase() == Phase::Idle && !self.model.editor.text().trim().is_empty() {
-            if !self.thread_is_told() {
+            if !self.thread_is_told() || self.holds_secret() {
                 return;
             }
             self.end_question();
@@ -699,24 +697,6 @@ impl App {
             Ok(run) => self.run = Some(run),
             Err(why) => self.model.run_ended(&why),
         }
-    }
-
-    /// Whether the message stays here for now because it may have a secret in it. Says so.
-    fn holds_secret(&mut self) -> bool {
-        if self.model.phase() != Phase::Idle {
-            return false;
-        }
-        let text = self.model.editor.text();
-        let Some(why) = self.outgoing.hold(text, Instant::now()) else {
-            return false;
-        };
-        // As it is in the file now. A workshop chat is always with an AI elsewhere.
-        self.read_settings();
-        if !self.settings.online && self.model.workshop().is_none() {
-            return false;
-        }
-        self.say(&why);
-        true
     }
 
     /// Gives a new conversation a new token, and ends what was allowed for the old one.
@@ -861,6 +841,9 @@ impl App {
             return;
         }
         self.model.clear_notice();
+        if command != Command::Send {
+            self.outgoing.forget();
+        }
         if command != Command::Confirm {
             // Any other key calls off a share that waits for its second press.
             self.model.disarm();
@@ -954,6 +937,7 @@ impl App {
         }
         if let Some(hit) = super::render::hit_test(&self.areas, x * scale, y * scale) {
             self.model.clear_notice();
+            self.outgoing.forget();
             self.click(hit);
             return;
         }

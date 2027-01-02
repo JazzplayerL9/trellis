@@ -679,9 +679,11 @@ covered. The bar may show the title of the window you are using, in pictures too
 manager marks as secret cannot be pasted into the chat panel.
 
 A message that looks as if it had a password, a key or a card number in it is not sent at once: the
-chat panel says so, and `Enter` sends it all the same. It is never used for a web search. A window title
-that looks like that is left out of what the AI is told. This is a guess by the look of the words, not
-a guarantee. It does not apply where only the `local` provider may answer.
+chat panel says so, and `Enter` right after that sends it all the same. Said with the panel closed, it
+waits in the box. It is never used for a web search. A window title that looks like that is left out of
+what the AI is told. This is a guess by the look of the words, not a guarantee: a password in an
+ordinary sentence or inside a command can pass. Messages are not looked at where only the `local`
+provider may answer and its model runs on this computer.
 
 ## Low battery
 

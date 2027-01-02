@@ -45,6 +45,7 @@ use trellis_ai::local::LocalProvider;
 use trellis_ai::memory::cli::{CliError, MemoryCommand};
 use trellis_ai::memory::labels::{AskLedger, Labelling, Labels};
 use trellis_ai::memory::turn::{MemorySession, MessageOrigin, Route, Turn, answer_when_off};
+use trellis_ai::outside;
 use trellis_ai::provider::{
     AiProvider, AtTime, BrainEvent, DesktopServer, Provider, describe_tool,
 };
@@ -111,6 +112,12 @@ enum Command {
         origin: MessageOrigin,
         /// What to ask.
         words: Vec<String>,
+    },
+    /// Connects its input and output to a server; started by the program that uses it.
+    #[command(hide = true)]
+    Relay {
+        /// The server's socket.
+        socket: PathBuf,
     },
     /// Forget the conversations, the one before included; the next ask starts fresh.
     New {
@@ -436,20 +443,25 @@ fn agree_to(
     runtime()?.block_on(asked)
 }
 
+/// Forgets the conversations, or that of the workshop chat about a folder.
+fn start_afresh(workshop: Option<&Path>) -> Result<ExitCode, String> {
+    let store = store()?;
+    if let Some(folder) = workshop {
+        let project = workshop::project(folder)?;
+        forget(&workshop::store(&store, &project))?;
+        trellis_workbench::start_afresh(&project)?;
+    } else {
+        forget(&store)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
-        Command::New { workshop } => {
-            let mut store = store()?;
-            if let Some(folder) = workshop {
-                let project = workshop::project(&folder)?;
-                store = workshop::store(&store, &project);
-                forget(&store)?;
-                trellis_workbench::start_afresh(&project)?;
-            } else {
-                forget(&store)?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        Command::Relay { socket } => outside::relay(&socket)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|e| e.to_string()),
+        Command::New { workshop } => start_afresh(workshop.as_deref()),
         Command::Memory {
             supervisor_socket,
             command,
@@ -504,6 +516,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 store = workshop_store(&store, &project, which)?;
                 let server = workshop_server(&project, &supervisor, in_session)?;
                 providers.claude.workshop = Some(server);
+                providers.claude.relay = std::env::current_exe().map_err(|e| e.to_string())?;
                 in_workshop = Some(project);
                 chain = vec![AiProvider::Claude];
             }
