@@ -39,7 +39,6 @@ the screen, a paste marked as a password refused.
 
 - [ ] **The screen goes dark for about a second at a reload.** The new compositor takes the running screen over; the old one still switches it off as it leaves · M · read how others hand a screen over first · [plans/loop.md](plans/loop.md)
 - [ ] **A reload loses programs that cannot reconnect**; tray programs started by hand are not started again · M
-- [ ] **Every tick still copies the whole list of windows** for the bar and the AI · S to M · partly: the pointer no longer does, and who owns a window is asked once; missing: keep the last list and compare
 - [ ] **Falling asleep always waits four seconds**: the message that the lock screen is drawn is never sent · S to M · review of the lock
 - [ ] **Short hitches while a large window changes**: copying a full-screen picture takes 5 ms, now and then up to 37 ms · M · partly: the conversion is faster; missing: leave the order of the colours to the graphics card, find the 37 ms · [plans/performance.md](plans/performance.md)
 - [ ] **Processor use at rest is 2.4 % of one core, the goal is 2 %.** The rest is the fixed cost of each frame, so it needs fewer frames · M · [plans/loop.md](plans/loop.md)
@@ -62,19 +61,18 @@ and Arch (`.pkg.tar.zst`), installs each on a clean system, and publishes them. 
 ### 1. Smarter layouts ([plans/layouts-with-memory.md](plans/layouts-with-memory.md))
 In `dev`: a tree layout that remembers its shape, also over a reload and in a scene, with dragging, outlines and keys;
 zones from files; layout scripts with a memory; the next workspace comes along with three fingers.
-On branch `zones`, for the next version: an editor for zones, menus that move with their window, a moon in the bar.
+On branch `zones`, for the next version: an editor for zones, menus that move with their window, a moon in the bar,
+the list of shortcuts by mouse; scenes: see below.
 
 - [ ] **Small things in the editor for zones**: handles at the corners, a name for a set, dragging borders without opening it · S
 
 ### 2. Scenes, second half ([plans/scenes.md](plans/scenes.md))
 In `dev`: start by command, launcher, shortcut or the AI; save what is open; add a file by a command; one program on two workspaces; projects with files, folders, pages and notes.
 
-- [ ] **Save a scene by asking the AI, or from the launcher**; the card lists everything that will start · M · review
-- [ ] **A scene the AI starts opens its files too** · S · review
 - [ ] **Add a file to a scene from its window** · S · the command is there: `trellis-scene add`
 - [ ] **One question after the start: "Something new, or one you have?"**, with a search in the scene's folders · M · review
 - [ ] **New work from a template** (folder, first file, git) · M
-- [ ] **Settings while a scene is on** (stay awake, notifications off, power mode), put back when it ends; one undo for a start · M
+- [ ] **Power mode while a scene is on** · S · stay awake and do-not-disturb are done (`while_on`)
 - [ ] **Files for programs that cannot take a file when they start** · S
 
 ### 3. Settings program with the AI, and a start menu
@@ -103,7 +101,6 @@ In `dev`: a small settings window with pages for voices and look.
 
 ## Wanted, no fixed place
 
-- [ ] **A way into the list of shortcuts by mouse** · S
 - [ ] **"Always open here" and "Always float" in a window's menu** write the rule · S
 - [ ] **Screenshots of an area**, on the Print key, to a file and the clipboard · M
 - [ ] **Controls in the bar**: power without a battery, volume and brightness panels, microphone in use, network and Bluetooth, now playing, a month view; a page to show, hide and reorder them · L, in eight steps · [plans/bar-controls.md](plans/bar-controls.md)
@@ -139,7 +136,8 @@ In `dev`: a small settings window with pages for voices and look.
 
 ## Waiting for the owner
 
-- [ ] **Try what is new on `dev` (`d9f2a92`) after the next reload:** three windows in the tree layout come back where they were; the layout menu closes with `Super` + number; the first scene the AI starts shows a card; the AI ends a program that hangs, with a card, and a second one for force; `Super+Shift+E` asks first; "why did it stutter just now?" shows a card; a fullscreen window stays so over a second reload; windows that do not come back are named; in the tree layout `Super+Ctrl+T` and `Super+Alt` + arrows; a scene saved with a tree starts with the same tree; "which services have failed?" shows a card. New since then: three fingers sideways bring the next workspace along; the zones layout, and `Super+Shift` + arrow into a free zone; "what is this computer made of?" shows a card; a message with something like a PIN in it stops with a warning; a workshop chat with the CAD program still works. Then `dev` goes to `main` if it is good · S
+- [ ] **Left from `d9f2a92`** (running since 2027-01-02; the layout menu with `Super` + number, the cards for a stutter, the system and a first scene, the warning about a secret, zones and the note window are confirmed): three windows in the tree layout come back after a reload; fullscreen survives one; the AI ends a program that hangs, with a card each time; `Super+Shift+E` asks; three fingers sideways; pinch in a browser; windows that do not come back are named; `Super+Ctrl+T` and `Super+Alt` + arrows in the tree; a scene saved with a tree starts with it; a first login without placeholder windows; the workshop chat with the real CAD program
+- [ ] **New in the next version:** pasting in a terminal moves and flickers nothing, neither windows nor the tabs of a group, also while the computer is busy; the moon in the bar; menus move with the windows; the zone editor (`Super+Shift+Z`, "Edit zones…"); "Keyboard shortcuts…" in the layout menu; in scenes: `while_on`, `trellis-scene end`, `add` and `undo`, "Save as a scene" in the launcher, one program on two workspaces, saving by asking the AI, files of a scene the AI starts. If it is good, `dev` goes to `main`
 
 Tests on hardware:
 - [ ] The shape of a tree over a reload, with several browser windows open
