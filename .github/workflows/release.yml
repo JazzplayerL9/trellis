@@ -1,0 +1,191 @@
+# A tag such as v0.1.0 on main makes packages for Ubuntu, RHEL and Arch Linux and publishes them
+# as a release. Each is built on the system it is for, because programs need at least the C
+# library they were built with, and is then installed on a clean one.
+#
+# Started by hand, it does the same without publishing.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    # Tries the packages without publishing them.
+    branches: [packages]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: The tag is the version, and on main
+        id: version
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          test -n "$version"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"; exit 1
+            fi
+            if ! git merge-base --is-ancestor HEAD origin/main; then
+              echo "::error::$GITHUB_REF_NAME is not on main"; exit 1
+            fi
+          fi
+          grep -qx "pkgver=$version" packaging/arch/PKGBUILD
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  ubuntu:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["24.04", "26.04"]
+    runs-on: ubuntu-24.04
+    container: ubuntu:${{ matrix.release }}
+    timeout-minutes: 90
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: What building needs
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl dpkg-dev git pkg-config \
+            libwayland-dev libinput-dev libxkbcommon-dev libdrm-dev libgbm-dev libseat-dev \
+            libudev-dev libsqlite3-dev libpam0g-dev libdbus-1-dev libegl-dev libgles-dev
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked --workspace
+      - name: Package
+        run: |
+          mkdir out
+          packaging/deb/build.sh "${{ needs.version.outputs.version }}" target/release out
+          dpkg-deb --info out/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-ubuntu-${{ matrix.release }}
+          path: out/*
+          if-no-files-found: error
+
+  rhel:
+    needs: version
+    runs-on: ubuntu-24.04
+    # Built from the sources of RHEL, and free to use here.
+    container: almalinux:10
+    timeout-minutes: 90
+    steps:
+      - name: What building needs
+        run: |
+          dnf -y install epel-release dnf-plugins-core
+          crb enable
+          dnf -y install gcc gcc-c++ git pkgconf-pkg-config rpm-build systemd-rpm-macros \
+            wayland-devel libinput-devel libxkbcommon-devel libdrm-devel mesa-libgbm-devel \
+            libseat-devel systemd-devel sqlite-devel pam-devel dbus-devel libglvnd-devel
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked --workspace
+      - name: Package
+        run: |
+          mkdir out
+          rpmbuild -bb --define "trellis_version ${{ needs.version.outputs.version }}" \
+            --define "trellis_source $PWD" --define "trellis_programs $PWD/target/release" \
+            --define "_rpmdir $PWD/rpms" packaging/rpm/trellis-desktop.spec
+          mv rpms/*/*.rpm out/
+          rpm -qp --requires out/*.rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-rhel-10
+          path: out/*
+          if-no-files-found: error
+
+  arch:
+    needs: version
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 90
+    steps:
+      - name: What building needs
+        run: |
+          pacman -Syu --noconfirm --needed git rust dbus fontconfig libdrm libinput \
+            libxkbcommon mesa pam seatd sqlite systemd-libs wayland curl
+      - uses: actions/checkout@v5
+      - name: Package
+        run: |
+          version="${{ needs.version.outputs.version }}"
+          # makepkg does not run as root. It builds from a copy with the tag, which a run by
+          # hand does not have yet.
+          useradd -m builder
+          git config --global --add safe.directory "$PWD"
+          git clone -q --no-hardlinks "$PWD" /home/builder/source
+          git -C /home/builder/source tag -f "v$version"
+          cp -r packaging/arch /home/builder/recipe
+          chown -R builder: /home/builder
+          su builder -c "cd ~/recipe && TRELLIS_SOURCE=file:///home/builder/source makepkg --nodeps"
+          mkdir out
+          find /home/builder/recipe -name '*.pkg.tar.zst' ! -name '*-debug-*' -exec cp -t out {} +
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-arch
+          path: out/*
+          if-no-files-found: error
+
+  install:
+    name: install on a clean ${{ matrix.name }}
+    needs: [ubuntu, rhel, arch]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-24.04
+            image: ubuntu:24.04
+            install: apt-get update && apt-get install -y ./package/*.deb
+          - name: ubuntu-26.04
+            image: ubuntu:26.04
+            install: apt-get update && apt-get install -y ./package/*.deb
+          - name: rhel-10
+            image: almalinux:10
+            install: dnf -y install epel-release && dnf -y install ./package/*.rpm
+          - name: arch
+            image: archlinux:latest
+            install: pacman -Syu --noconfirm && pacman -U --noconfirm ./package/*.pkg.tar.zst
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: package-${{ matrix.name }}
+          path: package
+      - run: ${{ matrix.install }}
+      - run: packaging/smoke-test.sh
+
+  publish:
+    needs: [version, install]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: package-*
+          path: packages
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd packages
+          sha256sum -- * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Trellis ${{ needs.version.outputs.version }}" --generate-notes -- *
