@@ -8,6 +8,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    # Tries the packages without publishing them.
+    branches: [packages-trial]
   workflow_dispatch:
 
 permissions:
