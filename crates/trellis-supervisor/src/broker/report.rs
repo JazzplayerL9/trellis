@@ -15,7 +15,7 @@ use super::SupervisorBroker;
 use super::confirm::user_can_decide;
 use crate::confirm::Asking;
 use crate::report::Reading;
-use crate::stalls::StallLog;
+use crate::stalls::{Remembering, StallLog};
 
 const DECLINED: &str = "The user did not agree, so you are told nothing. Do not ask again for \
                         this question; go on without it.";
@@ -61,12 +61,26 @@ impl SupervisorBroker {
         Ok(guard.config.privacy.private_windows.clone())
     }
 
-    /// Whether the supervisor may remember which programs run, for a later report. Waits, so not
-    /// for async code.
-    pub(crate) fn may_remember_programs(&self) -> bool {
+    /// Whether the supervisor may remember which programs run, for a later report, and under
+    /// what conditions. Waits, so not for async code.
+    pub(crate) fn may_remember_programs(&self) -> Remembering {
         let guard = self.inner.blocking_read();
-        user_can_decide(&guard.privacy).is_ok()
-            && guard.config.ai.actions.require(ActionGroup::System).is_ok()
+        if guard
+            .config
+            .ai
+            .actions
+            .require(ActionGroup::System)
+            .is_err()
+        {
+            return Remembering::Never;
+        }
+        if user_can_decide(&guard.privacy).is_err() {
+            return Remembering::NotNow;
+        }
+        Remembering::Without {
+            private: guard.config.privacy.private_windows.clone(),
+            blackouts: *self.privacy_active_tx.borrow(),
+        }
     }
 
     /// Does `work` with what held programs up lately.
@@ -116,4 +130,47 @@ enum Shown {
     Allowed(SystemReport),
     /// The card is up.
     Asked(Asking),
+}
+
+#[cfg(test)]
+mod tests {
+    use trellis_proto::{PrivacyState, TrellisConfig};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn nothing_is_remembered_in_private() -> Result<(), Box<dyn std::error::Error>> {
+        let now = |broker: &SupervisorBroker| {
+            let broker = broker.clone();
+            tokio::task::spawn_blocking(move || broker.may_remember_programs())
+        };
+        let allowed =
+            "[ai.actions]\nallow = [\"system\"]\n[privacy]\nprivate_windows = [\"diary\"]\n";
+        let broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(allowed)?);
+        let before = now(&broker).await?;
+        assert!(
+            matches!(&before, Remembering::Without { private, .. } if private == &["diary"]),
+            "{before:?}"
+        );
+        for (active, session_locked) in [(true, false), (false, true), (true, true)] {
+            let privacy = PrivacyState {
+                active,
+                session_locked,
+                ..PrivacyState::default()
+            };
+            broker.set_privacy(ClientRole::Compositor, privacy).await;
+            assert_eq!(now(&broker).await?, Remembering::NotNow);
+        }
+        broker
+            .set_privacy(ClientRole::Compositor, PrivacyState::default())
+            .await;
+        let after = now(&broker).await?;
+        assert!(matches!(after, Remembering::Without { .. }), "{after:?}");
+        assert_ne!(before, after, "a blackout in between is noticed");
+
+        let refused = "[ai.actions]\nallow = []\n";
+        let broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(refused)?);
+        assert_eq!(now(&broker).await?, Remembering::Never);
+        Ok(())
+    }
 }

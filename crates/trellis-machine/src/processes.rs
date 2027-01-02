@@ -10,6 +10,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
+/// The process that starts the kernel's own workers.
+const KERNEL: u32 = 2;
+
+/// Longest name of a program, in characters.
+const MAX_NAME: usize = 15;
+
 /// Which process, for good: a number alone is used again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Identity {
@@ -101,10 +107,17 @@ fn parse(id: u32, user: u32, stat: &str) -> Option<Process> {
     // Field 3 of the manual page is the first one here.
     let field = |number: usize| fields.get(number.checked_sub(3)?).copied();
     let number = |at: usize| field(at)?.parse::<u64>().ok();
+    let parent = field(4)?.parse().ok()?;
+    // The kernel's own workers say there what they work on, at any length: `kworker/u32:1-kcryptd`.
+    let name = match parent {
+        KERNEL => name.split(['/', ':']).next().unwrap_or(name),
+        _ => name,
+    };
+    let name = name.chars().filter(|c| !c.is_control());
     Some(Process {
         id,
         user,
-        name: name.chars().filter(|c| !c.is_control()).collect(),
+        name: name.take(MAX_NAME).collect(),
         state: match field(3)? {
             "R" => State::Running,
             "D" => State::Stuck,
@@ -112,7 +125,7 @@ fn parse(id: u32, user: u32, stat: &str) -> Option<Process> {
             "Z" | "X" => State::Zombie,
             _ => State::Sleeping,
         },
-        parent: field(4)?.parse().ok()?,
+        parent,
         started: number(22)?,
         ticks: number(14)?.saturating_add(number(15)?),
     })
@@ -273,6 +286,14 @@ mod tests {
     fn what_is_no_process_is_passed_over() {
         assert_eq!(parse(1, 0, ""), None);
         assert_eq!(parse(1, 0, "1 (short) S 1"), None);
+        let named = |stat: &str| parse(9, 0, stat).map(|process| process.name);
+        let rest = "0 0 0 -1 0 0 0 0 0 5 0 0 0 20 0 1 0 7 0 0 0";
+        let worker = named(&format!(
+            "9 (kworker/u32:10-ext4-rsv-conversion) I 2 {rest}"
+        ));
+        assert_eq!(worker.as_deref(), Some("kworker"));
+        let other = named(&format!("9 (a/b:c-longer-than-any) S 1 {rest}"));
+        assert_eq!(other.as_deref(), Some("a/b:c-longer-th"));
         assert_eq!(all(Path::new("/nonexistent")), []);
     }
 

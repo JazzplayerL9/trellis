@@ -7,8 +7,8 @@
 //! - It stays in memory: nothing is written to a disk, and it is gone with the session.
 //! - Nothing is remembered in Privacy Blackout, on the lock screen, or while the AI is not
 //!   allowed to ask about the system at all.
-//! - Password managers are never remembered. What the user has made private since then is left out
-//!   when the text is made.
+//! - Password managers, and what the user has made private, are never remembered. What was made
+//!   private since then is left out when the text is made.
 //! - The AI gets it only as a report on a card ([`trellis_proto::system_report`]).
 //!
 //! # Research
@@ -54,6 +54,22 @@ pub struct Stall {
     large: Vec<(String, u64)>,
 }
 
+/// Whether the programs that run may be remembered now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Remembering {
+    /// The AI may not ask about the system, so nothing is kept for it.
+    Never,
+    /// Not in Privacy Blackout or on the lock screen.
+    NotNow,
+    /// Yes, without these. The same answer twice means that nothing was private in between.
+    Without {
+        /// Programs the user keeps to themselves.
+        private: Vec<String>,
+        /// How many blackouts there have been.
+        blackouts: u64,
+    },
+}
+
 /// Puts `new` into `known`, which keeps the highest figure of every program.
 fn merge(known: &mut Vec<(String, u64)>, new: Vec<(String, u64)>) {
     for (name, figure) in new {
@@ -93,6 +109,14 @@ impl StallLog {
         }
     }
 
+    /// Forgets everything and begins at `now`.
+    fn start_over(&mut self, now: Option<u64>) {
+        *self = Self {
+            since: now,
+            ..Self::default()
+        };
+    }
+
     /// The text for a report at `now`, the latest first, without the programs in `private`.
     #[must_use]
     pub fn lines(&self, now: u64, private: &[String]) -> Vec<String> {
@@ -102,7 +126,7 @@ impl StallLog {
         if self.stalls.is_empty() {
             let watched = time(now.saturating_sub(since));
             return vec![format!(
-                "No program was held up for long in the last {watched}"
+                "No program was seen held up for long in the last {watched}"
             )];
         }
         let mut lines = Vec::new();
@@ -142,9 +166,9 @@ impl StallLog {
     }
 }
 
-/// Looks for a second at who is busy, now that programs wait for `wants`.
-fn look(proc: &Path, wants: &[Want]) -> Option<Stall> {
-    let named = |name: &str| !is_private_process(name, &[]);
+/// Looks for a second at who is busy, but for the `private`, now that programs wait for `wants`.
+fn look(proc: &Path, wants: &[Want], private: &[String]) -> Option<Stall> {
+    let named = |name: &str| !is_private_process(name, private);
     let began = figures::uptime(proc)?;
     let mut watch = Watch::default();
     let before = figures::processor(proc)?;
@@ -186,6 +210,24 @@ fn look(proc: &Path, wants: &[Want]) -> Option<Stall> {
     })
 }
 
+/// Remembers who is busy now, if that is allowed before and after the look.
+fn note_stall(broker: &SupervisorBroker, proc: &Path, wants: &[Want]) {
+    let allowed = broker.may_remember_programs();
+    match &allowed {
+        Remembering::Never => broker.with_stalls(|log| log.start_over(figures::uptime(proc))),
+        // What is not remembered must not count as quiet either.
+        Remembering::NotNow => broker.with_stalls(|log| log.since = figures::uptime(proc)),
+        Remembering::Without { private, .. } => {
+            if let Some(seen) = look(proc, wants, private)
+                && broker.may_remember_programs() == allowed
+            {
+                debug!(?wants, "programs are held up");
+                broker.with_stalls(|log| log.note(seen));
+            }
+        }
+    }
+}
+
 /// Keeps the log of `broker` from now on, in a thread of its own.
 pub fn watch(broker: SupervisorBroker) {
     let started = std::thread::Builder::new()
@@ -201,16 +243,17 @@ pub fn watch(broker: SupervisorBroker) {
             };
             broker.with_stalls(|log| log.since = figures::uptime(proc));
             while let Ok(wants) = alarm.wait(None) {
-                // Asked again after the look: the user may have gone private meanwhile.
-                if broker.may_remember_programs()
-                    && let Some(seen) = look(proc, &wants)
-                    && broker.may_remember_programs()
-                {
-                    debug!(?wants, "programs are held up");
-                    broker.with_stalls(|log| log.note(seen));
+                if !wants.is_empty() {
+                    note_stall(&broker, proc, &wants);
                 }
                 std::thread::sleep(PAUSE);
+                // What happened meanwhile is over by now, and who is busy next has nothing to do
+                // with it. If it goes on, the kernel says so again within two seconds.
+                if alarm.wait(Some(Duration::ZERO)).is_err() {
+                    break;
+                }
             }
+            info!("the kernel no longer tells when programs are held up");
             broker.with_stalls(|log| *log = StallLog::default());
         });
     if let Err(err) = started {
@@ -242,7 +285,7 @@ mod tests {
         };
         assert_eq!(
             log.lines(600, &[]),
-            ["No program was held up for long in the last 10 minutes"]
+            ["No program was seen held up for long in the last 10 minutes"]
         );
         log.note(stall(100, &[("cargo", 20), ("browser", 9)]));
         log.note(stall(110, &[("rustc", 70), ("cargo", 5), ("ld", 30)]));
@@ -266,6 +309,7 @@ mod tests {
 
     #[test]
     fn the_longest_text_fits_a_card() {
+        // No longer one comes from `trellis_machine::processes`.
         let name = |c: &str| c.repeat(15);
         let most = |figure| {
             vec![
@@ -298,7 +342,7 @@ mod tests {
 
     #[test]
     fn this_machine_can_be_looked_at() {
-        let seen = look(Path::new("/proc"), &[Want::Memory]);
+        let seen = look(Path::new("/proc"), &[Want::Memory], &[]);
         assert!(
             seen.is_some_and(|s| s.last > s.began && s.memory > 0 && !s.large.is_empty()),
             "a second passes, and something holds memory"
