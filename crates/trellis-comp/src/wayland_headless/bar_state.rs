@@ -12,12 +12,27 @@ use super::HeadlessWaylandServer;
 /// What [`HeadlessWaylandServer::bar_state`] said last.
 #[derive(Debug)]
 pub(super) struct Said {
-    /// Of the core when it was made.
-    revision: u64,
+    made_of: MadeOf,
     wm: Arc<WmState>,
 }
 
+/// Which core and which shortcuts it was made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MadeOf {
+    core: u64,
+    shortcuts: u64,
+    main_key: &'static str,
+}
+
 impl HeadlessWaylandServer {
+    const fn made_of(&self) -> MadeOf {
+        MadeOf {
+            core: self.state.core.revision(),
+            shortcuts: self.state.shortcuts.table.revision(),
+            main_key: self.state.main_key(),
+        }
+    }
+
     /// [`Self::wm_state_for_bar`], made anew only after a change.
     pub fn bar_state(&mut self) -> Arc<WmState> {
         if let Some(said) = self.said.as_ref().filter(|said| self.still_true(said)) {
@@ -25,7 +40,7 @@ impl HeadlessWaylandServer {
         }
         let wm = Arc::new(self.wm_state_for_bar());
         self.said = Some(Said {
-            revision: self.state.core.revision(),
+            made_of: self.made_of(),
             wm: Arc::clone(&wm),
         });
         wm
@@ -33,8 +48,7 @@ impl HeadlessWaylandServer {
 
     fn still_true(&self, said: &Said) -> bool {
         let wm = &said.wm;
-        // The shortcuts change only with the settings, which the core has too.
-        said.revision == self.state.core.revision()
+        said.made_of == self.made_of()
             && wm.scene_quiet == self.state.scene_windows.quiet
             && wm.focused_window_id
                 == self
@@ -78,6 +92,11 @@ mod tests {
         server.state_mut().scene_windows.quiet = true;
         let second = server.bar_state();
         assert!(second.scene_quiet && !Arc::ptr_eq(&first, &second));
+        // The shortcuts in it are called by another key.
+        server.state_mut().use_alt_as_super(true);
+        let third = server.bar_state();
+        assert_ne!(second.layout_keys, third.layout_keys);
+        let second = third;
         server.state_mut().core.focus_window(None);
         assert!(!Arc::ptr_eq(&second, &server.bar_state()), "it may have");
         Ok(())

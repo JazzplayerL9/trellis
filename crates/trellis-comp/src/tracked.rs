@@ -7,7 +7,7 @@
 use std::ops::{Deref, DerefMut};
 
 /// A `T`, and how often somebody could have changed it.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Tracked<T> {
     value: T,
     accesses: u64,
