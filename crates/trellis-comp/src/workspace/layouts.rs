@@ -327,6 +327,60 @@ impl CompositorCore {
         Some(self.apply_memory(place, &memory, new))
     }
 
+    /// Whether a tile dragged over tile `id` stays where it is until it is let go of, because the
+    /// layout says where it lands.
+    pub(crate) fn lands_on_release(&self, id: u64) -> bool {
+        self.layout_remembers(id)
+    }
+
+    /// The tiles and the memory there would be if tile `id` were let go of at `to`.
+    fn dropped(&self, id: u64, to: (f64, f64)) -> Option<(MemoryPlace, Asked, Memory)> {
+        let (place, mut asked, memory, at) = self.remembered_for(id)?;
+        #[expect(clippy::cast_possible_truncation, reason = "a place on the screen")]
+        let to = (to.0.floor() as i32, to.1.floor() as i32);
+        let request = asked.request(&memory);
+        let change = self.layouts.registry.drop_at(place.2, &request, at, to)?;
+        let (order, memory) = change.order.zip(change.memory)?;
+        let focused = asked.focused.and_then(|at| asked.tiles.get(at));
+        let focused = focused.map(|tile| tile.id);
+        let rank = |tile: &Tile| order.iter().position(|id| *id == tile.id);
+        asked.tiles.sort_by_key(rank);
+        asked.focused = asked.tiles.iter().position(|tile| Some(tile.id) == focused);
+        Some((place, asked, memory))
+    }
+
+    /// Where tile `id` lands if it is let go of at `to`. `None` if it stays, or if its layout
+    /// leaves that to the host.
+    pub(crate) fn landing_at(&self, id: u64, to: (f64, f64)) -> Option<Rect> {
+        let (place, asked, memory) = self.dropped(id, to)?;
+        let arranged = self
+            .layouts
+            .registry
+            .arrange(place.2, &asked.request(&memory));
+        let at = asked.tiles.iter().position(|tile| tile.id == id)?;
+        arranged.rects.get(at).copied()
+    }
+
+    /// Lets go of tile `id` at `to`, where [`Self::landing_at`] said it lands. `false` if it
+    /// stays.
+    pub(crate) fn land_at(&mut self, id: u64, to: (f64, f64)) -> bool {
+        let Some((place, asked, memory)) = self.dropped(id, to) else {
+            return false;
+        };
+        let mut order = asked.tiles.iter().map(|tile| tile.id);
+        let tiles: BTreeSet<u64> = order.clone().collect();
+        // Windows of other workspaces stay where they are in the order.
+        for own in &mut self.window_order {
+            if tiles.contains(own) {
+                *own = order.next().unwrap_or(*own);
+            }
+        }
+        self.layouts.expected.remove(&place);
+        self.remember(place, memory);
+        self.relayout_all();
+        true
+    }
+
     fn apply_memory(&mut self, place: MemoryPlace, old: &Memory, new: Option<Memory>) -> bool {
         let Some(new) = new.filter(|new| new != old) else {
             return false;

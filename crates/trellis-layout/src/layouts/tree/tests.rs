@@ -56,6 +56,22 @@ impl Desk {
     }
 }
 
+impl Desk {
+    /// Lets go of window `id` at `to`. Gives the order and where each window is then.
+    fn drop(&mut self, id: u64, to: (i32, i32)) -> Result<Option<Vec<(u64, Rect)>>, LayoutError> {
+        let at = self.tiles.iter().position(|tile| tile.id == id);
+        let change = at.and_then(|at| TreeLayout.drop_at(&self.input(), at, to));
+        let Some((order, memory)) = change.and_then(|change| change.order.zip(change.memory))
+        else {
+            return Ok(None);
+        };
+        self.memory = memory.clone();
+        let rects = self.show(&order)?;
+        assert_eq!(self.memory, memory, "nothing to repair");
+        Ok(Some(order.into_iter().zip(rects).collect()))
+    }
+}
+
 const RIGHT: Edges = Edges {
     left: false,
     right: true,
@@ -290,5 +306,76 @@ fn whatever_happens_the_leaves_are_the_tiling_order_without_holes() -> TestResul
             }
         }
     }
+    Ok(())
+}
+
+/// Three windows: 1 on the left, 2 above 3 on the right.
+fn three() -> Result<Desk, LayoutError> {
+    let mut desk = Desk::new();
+    desk.show(&[1, 2, 3])?;
+    Ok(desk)
+}
+
+#[test]
+fn a_dragged_window_takes_the_side_it_is_let_go_of_at() -> TestResult {
+    let left = rect(0, 0, 500, 600);
+    let whole_right = rect(500, 0, 500, 600);
+    // 3 goes, so 2 has all of the right; then 3 takes a side of 1.
+    for (to, one, three_at) in [
+        ((60, 300), rect(250, 0, 250, 600), rect(0, 0, 250, 600)),
+        ((440, 300), rect(0, 0, 250, 600), rect(250, 0, 250, 600)),
+        ((250, 60), rect(0, 300, 500, 300), rect(0, 0, 500, 300)),
+        ((250, 540), rect(0, 0, 500, 300), rect(0, 300, 500, 300)),
+    ] {
+        let now = three()?.drop(3, to)?.ok_or("nothing")?;
+        for expected in [(1, one), (2, whole_right), (3, three_at)] {
+            assert!(now.contains(&expected), "{to:?}: {now:?}");
+        }
+    }
+    // The middle: they trade places, and the shape stays.
+    let now = three()?.drop(3, (250, 300))?.ok_or("nothing")?;
+    let places = [
+        (3, left),
+        (2, rect(500, 0, 500, 300)),
+        (1, rect(500, 300, 500, 300)),
+    ];
+    assert_eq!(now, places);
+    Ok(())
+}
+
+#[test]
+fn at_the_edge_of_the_area_it_goes_beside_everything() -> TestResult {
+    for (id, to, place) in [
+        (3, (5, 300), rect(0, 0, 500, 600)),
+        (3, (250, 595), rect(0, 300, 1000, 300)),
+        (1, (995, 100), rect(500, 0, 500, 600)),
+        (1, (750, 5), rect(0, 0, 1000, 300)),
+    ] {
+        let now = three()?.drop(id, to)?.ok_or("nothing")?;
+        assert!(now.contains(&(id, place)), "{to:?}: {now:?}");
+        let covered: u64 = now
+            .iter()
+            .map(|(_, at)| u64::from(at.width) * u64::from(at.height))
+            .sum();
+        assert_eq!(covered, 600_000, "{to:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn on_its_own_tile_or_outside_it_stays() -> TestResult {
+    for to in [
+        (750, 450),
+        (505, 310),
+        (995, 450),
+        (-1, 300),
+        (250, 600),
+        (1000, 10),
+    ] {
+        assert_eq!(three()?.drop(3, to)?, None, "{to:?}");
+    }
+    let mut alone = Desk::new();
+    alone.show(&[1])?;
+    assert_eq!(alone.drop(1, (5, 5))?, None);
     Ok(())
 }

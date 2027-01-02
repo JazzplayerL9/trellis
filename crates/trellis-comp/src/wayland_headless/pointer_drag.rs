@@ -11,7 +11,7 @@
 //! | | left | right |
 //! | :-- | :-- | :-- |
 //! | floating | moves, sticking to the edges of the free area; onto tabs: becomes one | resizes |
-//! | tiled | swaps places with the tile the pointer enters | moves the borders at the nearest corner or edge |
+//! | tiled | swaps places with the tile the pointer enters; in a layout that remembers, lands where it is let go of | moves the borders at the nearest corner or edge |
 //!
 //! Tiles stay tiles: `dwl` would make a dragged tile float, which takes it out of the layout by
 //! accident; sway swaps, as here. A fullscreen window is never dragged. While a tile is dragged,

@@ -336,4 +336,46 @@ mod tests {
         assert_eq!(width(now.first()), width(uneven.first()));
         Ok(())
     }
+
+    #[test]
+    fn a_dragged_tile_lands_where_it_was_shown_to() -> Result<(), ProtoError> {
+        let mut core = core()?;
+        let elsewhere = open(&mut core, "elsewhere");
+        core.send_focused_to_tags(TagMask::from_tag(2).unwrap_or(TagMask::TAG_ONE));
+        let all: Vec<u64> = ["a", "b", "c"].map(|app| open(&mut core, app)).to_vec();
+        let &[left, above, below] = all.as_slice() else {
+            return Ok(());
+        };
+        let before = places(&core, &all);
+        for to in [
+            (200.0, 540.0),
+            (500.0, 540.0),
+            (500.0, 100.0),
+            (15.0, 540.0),
+        ] {
+            let mut core = core.clone();
+            let shown = core.landing_at(below, to);
+            assert!(shown.is_some(), "{to:?}");
+            assert_eq!(places(&core, &all), before, "only shown");
+            assert!(core.land_at(below, to));
+            assert_eq!(core.place_of(below), shown, "{to:?}");
+            assert_ne!(places(&core, &all), before, "{to:?}");
+            // It is no passing thing, and the others know.
+            core.relayout_all();
+            assert_eq!(core.place_of(below), shown);
+            core.view_tags(TagMask::from_tag(2).unwrap_or(TagMask::TAG_ONE));
+            assert!(core.place_of(elsewhere).is_some());
+        }
+        // On its own tile nothing happens; nor in a layout without a memory.
+        let own = before.get(2).copied().flatten().unwrap_or_default();
+        let middle = (
+            f64::from(own.width).mul_add(0.5, f64::from(own.x)),
+            f64::from(own.height).mul_add(0.5, f64::from(own.y)),
+        );
+        assert_eq!(core.landing_at(below, middle), None);
+        assert!(!core.land_at(below, middle));
+        core.set_layout(LayoutId::literal("tile"));
+        assert!(!core.lands_on_release(left) && !core.land_at(above, (200.0, 540.0)));
+        Ok(())
+    }
 }

@@ -17,6 +17,14 @@
 //! The tree is remembered as one flat list, cuts before what they cut, so that no number of
 //! windows makes it nest too deeply: `["columns", 0.6, window, "rows", 0.5, window, window]`.
 //!
+//! # A window that is dragged
+//! It goes where it is let go of (sway's `seatop_move_tiling.c`, MIT, read, no code taken; those
+//! of `KWin` are much the same):
+//! - near an edge of another tile, within 30 % of its shorter side: it takes that half of it;
+//! - in the middle of one: the two trade places;
+//! - within 30 pixels of the edge of the area: it takes that half of everything;
+//! - on its own tile: it stays, which is how to change one's mind.
+//!
 //! # Differences from Hyprland
 //! - There the tile under the pointer is split (by default). Here the one with the keyboard: a
 //!   pointer that rests somewhere should not decide.
@@ -430,6 +438,36 @@ fn needs_of(tiles: &[Tile]) -> impl Fn(u64) -> Needs {
     move |id| all.get(&id).copied().unwrap_or_default()
 }
 
+/// How near to an edge of a tile a window is let go of to take that side: a share of the tile's
+/// shorter side (sway's).
+const SIDE: f64 = 0.3;
+/// The same for the edge of the area, in pixels (sway's).
+const BORDER: f64 = 30.0;
+
+/// The edge of `rect` that `to` is nearest to, if that is nearer than `within`: which way the cut
+/// goes, and whether it is the first of the two sides.
+fn side_at(rect: Rect, to: (i32, i32), within: f64) -> Option<(Axis, bool)> {
+    let far = |start: i32, length: u32| f64::from(start) + f64::from(length);
+    let (x, y) = (f64::from(to.0), f64::from(to.1));
+    [
+        (x - f64::from(rect.x), (Axis::Horizontal, true)),
+        (far(rect.x, rect.width) - x, (Axis::Horizontal, false)),
+        (y - f64::from(rect.y), (Axis::Vertical, true)),
+        (far(rect.y, rect.height) - y, (Axis::Vertical, false)),
+    ]
+    .into_iter()
+    .filter(|(distance, _)| *distance < within)
+    .min_by(|one, other| one.0.total_cmp(&other.0))
+    .map(|(_, side)| side)
+}
+
+fn holds(rect: Rect, at: (i32, i32)) -> bool {
+    let within = |at: i32, start: i32, length: u32| {
+        at >= start && i64::from(at) < i64::from(start).saturating_add(i64::from(length))
+    };
+    within(at.0, rect.x, rect.width) && within(at.1, rect.y, rect.height)
+}
+
 impl Layout for TreeLayout {
     fn info(&self) -> Info {
         Info::new(TREE, "Tree: a new window halves the one in use", "[Y]").with_memory()
@@ -481,6 +519,50 @@ impl Layout for TreeLayout {
             memory: Some(memory),
             ..Change::default()
         }))
+    }
+
+    fn drop_at(&self, input: &Input<'_>, at: usize, to: (i32, i32)) -> Option<Change> {
+        let dragged = input.tiles.get(at)?.id;
+        let of = needs_of(input.tiles);
+        let mut tree = Tree::remembered(input.memory);
+        tree.follow(input, &of);
+        let mut root = tree.root.take()?;
+        let mut places = Vec::new();
+        root.place(input.area, &of, &mut places);
+        let &(target, tile) = places.iter().find(|(_, rect)| holds(*rect, to))?;
+        if target == dragged {
+            return None;
+        }
+        let shorter = f64::from(tile.width.min(tile.height));
+        if let Some((axis, before)) = side_at(input.area, to, BORDER) {
+            let rest = root.only(&|id| id != dragged)?;
+            let own = Node::Leaf(dragged);
+            let (first, second) = if before { (own, rest) } else { (rest, own) };
+            root = Node::Cut(Box::new(Cut {
+                axis,
+                share: 0.5,
+                first,
+                second,
+            }));
+        } else if let Some((axis, before)) = side_at(tile, to, shorter * SIDE) {
+            root = root.only(&|id| id != dragged)?;
+            root.insert(target, dragged, before, axis, 0.5);
+        } else {
+            let traded = places.iter().map(|(id, _)| match *id {
+                id if id == dragged => target,
+                id if id == target => dragged,
+                id => id,
+            });
+            root.deal(&mut traded.collect::<Vec<_>>().into_iter());
+        }
+        let mut order = Vec::with_capacity(places.len());
+        root.leaves(&mut order);
+        tree.root = Some(root);
+        Some(Change {
+            order: Some(order),
+            memory: Some(tree.memory()),
+            ..Change::default()
+        })
     }
 
     fn resize(&self, input: &Input<'_>, at: usize, edges: Edges, by: (i32, i32)) -> Option<Change> {

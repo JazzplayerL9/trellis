@@ -356,6 +356,31 @@ impl Registry {
         change.filter(usable)
     }
 
+    /// What layout `id` would change if tile `at` were let go of at the point `to`
+    /// ([`Layout::drop_at`]). `None` if it leaves that to the host, or gives an order that does
+    /// not have every tile once.
+    #[must_use]
+    pub fn drop_at(
+        &self,
+        id: LayoutId,
+        request: &Request<'_>,
+        at: usize,
+        to: (i32, i32),
+    ) -> Option<Change> {
+        let (layout, info) = self.get(id).zip(self.info(id))?;
+        let prepared = Prepared::new(request);
+        let change = layout.drop_at(&prepared.input(info, request), at, to)?;
+        let complete = change.order.as_ref().is_none_or(|order| {
+            let sorted = |mut ids: Vec<u64>| {
+                ids.sort_unstable();
+                ids
+            };
+            let tiles = request.tiles.iter().map(|tile| tile.id).collect();
+            sorted(order.clone()) == sorted(tiles)
+        });
+        (complete && usable(&change)).then_some(change)
+    }
+
     /// What layout `id` would change on the command `text` ([`Layout::message`]).
     ///
     /// # Errors

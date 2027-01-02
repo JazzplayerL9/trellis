@@ -31,6 +31,8 @@ enum Drop {
     Tab { member: u64, slot: usize },
     /// It swaps with the tile of this group.
     Swap(u64),
+    /// It lands here, as its layout says.
+    Beside(Rect),
 }
 
 impl HeadlessWaylandState {
@@ -105,13 +107,20 @@ impl HeadlessWaylandState {
 
     /// Whether `other`, which the pointer is on, waits for the button to be let go of.
     pub(super) fn swaps_at_the_end(&self, other: u64) -> bool {
-        self.core.tabs_of(other).is_some()
+        self.core.tabs_of(other).is_some() || self.core.lands_on_release(other)
     }
 
     fn drop_of(&self, window: u64) -> Option<Drop> {
-        let other = self
-            .window_id_under_pointer()
-            .filter(|&other| other != window && self.swaps_at_the_end(other))?;
+        let under = self.window_id_under_pointer();
+        let on_tile = under.is_none_or(|id| self.core.tile_place(id).is_some());
+        // Also between two tiles.
+        let beside = || {
+            let place = self.core.landing_at(window, self.pointer_pos);
+            place.filter(|_| on_tile).map(Drop::Beside)
+        };
+        let Some(other) = under.filter(|&id| id != window && self.swaps_at_the_end(id)) else {
+            return beside();
+        };
         let (px, py) = self.pointer_pos;
         let on_tabs = self
             .core
@@ -119,6 +128,9 @@ impl HeadlessWaylandState {
             .is_some_and(|strip| crate::wayland_headless::contains(strip, px, py));
         if on_tabs {
             return self.drop_on(other);
+        }
+        if let Some(beside) = beside() {
+            return Some(beside);
         }
         let both = self.core.tile_place(other).is_some() && self.core.tile_place(window).is_some();
         both.then_some(Drop::Swap(other))
@@ -141,7 +153,7 @@ impl HeadlessWaylandState {
     pub(super) fn landing_on_tabs(&self, window: u64) -> Option<Rect> {
         match self.drop_of_floating(window)? {
             Drop::Tab { member, slot } => self.place_among_tabs(window, member, slot),
-            Drop::Swap(_) => None,
+            Drop::Swap(_) | Drop::Beside(_) => None,
         }
     }
 
@@ -165,6 +177,7 @@ impl HeadlessWaylandState {
         match self.drop_of(window) {
             Some(Drop::Tab { member, slot }) => self.place_among_tabs(window, member, slot),
             Some(Drop::Swap(other)) => self.core.tile_place(other),
+            Some(Drop::Beside(place)) => Some(place),
             None => self.core.tile_place(window),
         }
     }
@@ -182,6 +195,7 @@ impl HeadlessWaylandState {
         let changed = match drop {
             Some(Drop::Tab { member, slot }) => self.core.drop_on_tabs(drag.window, member, slot),
             Some(Drop::Swap(other)) => self.core.swap_tiles(drag.window, other),
+            Some(Drop::Beside(_)) => self.core.land_at(drag.window, self.pointer_pos),
             None => false,
         };
         if changed {

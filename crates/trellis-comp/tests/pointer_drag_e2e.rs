@@ -20,7 +20,7 @@ use trellis_comp::wayland_headless::NodeKind;
 use trellis_comp::{KeyModifiers, KeySymbol};
 use trellis_pointer::Edges;
 use trellis_proto::config::WindowRuleConfig;
-use trellis_proto::{Rect, TrellisConfig};
+use trellis_proto::{LayoutId, Rect, TrellisConfig};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{ResizeEdge, State};
 
 const LEFT: u32 = 0x110;
@@ -431,6 +431,52 @@ fn an_outline_shows_where_a_dragged_tile_goes() -> TestResult {
     check(outline(&scene)? == Some(r), "no outline at the new place")?;
     release(&mut scene, LEFT)?;
     check(outline(&scene)?.is_none(), "an outline after the release")
+}
+
+#[test]
+fn in_the_tree_a_tile_lands_where_it_is_let_go_of() -> TestResult {
+    let mut config = config(false);
+    config.tiling.default_layout = LayoutId::literal("tree");
+    let mut scene = Scene::start("drag-tree", config)?;
+    let (left, right) = scene.two_tiled()?;
+    let (l, r) = (scene.geometry("left")?, scene.geometry("right")?);
+    let middle = |of: u32| of.cast_signed() / 2;
+    super_press(&mut scene, at(l, 50, 50), LEFT)?;
+    point(&mut scene, at(l, 80, 80))?;
+    check(outline(&scene)? == Some(l), "no outline at its own place")?;
+    // Near the lower edge of the other one, but not at that of the screen.
+    let below = at(r, middle(r.width), r.height.cast_signed() - 60);
+    point(&mut scene, below)?;
+    expect_at(&scene, "left", l, "before it is let go of")?;
+    expect_at(&scene, "right", r, "before it is let go of")?;
+    let shown = outline(&scene)?.ok_or("no outline over the other tile")?;
+    check(shown.y > r.y && shown.width > r.width, "not the lower half")?;
+    release(&mut scene, LEFT)?;
+    check(outline(&scene)?.is_none(), "an outline is left over")?;
+    expect_at(&scene, "left", shown, "after it was let go of")?;
+    let above = scene.geometry("right")?;
+    check(above.y == r.y && above.width == shown.width, "not above it")?;
+    if scene.pending()? {
+        scene.answer(&left, RED)?;
+        scene.answer(&right, BLUE)?;
+    }
+    expect_fill(&scene.frame()?, shown, RED, "the lower half")?;
+    // In the middle they trade places; on the way back nothing happens.
+    super_press(&mut scene, at(shown, 50, 50), LEFT)?;
+    let centre = at(above, middle(above.width), middle(above.height));
+    point(&mut scene, centre)?;
+    check(
+        outline(&scene)? == Some(above),
+        "not the place of the other",
+    )?;
+    point(&mut scene, at(shown, 60, 60))?;
+    release(&mut scene, LEFT)?;
+    expect_at(&scene, "left", shown, "let go of on its own tile")?;
+    super_press(&mut scene, at(shown, 50, 50), LEFT)?;
+    point(&mut scene, centre)?;
+    release(&mut scene, LEFT)?;
+    expect_at(&scene, "left", above, "traded")?;
+    expect_at(&scene, "right", shown, "traded")
 }
 
 #[test]
