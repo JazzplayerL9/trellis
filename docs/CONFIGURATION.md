@@ -307,6 +307,26 @@ something else has goes to the layout, and the other one is without; the log say
 arrow keys, lock, Privacy Blackout, log out, reload, safe mode and the AI keys cannot be taken.
 The same shortcut for two layouts, or a text that is no shortcut, is an error in the file.
 
+### Shortcuts for programs
+
+```toml
+[keys.apps]
+brave-browser = "Super+Alt+B"
+"org.kde.dolphin" = { keys = "Super+Alt+E", new = true }   # a new window every time
+```
+
+The name is that of the program's desktop file without `.desktop`, as in `/usr/share/applications`.
+A name with a dot in it stands in quotes.
+
+- **No window yet:** the program starts. Pressing again while it starts does nothing.
+- **It has a window elsewhere:** you go there, to the one you used last, on its workspace.
+- **You are in its window already:** you go to its next one, and with each press on to all of them.
+- **Terminals**, and programs that run in one, open a new window every time. So does any program
+  with `new = true`. The terminal that `Super+Enter` opens comes back after a reload here as well.
+
+The shortcuts follow the rules of those [for layouts](#shortcuts-for-layouts), and `Super+S` lists
+them by the program's name. If a program is not installed, a notification says so when you press.
+
 ## Input
 
 ```toml
@@ -369,7 +389,7 @@ What does not fit scrolls with the wheel, the arrow keys, `Page Up` and `Page Do
 
 The list comes from the running compositor, so it shows what is in effect: the terminal that
 opens, the launcher set in `[launcher] command`, and `Alt` in place of `Super` in a nested
-session, and your own shortcuts for layouts and scenes.
+session, and your own shortcuts for layouts, scenes and programs.
 
 ### Power button
 

@@ -441,6 +441,7 @@ const NAMES: SheetNames<'_> = SheetNames {
     whole_machine: true,
     terminal: None,
     launcher: None,
+    apps: &std::collections::BTreeMap::new(),
 };
 
 /// The chords and texts of `sheet`.
@@ -508,6 +509,7 @@ fn a_nested_session_names_its_own_key_and_leaves_out_the_hosts() {
         whole_machine: false,
         terminal: Some("/usr/bin/kitty"),
         launcher: Some("fuzzel\n"),
+        apps: &std::collections::BTreeMap::new(),
     });
     let shown = entries(&sheet);
     for (chord, text) in [
@@ -649,6 +651,37 @@ fn the_shortcuts_told_to_the_bar_are_the_ones_in_effect() -> Result<(), trellis_
             ("monocle", "Super+Alt+M")
         ])
     );
+    Ok(())
+}
+
+#[test]
+fn a_program_gets_a_shortcut_and_the_list_calls_it_by_its_name()
+-> Result<(), trellis_proto::ProtoError> {
+    let text = "[keys.apps]\nbrave-browser = \"Super+Alt+B\"\ngone = \"Super+Alt+G\"\n\
+                \"org.kde.dolphin\" = { keys = \"Super+N\", new = true }\nx = \"Super+3\"\n";
+    let config = trellis_proto::TrellisConfig::parse_and_validate(text)?;
+    let (table, problems) = KeyTable::with_settings(&config.keys, &Registry::builtin());
+    let on = |mods, letter| table.resolve(mods, KeySymbol::Letter(letter));
+    let start = |app: &str, new| {
+        let app = app.to_owned();
+        Some(CompositorAction::StartApp { app, new })
+    };
+    let alt = KeyModifiers::SUPER.with_alt();
+    assert_eq!(on(alt, 'b'), start("brave-browser", false));
+    assert_eq!(on(KeyModifiers::SUPER, 'n'), start("org.kde.dolphin", true));
+    let apps = [("brave-browser".to_owned(), "Brave".to_owned())].into();
+    let shown = entries(&table.sheet(&SheetNames {
+        apps: &apps,
+        ..NAMES
+    }));
+    for (chord, text) in [("Super+Alt+B", "Brave"), ("Super+Alt+G", "Program gone")] {
+        let line = (chord.to_owned(), text.to_owned());
+        assert!(shown.contains(&line), "{shown:?}");
+    }
+    // The note about a window has lost its shortcut, and the workspace keeps its own.
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    let third = table.resolve(KeyModifiers::SUPER, KeySymbol::Digit(3));
+    assert_eq!(third, Some(CompositorAction::ViewTag(3)));
     Ok(())
 }
 

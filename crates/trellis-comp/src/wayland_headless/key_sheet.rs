@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use smithay::reexports::wayland_server::Resource as _;
 use tracing::{info, warn};
 use trellis_proto::LayoutId;
+use trellis_proto::desktop_apps::{application_dirs, find_app};
 use trellis_proto::key_sheet::{KEY_SHEET_NAMESPACE, KeySheet, encode};
 
 use super::{CapturedShmBuffer, HeadlessWaylandServer, layer_shell};
@@ -91,6 +92,14 @@ pub(super) fn terminal_programs() -> Vec<String> {
         .collect()
 }
 
+/// The program `Super+Enter` opens: the first of the terminals that is installed.
+pub fn default_terminal() -> Option<String> {
+    let path = std::env::var_os("PATH");
+    terminal_programs()
+        .into_iter()
+        .find(|program| crate::launcher::program_on_path(program, path.as_deref()))
+}
+
 /// What the windows of [`terminal_programs`] are called, in lower case.
 pub fn terminal_names() -> Vec<String> {
     let name = |program: String| {
@@ -135,16 +144,19 @@ impl HeadlessWaylandServer {
     /// start.
     #[must_use]
     pub fn key_sheet(&self) -> KeySheet {
-        let path = std::env::var_os("PATH");
-        let terminal = terminal_programs()
-            .into_iter()
-            .find(|program| crate::launcher::program_on_path(program, path.as_deref()));
+        let terminal = default_terminal();
+        let dirs = application_dirs();
+        let apps = self.state.core.config().keys.apps.keys();
+        let apps = apps
+            .filter_map(|id| Some((id.clone(), find_app(&dirs, id)?.name)))
+            .collect();
         let launcher = self.state.core.config().launcher.command.as_ref();
         self.state.shortcuts.table.sheet(&SheetNames {
             main_key: self.state.main_key(),
             whole_machine: !self.state.alt_is_super(),
             terminal: terminal.as_deref(),
             launcher: launcher.and_then(|argv| argv.first()).map(String::as_str),
+            apps: &apps,
         })
     }
 

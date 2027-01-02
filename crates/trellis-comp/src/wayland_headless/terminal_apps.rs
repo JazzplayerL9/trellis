@@ -131,6 +131,16 @@ impl HeadlessWaylandServer {
         self.notify_user(&summary, &body);
     }
 
+    /// [`Self::notify_user`] with a body that is plain text, shortened.
+    pub(crate) fn notify_plain(&mut self, summary: &str, body: &str) {
+        let body: String = body.chars().take(300).collect();
+        let body = body
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        self.notify_user(summary, &body);
+    }
+
     /// Shows a notification of Trellis's own, if something shows notifications. `body` may have
     /// their markup in it.
     pub(crate) fn notify_user(&mut self, summary: &str, body: &str) {

@@ -726,6 +726,7 @@ mod tests {
             description: description.to_owned(),
             argv: vec!["secret-argv".to_owned()],
             terminal: false,
+            is_terminal: false,
             window_class: None,
         };
         let mut apps = vec![

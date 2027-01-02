@@ -577,6 +577,7 @@ mod tests {
                 description: String::new(),
                 argv: vec!["foot".to_owned()],
                 terminal: false,
+                is_terminal: false,
                 window_class: None,
             }]
         }

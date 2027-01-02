@@ -702,6 +702,7 @@ No code was copied.
 | Project / Reference | License | Role / Influence in Trellis |
 | :--- | :--- | :--- |
 | **Awesome** (`lib/awful/hotkeys_popup/widget.lua`, `awful.key`) | GPL-2.0-or-later *(behaviour only)* | The model followed: a shortcut is declared with its group and description, and the window is made from the shortcuts in effect. `Super+S` opens it, groups are in columns, a long group goes on in the next column, shortcuts with one description share an entry, one without a description is left out, a click closes it, and another shortcut closes it and runs. Different here: it scrolls instead of turning pages, and typing filters. |
+| **Awesome** (`lib/awful/client.lua`: `run_or_raise`; `lib/awful/spawn.lua`: `raise_or_spawn`) and **GNOME Shell** (`src/shell-app.c`: `shell_app_activate_full`; `js/ui/windowManager.js`) | GPL-2.0-or-later *(source read, behaviour only; zero code copied)* | Shortcuts for programs (`trellis_comp::app_keys`). From Awesome: the search begins after the window in front, so the same key goes through all windows of the program, and the window's tag comes into view. From GNOME: a program that is starting is left alone, and a running one shows the window used last. Ours: terminals always open a new window. |
 
 ## Windows that do not fit their tile, and gaps (`trellis-layout`: `host`, `geometry::shares_within`, 2026-12-31)
 

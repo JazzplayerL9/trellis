@@ -1038,6 +1038,9 @@ impl CompositorCore {
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
             CompositorAction::ToggleKeySheet => ActionOutcome::KeySheetRequested,
             CompositorAction::StartScene(id) => ActionOutcome::SceneRequested(id),
+            CompositorAction::StartApp { app, new } => {
+                ActionOutcome::AppRequested(crate::app_keys::AppAsked { app, new })
+            }
             CompositorAction::ClipboardList { older } => {
                 ActionOutcome::ClipboardListRequested { older }
             }

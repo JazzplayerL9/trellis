@@ -229,6 +229,13 @@ pub enum CompositorAction {
     SetLayout(LayoutId),
     /// Start the scene with this id (`[keys.scenes]`).
     StartScene(String),
+    /// Go to the window of the program with this desktop-file id, or start it (`[keys.apps]`).
+    StartApp {
+        /// The id.
+        app: String,
+        /// Start it also when it has a window.
+        new: bool,
+    },
     /// The next layout of `tiling.layout_cycle` on the focused workspace (`Super+]`).
     NextLayout,
     /// The previous layout of `tiling.layout_cycle` on the focused workspace (`Super+[`).
@@ -337,6 +344,8 @@ pub enum ActionOutcome {
     NightLightRequested(NightCommand),
     /// Start the scene with this id.
     SceneRequested(String),
+    /// Go to the window of this program, or start it.
+    AppRequested(crate::app_keys::AppAsked),
     /// Request the Wayland frontend to open or close the list of all shortcuts (`Super+S`).
     KeySheetRequested,
     /// Request the Wayland frontend to open the clipboard list or go one entry on in it.

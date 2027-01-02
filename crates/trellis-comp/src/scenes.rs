@@ -32,20 +32,15 @@ use tracing::{info, warn};
 use trellis_proto::ai_actions::ActionGroup;
 use trellis_proto::clean_text::clean_line;
 use trellis_proto::current_project;
-use trellis_proto::desktop_apps::{
-    InstalledApp, application_dirs, find_app, find_app_for_file, list_apps,
-};
+use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app_for_file, list_apps};
 use trellis_proto::runtime_paths::{verify_private_dir, write_private_atomic};
 use trellis_proto::scene::{self, Scene, SceneTab, SceneWorkspace, TERMINAL};
 use trellis_proto::trusted_folders::TRUSTED_FOLDERS;
 
-use crate::ai_actions::{TERMINAL as APP_TERMINAL, app_command, app_env};
-use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component};
-use crate::launcher::program_on_path;
+use crate::app_start::{AppStarter, NotStarted};
 use crate::open_document::handler::Handlers;
 use crate::stay_awake::{read_capped, take_capped};
 use crate::tags::TagMask;
-use crate::terminal_app::RUNNER_PROGRAM;
 use crate::wayland_headless::scene_windows::{SCENE_SCOPE_PREFIX, ScenePlace, Started, Wanted};
 use crate::wayland_headless::{HeadlessWaylandServer, HeadlessWaylandState};
 
@@ -100,12 +95,9 @@ struct Answer {
 pub struct SceneServer {
     /// Where the scene files are.
     dir: PathBuf,
-    app_dirs: Vec<PathBuf>,
     /// The user's default applications.
     handlers: Handlers,
-    runner: SystemdScopeRunner,
-    /// Prepended to an application's command line, as for the launcher.
-    app_wrapper: Vec<String>,
+    starter: AppStarter,
     home: PathBuf,
     /// When the AI started one last.
     by_ai: Option<Instant>,
@@ -115,21 +107,13 @@ impl SceneServer {
     /// The real session, or `None` without a home or configuration folder.
     #[must_use]
     pub fn live() -> Option<Self> {
-        let path = std::env::var_os("PATH");
-        let installed = |program: &str| program_on_path(program, path.as_deref());
         let config = crate::runtime_config::default_user_config_path()?;
         let home =
             Some(PathBuf::from(std::env::var_os("HOME")?)).filter(|home| home.is_absolute())?;
         Some(Self {
             dir: scene::scenes_dir(config.parent()?),
-            app_dirs: application_dirs(),
             handlers: Handlers::live(application_dirs()),
-            runner: SystemdScopeRunner::new(&installed),
-            app_wrapper: if installed("trellis-shell") {
-                vec!["trellis-shell".to_owned(), "--exec-app".to_owned()]
-            } else {
-                Vec::new()
-            },
+            starter: AppStarter::live(),
             home,
             by_ai: None,
         })
@@ -141,9 +125,7 @@ impl SceneServer {
         Self {
             dir,
             handlers: Handlers::new(&[], app_dirs.clone()),
-            app_dirs,
-            runner: SystemdScopeRunner::new(&|_| false),
-            app_wrapper: Vec::new(),
+            starter: AppStarter::isolated(app_dirs),
             home,
             by_ai: None,
         }
@@ -151,7 +133,7 @@ impl SceneServer {
 
     /// Carries out a waiting request. Call it once per frame.
     pub fn tick(&mut self, server: &mut HeadlessWaylandServer) {
-        let _ = self.runner.reap();
+        self.starter.reap();
         if let Some(id) = server.take_scene_asked() {
             self.start_by_shortcut(server, &id);
         }
@@ -198,12 +180,7 @@ impl SceneServer {
             "a scene was started by its shortcut"
         );
         if let Some(problem) = problem {
-            let body: String = problem.chars().take(300).collect();
-            let body = body
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            server.notify_user(&format!("Scene {id}"), &body);
+            server.notify_plain(&format!("Scene {id}"), &problem);
         }
     }
 
@@ -303,13 +280,13 @@ impl SceneServer {
         let (output, shown) = core.output_view(None).ok_or("There is no screen.")?;
         let show = (1..=9).find(|&number| TagMask::from_tag(number) == Some(shown));
         let arrangement_of = |tags| core.tag_arrangement(&output, tags);
-        let apps = list_apps(&self.app_dirs);
+        let apps = list_apps(self.starter.dirs());
         let open = open_windows(server);
         let making = save::Making {
             apps: &apps,
             home: &home,
             project,
-            can_open: &|id, path| find_app_for_file(&self.app_dirs, id, path).is_some(),
+            can_open: &|id, path| find_app_for_file(self.starter.dirs(), id, path).is_some(),
         };
         let (scene, problems) = save::scene_of(&asked.name, &open, show, arrangement_of, &making);
         if scene.workspaces.is_empty() {
@@ -413,7 +390,7 @@ impl SceneServer {
         tags: TagMask,
         told: &mut Told,
     ) {
-        let Some(app) = find_app(&self.app_dirs, id) else {
+        let Some(app) = self.starter.find(id) else {
             told.problems
                 .push(format!("{} is not installed", short(id)));
             return;
@@ -458,27 +435,16 @@ impl SceneServer {
         what: Wanted,
         place: ScenePlace,
     ) -> Result<(), String> {
-        let env = app_env(server);
-        let path = env.get("PATH").map(std::ffi::OsStr::new);
-        let program = app.argv.first().map(String::as_str);
-        let needed = [program, app.terminal.then_some(APP_TERMINAL)];
-        if let Some(missing) = needed
-            .into_iter()
-            .flatten()
-            .find(|program| !program_on_path(program, path))
-        {
-            return Err(format!("needs {}, which is missing", short(missing)));
-        }
-        let sessions = server.terminal_sessions_enabled() && program_on_path(RUNNER_PROGRAM, path);
-        let argv = app_command(app, &self.app_wrapper, sessions);
-        let scope = format!(
-            "{SCENE_SCOPE_PREFIX}{}-{:016x}.scope",
-            escape_unit_component(&app.id),
-            self.runner.random()
-        );
-        self.runner
-            .start(&scope, &argv, &env)
-            .map_err(|err| format!("could not be started ({})", err.kind()))?;
+        let sessions = server.terminal_sessions_enabled();
+        let scope = self
+            .starter
+            .start(server, app, SCENE_SCOPE_PREFIX, sessions)
+            .map_err(|why| match why {
+                NotStarted::Missing(program) => {
+                    format!("needs {}, which is missing", short(&program))
+                }
+                NotStarted::Refused(err) => format!("could not be started ({})", err.kind()),
+            })?;
         server
             .state_mut()
             .expect_scene_window(Started::App(scope), what, place);
@@ -919,8 +885,11 @@ mod tests {
         let expected = format!("/a:/b:{}", base.display());
         assert_eq!(dirs, Some(OsString::from(expected)));
         let folder = base.join("applications");
-        let app = find_app(std::slice::from_ref(&folder), "trellis-scene-print")
-            .ok_or_else(|| io::Error::other("no entry"))?;
+        let app = trellis_proto::desktop_apps::find_app(
+            std::slice::from_ref(&folder),
+            "trellis-scene-print",
+        )
+        .ok_or_else(|| io::Error::other("no entry"))?;
         assert_eq!(app.name, "Scene: 3D  printing");
         assert_eq!(app.argv, ["trellis-scene", "start", "print"]);
         assert_eq!(std::fs::read_dir(&folder)?.count(), 1);

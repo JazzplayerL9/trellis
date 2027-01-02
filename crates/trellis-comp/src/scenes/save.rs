@@ -439,6 +439,7 @@ mod tests {
             description: String::new(),
             argv: vec![program.to_owned()],
             terminal: false,
+            is_terminal: false,
             window_class: class.map(str::to_owned),
         }
     }

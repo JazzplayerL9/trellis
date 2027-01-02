@@ -7,6 +7,8 @@ use trellis_proto::documents::{Document, DocumentRisk, OpenRequest};
 use trellis_proto::{ActionGroup, Rect, TrellisConfig, WmState};
 
 use super::*;
+use crate::app_start::{TERMINAL, app_command, scope_in_cgroup, scope_name};
+use crate::launcher::program_on_path;
 use crate::rules::WindowKind;
 use crate::workspace::NewWindowSpec;
 
@@ -664,7 +666,7 @@ fn a_terminal_program_opens_in_a_terminal_of_its_own() -> TestResult {
 
 #[test]
 fn launched_apps_get_their_own_kind_of_scope() {
-    let scope = scope_name("org.kde.dolphin", 7);
+    let scope = scope_name(SCOPE_PREFIX, "org.kde.dolphin", 7);
     assert_eq!(
         scope,
         "app-trellisai-org.kde.dolphin-0000000000000007.scope"
@@ -690,6 +692,7 @@ fn launched_apps_get_their_own_kind_of_scope() {
         description: String::new(),
         argv: vec!["btop".to_owned()],
         terminal: true,
+        is_terminal: false,
         window_class: None,
     };
     let wrapper = ["w".to_owned()];
@@ -711,6 +714,7 @@ fn launched_apps_get_their_own_kind_of_scope() {
     );
     let window_app = InstalledApp {
         terminal: false,
+        is_terminal: false,
         window_class: None,
         ..app
     };

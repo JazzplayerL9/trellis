@@ -126,7 +126,7 @@ impl Default for SceneWindows {
     fn default() -> Self {
         Self {
             scope_of: Box::new(|pid| {
-                crate::ai_actions::scope_of_process_named(pid, SCENE_SCOPE_PREFIX)
+                crate::app_start::scope_of_process_named(pid, SCENE_SCOPE_PREFIX)
             }),
             groups: Vec::new(),
             programs: Vec::new(),

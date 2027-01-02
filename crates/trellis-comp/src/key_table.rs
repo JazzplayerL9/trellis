@@ -127,6 +127,11 @@ impl Shortcut {
 
     /// [`Self::text`], with the program that opens where that is known.
     fn words(&self, names: &SheetNames<'_>) -> String {
+        if let Keys::One(_, CompositorAction::StartApp { app, .. }) = &self.keys
+            && let Some(name) = names.apps.get(app)
+        {
+            return name.chars().filter(|c| !c.is_control()).take(40).collect();
+        }
         let program = match &self.keys {
             Keys::One(_, CompositorAction::SpawnTerminal) => names.terminal,
             Keys::One(_, CompositorAction::SpawnLauncher) => names.launcher,
@@ -244,6 +249,8 @@ pub struct SheetNames<'a> {
     pub terminal: Option<&'a str>,
     /// The launcher the user has set, if any.
     pub launcher: Option<&'a str>,
+    /// The names of programs with a shortcut of their own, by the ids of their desktop files.
+    pub apps: &'a BTreeMap<String, String>,
 }
 
 /// The shortcuts in effect.
@@ -421,23 +428,55 @@ impl KeyTable {
             table.shortcuts.insert(at.unwrap_or(0), line);
         }
         for (id, chord) in &keys.scenes {
-            let (mods, key) = symbols(*chord);
-            if let Some(text) = table.untouchable(mods, key) {
-                problems.push(format!(
-                    "{chord} cannot be the shortcut of scene `{id}`: it stays with \"{text}\""
-                ));
-                continue;
-            }
-            table.free(mods, key, &format!("scene `{id}`"), &mut problems);
-            table.shortcuts.push(Shortcut {
-                group: KeyGroup::Open,
-                mods,
-                keys: Keys::One(key, CompositorAction::StartScene(id.clone())),
-                text: Cow::Owned(format!("Scene {id}")),
-                fixed: false,
-            });
+            let start = CompositorAction::StartScene(id.clone());
+            table.open_with(
+                *chord,
+                &format!("scene `{id}`"),
+                start,
+                format!("Scene {id}"),
+                &mut problems,
+            );
+        }
+        for (id, app) in &keys.apps {
+            let start = CompositorAction::StartApp {
+                app: id.clone(),
+                new: app.new,
+            };
+            table.open_with(
+                app.keys,
+                &format!("program `{id}`"),
+                start,
+                format!("Program {id}"),
+                &mut problems,
+            );
         }
         (table, problems)
+    }
+
+    /// Gives `chord` to `what`, which opens something.
+    fn open_with(
+        &mut self,
+        chord: Chord,
+        what: &str,
+        action: CompositorAction,
+        text: String,
+        problems: &mut Vec<String>,
+    ) {
+        let (mods, key) = symbols(chord);
+        if let Some(text) = self.untouchable(mods, key) {
+            problems.push(format!(
+                "{chord} cannot be the shortcut of {what}: it stays with \"{text}\""
+            ));
+            return;
+        }
+        self.free(mods, key, what, problems);
+        self.shortcuts.push(Shortcut {
+            group: KeyGroup::Open,
+            mods,
+            keys: Keys::One(key, action),
+            text: Cow::Owned(text),
+            fixed: false,
+        });
     }
 
     /// What `mods + key` does, if no setting can take it away.

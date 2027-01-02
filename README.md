@@ -203,7 +203,7 @@ enabled = true                             # speak replies; choose the voice in 
 
 ## Key bindings
 
-`Super+S` shows them on screen, as they are in effect. Only [layouts](./docs/CONFIGURATION.md#shortcuts-for-layouts) and [scenes](./docs/CONFIGURATION.md#scenes) can have shortcuts of your own. Letters are positions on a US keyboard.
+`Super+S` shows them on screen, as they are in effect. [Programs](./docs/CONFIGURATION.md#shortcuts-for-programs), [layouts](./docs/CONFIGURATION.md#shortcuts-for-layouts) and [scenes](./docs/CONFIGURATION.md#scenes) can have shortcuts of your own; the others cannot be changed yet. Letters are positions on a US keyboard.
 
 | Keys | Action |
 | :-- | :-- |

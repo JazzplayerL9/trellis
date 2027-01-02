@@ -126,6 +126,7 @@ use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_r
 
 mod activation;
 mod ai_windows;
+mod app_windows;
 mod base_frame;
 mod behind;
 mod buffer_ingest;
@@ -186,7 +187,7 @@ pub use capture_protocol::{
 };
 pub(crate) use content::x11_rect;
 pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
-pub(crate) use key_sheet::terminal_names;
+pub(crate) use key_sheet::{default_terminal, terminal_names};
 pub use keyboard_focus::KeyboardFocus;
 pub use layout_folder::user_layout_folder;
 pub use pointer_constraint::PointerMotion;
@@ -522,6 +523,8 @@ pub struct HeadlessWaylandState {
     /// Windows of applications the AI started; they never take the keyboard from the user.
     ai_windows: ai_windows::AiWindows,
     scene_windows: scene_windows::SceneWindows,
+    /// The shortcut of a program that was pressed and not carried out yet.
+    app_asked: Option<crate::app_keys::AppAsked>,
     /// Screen-capture sessions, frames and the published window list.
     capture: capture_protocol::CaptureProtocolState,
     /// Layout transactions: tiled geometry changes reach the screen together (see
@@ -647,6 +650,7 @@ impl HeadlessWaylandState {
             pending_app_restores: Vec::new(),
             ai_windows: ai_windows::AiWindows::default(),
             scene_windows: scene_windows::SceneWindows::default(),
+            app_asked: None,
             capture: capture_protocol::CaptureProtocolState::new(dh),
             layout_txn: LayoutTransactions::new(),
             saved_buffers: HashMap::new(),
@@ -3536,6 +3540,7 @@ impl HeadlessWaylandServer {
             ActionOutcome::SceneRequested(ref id) => {
                 self.state.scene_windows.asked = Some(id.clone());
             }
+            ActionOutcome::AppRequested(ref asked) => self.state.app_asked = Some(asked.clone()),
             ActionOutcome::ClipboardListRequested { older } => self.clipboard_list_tap(older),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("talk_to_ai") => self.talk_to_chat_panel(),

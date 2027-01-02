@@ -94,7 +94,7 @@ impl SceneServer {
         let cannot = |id: &str| format!("cannot be opened with {}", short(id));
         if let Some(page) = &item.page {
             let app = if let Some(id) = &item.with {
-                find_app_for_page(&self.app_dirs, id, page).ok_or_else(|| cannot(id))?
+                find_app_for_page(self.starter.dirs(), id, page).ok_or_else(|| cannot(id))?
             } else {
                 let app = self.handlers.for_page(page);
                 app.ok_or("has no program: there is no default browser")?
@@ -108,7 +108,9 @@ impl SceneServer {
         }
         let argument = path.to_string_lossy().into_owned();
         let app = match &item.with {
-            Some(id) => find_app_for_file(&self.app_dirs, id, &path).ok_or_else(|| cannot(id))?,
+            Some(id) => {
+                find_app_for_file(self.starter.dirs(), id, &path).ok_or_else(|| cannot(id))?
+            }
             None if meta.is_dir() => {
                 let app = self.handlers.for_file(&["inode/directory"], &path);
                 app.ok_or("has no program: there is no default file manager")?

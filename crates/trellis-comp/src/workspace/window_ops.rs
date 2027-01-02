@@ -50,6 +50,11 @@ impl CompositorCore {
             .filter(|w| w.swallowed_by.is_none() && !w.is_scratchpad_hidden())
     }
 
+    /// Windows in the order they last had the focus, the latest at the end.
+    pub(crate) fn windows_by_use(&self) -> &[u64] {
+        &self.focus_history
+    }
+
     /// The windows [`Self::export_wm_state`] lists, and those behind a tab, in tiling order.
     #[must_use]
     pub fn windows_with_tabs(&self) -> Vec<u64> {
