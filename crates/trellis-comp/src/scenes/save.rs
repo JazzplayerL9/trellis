@@ -241,13 +241,6 @@ pub(super) fn scene_of(
                         continue;
                     }
                     let known = |place: &SceneWorkspace| place.apps.contains(&app.id);
-                    if workspaces.iter().any(known) {
-                        problems.push(format!(
-                            "only one window of {} can have a workspace",
-                            short(&app.name)
-                        ));
-                        continue;
-                    }
                     if !known(&place) {
                         place.apps.push(app.id.clone());
                         grouped.note(window, &app.id);
@@ -557,16 +550,11 @@ mod tests {
              layout = \"monocle\"\nmaster_size = 65\nmasters = 2\n\
              [[workspace]]\nnumber = 4\napps = [\"cad\"]\nterminals = [\"~\", \"/srv\"]\n\
              order = [\"cad\", \"~\", \"/srv\"]\n\
-             master = \"cad\"\nsizes = { \"~\" = 146, \"/srv\" = 146 }\n",
+             master = \"cad\"\nsizes = { \"~\" = 146, \"/srv\" = 146 }\n\
+             [[workspace]]\nnumber = 5\napps = [\"web\"]\nmaster = \"web\"\n",
         )?;
         assert_eq!(scene, expected);
-        assert_eq!(
-            problems,
-            [
-                "unknown is not in the list of programs",
-                "only one window of web can have a workspace"
-            ]
-        );
+        assert_eq!(problems, ["unknown is not in the list of programs"]);
         Ok(())
     }
 

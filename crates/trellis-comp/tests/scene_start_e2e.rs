@@ -76,6 +76,59 @@ fn windows(desk: &Scene) -> Result<Vec<(String, u16)>, String> {
         .collect())
 }
 
+/// A program that the scene has on two workspaces gets a window on each, and keeps them.
+fn check_twice(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    std::fs::write(
+        dir.join("scenes/twice.toml"),
+        "name = \"Twice\"\n[[workspace]]\nnumber = 5\napps = [\"twice\"]\n\
+         [[workspace]]\nnumber = 6\napps = [\"twice\"]\n",
+    )?;
+    let log = dir.join("started");
+    let starts = || {
+        let all = std::fs::read_to_string(&log).unwrap_or_default();
+        all.lines().filter(|line| *line == "twice").count()
+    };
+    let places = |desk: &Scene| -> Result<Vec<u16>, String> {
+        let all = windows(desk)?.into_iter().filter(|one| one.0 == "twice");
+        let mut all: Vec<u16> = all.map(|one| one.1).collect();
+        all.sort_unstable();
+        Ok(all)
+    };
+    let told = command(desk, scenes, dir, &["start", "twice"])??;
+    check(told == "Twice\nStarting: twice on 5, twice on 6\n", told)?;
+    wait_until("the first start", || Ok(starts() == 1))?;
+    let again = command(desk, scenes, dir, &["start", "twice"])??;
+    check(!again.contains("Starting"), again)?;
+    for _ in 0..20 {
+        scenes.tick(&mut *desk.server()?);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    check(starts() == 1, "the second waits for the first one's window")?;
+    let one = desk.open("twice")?;
+    wait_until("the second start", || {
+        scenes.tick(&mut *desk.server()?);
+        Ok(starts() == 2)
+    })?;
+    let two = desk.open("twice")?;
+    wait_until("both windows", || Ok(places(desk)? == [1 << 4, 1 << 5]))?;
+    let again = command(desk, scenes, dir, &["start", "twice"])??;
+    check(
+        again == "Twice\nAlready there: twice on 5, twice on 6\n",
+        again,
+    )?;
+    check(places(desk)? == [1 << 4, 1 << 5], "they stay")?;
+    // Only the one on 6 is left: it stays there, and 5 gets a new one.
+    desk.close(&one)?;
+    wait_until("one window", || Ok(places(desk)? == [1 << 5]))?;
+    let again = command(desk, scenes, dir, &["start", "twice"])??;
+    check(
+        again == "Twice\nStarting: twice on 5\nAlready there: twice on 6\n",
+        again,
+    )?;
+    desk.close(&two)?;
+    Ok(())
+}
+
 /// The id of the window called `name`.
 fn window_id(desk: &Scene, name: &str) -> Result<u64, String> {
     let wm = desk.server()?.wm_state();
@@ -422,7 +475,7 @@ fn inside() -> TestResult {
     let dir = PathBuf::from(std::env::var_os(DIR).ok_or("not started by the test above")?);
     let log = dir.join("started");
     let starts = || std::fs::read_to_string(&log).unwrap_or_default();
-    for app in ["slicer", "web", "cad"] {
+    for app in ["slicer", "web", "cad", "twice"] {
         let program = dir.join(app);
         let script = format!("#!/bin/sh\necho {app} >> {}\n", log.display());
         install_executable(&program, script.as_bytes())?;
@@ -507,6 +560,7 @@ fn inside() -> TestResult {
     check_project(&mut desk, &mut scenes, &dir)?;
     check_groups(&desk, &mut scenes, &dir)?;
     check_tree(&desk, &mut scenes, &dir)?;
+    check_twice(&mut desk, &mut scenes, &dir)?;
     desk.close(&slicer)?;
     desk.close(&mine)?;
     Ok(())

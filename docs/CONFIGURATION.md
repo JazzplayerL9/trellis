@@ -879,6 +879,8 @@ open = [
 - `memory`, in a saved scene, is what the layout remembers, such as the cuts of the tree layout. Its
   windows are numbers in `order`. Take `memory` out if you change `layout`.
 - `master`, `order`, `sizes` and the `tabs` of `groups` name a file or page by its `path` or `page`, as written there.
+- A program can be on two workspaces, with a window on each. The second opens when the first is there.
+  Two windows of it on one workspace are not told apart.
 - A file that is missing is named, and the rest starts. A file that is open already is not opened
   again if the scene opened it, or if its program was started with it. If you opened it from the
   program's own menu, Trellis cannot know; it is handed to the program once more.

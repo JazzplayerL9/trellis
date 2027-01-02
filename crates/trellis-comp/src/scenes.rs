@@ -9,7 +9,8 @@
 //! # Safe to repeat
 //! Nothing is closed and nothing is opened twice: a program that has a window already is moved to
 //! its workspace (one window; the others stay), one that is still starting is waited for, and
-//! terminals are opened only until the workspace has as many as the scene wants.
+//! terminals are opened only until the workspace has as many as the scene wants. A program that the
+//! scene has on two workspaces gets a window on each.
 //!
 //! # What it may do
 //! No more than the launcher: the file has ids of installed applications and folders, no
@@ -115,7 +116,22 @@ pub struct SceneServer {
     home: PathBuf,
     /// When the AI started one last.
     by_ai: Option<Instant>,
+    /// Further windows of programs whose first is still to come.
+    later: Vec<Later>,
 }
+
+/// An application that is started again when its first window is there. Two at the same moment would
+/// both find that nobody is at work yet, or one's window would be taken for the other's.
+#[derive(Debug)]
+struct Later {
+    app: InstalledApp,
+    what: Wanted,
+    place: ScenePlace,
+    since: Instant,
+}
+
+/// It is started after this time in any case.
+const WAIT_FOR_FIRST: Duration = Duration::from_secs(30);
 
 impl SceneServer {
     /// The real session, or `None` without a home or configuration folder.
@@ -130,6 +146,7 @@ impl SceneServer {
             starter: AppStarter::live(),
             home,
             by_ai: None,
+            later: Vec::new(),
         })
     }
 
@@ -142,12 +159,14 @@ impl SceneServer {
             starter: AppStarter::isolated(app_dirs),
             home,
             by_ai: None,
+            later: Vec::new(),
         }
     }
 
     /// Carries out a waiting request. Call it once per frame.
     pub fn tick(&mut self, server: &mut HeadlessWaylandServer) {
         self.starter.reap();
+        self.start_later(server);
         if let Some(id) = server.take_scene_asked() {
             self.start_by_shortcut(server, &id);
         }
@@ -343,7 +362,7 @@ impl SceneServer {
                 core.expect_scene(&output, tags, memory::to_layout(place));
             }
             for app in &place.apps {
-                self.app(server, app, place, tags, &mut told);
+                self.app(server, app, scene, (place, tags), &mut told);
             }
             for item in &place.open {
                 self.item(server, scene, item, place, tags, &mut told);
@@ -368,8 +387,8 @@ impl SceneServer {
         &mut self,
         server: &mut HeadlessWaylandServer,
         id: &str,
-        place: &SceneWorkspace,
-        tags: TagMask,
+        scene: &Scene,
+        (place, tags): (&SceneWorkspace, TagMask),
         told: &mut Told,
     ) {
         let app = match &told.approved {
@@ -389,7 +408,16 @@ impl SceneServer {
             argv: app.argv.clone(),
         };
         let name = short(&app.name);
-        if let Some(window) = state.window_for_scene(&what, tags) {
+        // Windows that another workspace of the scene has, or that are where it wants them.
+        let mut taken = told.taken.clone();
+        let others = scene.workspaces.iter().filter(|other| {
+            other.number != place.number && other.apps.iter().any(|other| other == id)
+        });
+        let others = others.filter_map(|other| TagMask::from_tag(other.number));
+        taken.extend(others.filter_map(|there| state.scene_window_only_on(&what, there, tags)));
+        let waits = |one: &Later| one.what.id == id && one.place.tags == tags;
+        if let Some(window) = state.window_for_scene(&what, tags, &taken) {
+            told.taken.push(window);
             if told.may.arrange {
                 state.core.set_tile_share(window, here.share());
             }
@@ -399,13 +427,42 @@ impl SceneServer {
             } else {
                 told.there.push(format!("{name} (not moved)"));
             }
-        } else if state.scene_windows_to_come(id, tags) > 0 {
+        } else if state.scene_windows_to_come(id, tags) > 0 || self.later.iter().any(waits) {
             told.there.push(format!("{name} (still starting)"));
+        } else if state.scene_waits_for(id) {
+            told.started.push(format!("{name} on {}", place.number));
+            self.later.push(Later {
+                app,
+                what,
+                place: here,
+                since: Instant::now(),
+            });
         } else {
             match self.launch(server, &app, what, here) {
                 Ok(()) => told.started.push(format!("{name} on {}", place.number)),
                 Err(why) => told.problems.push(format!("{name} {why}")),
             }
+        }
+    }
+
+    /// Starts what waited for the first window of its program.
+    fn start_later(&mut self, server: &mut HeadlessWaylandServer) {
+        if self.later.is_empty() || server.spawns_frozen() {
+            return;
+        }
+        let waits = |one: &mut Later| {
+            one.since.elapsed() >= WAIT_FOR_FIRST || !server.state().scene_waits_for(&one.what.id)
+        };
+        // One at a time: the next waits for this one.
+        let Some(at) = self.later.iter_mut().position(waits) else {
+            return;
+        };
+        let Later {
+            app, what, place, ..
+        } = self.later.remove(at);
+        if let Err(why) = self.launch(server, &app, what, place) {
+            let problem = format!("{} {why}", short(&app.name));
+            server.notify_plain("Scene", &problem);
         }
     }
 
@@ -703,6 +760,8 @@ struct Told {
     approved: Option<Approved>,
     /// The scene has files or pages that were not opened.
     left_out: bool,
+    /// Windows that have their place in the scene.
+    taken: Vec<u64>,
     started: Vec<String>,
     there: Vec<String>,
     problems: Vec<String>,

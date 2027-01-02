@@ -13,12 +13,18 @@
 //! A name is only what a window says of itself, so a sandboxed program has to be the one the
 //! scene means (`fits`).
 //!
+//! A scene can have one application on two workspaces. The second start of a browser only asks the
+//! first process for a window and ends, so that window seems to be the first one's. It belongs to
+//! the start that still waits, if that has ended or has only just begun (`handed_over`).
+//! [`crate::scenes`] begins the second when the first has its window.
+//!
 //! It ends [`PLACED_FOR`] after the first window. Where the user is in a window of the program,
 //! the next one opens like any other: it is what they asked it for.
 //!
 //! The windows that came are remembered as long as they are open. That is how a scene started
 //! again finds those whose name says nothing, such as a program in a terminal.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use trellis_proto::scene::SceneTab;
@@ -31,6 +37,8 @@ use crate::tags::TagMask;
 pub const PLACED_FOR: Duration = Duration::from_mins(2);
 /// The same for one that has not opened any yet, if its process is known.
 const SLOW_START: Duration = Duration::from_mins(10);
+/// A second start of a program that is at work has handed over within this time, if it does.
+const HANDS_OVER_IN: Duration = Duration::from_millis(1500);
 /// The most parents looked at from a window's process to its terminal.
 const MAX_PARENTS: usize = 8;
 
@@ -39,6 +47,9 @@ pub const SCENE_SCOPE_PREFIX: &str = "app-trellisscene-";
 
 /// Finds the scene scope a process runs in.
 pub type ScopeLookup = Box<dyn Fn(i32) -> Option<String> + Send>;
+
+/// Finds whether anything still runs in a scope next to the one of a process.
+pub type ScopeCheck = Box<dyn Fn(i32, &str) -> bool + Send>;
 
 /// How a program that a scene started is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +137,7 @@ pub struct SceneWindows {
     /// By number. Never taken out, but the same one is not there twice.
     groups: Vec<TabGroup>,
     scope_of: ScopeLookup,
+    scope_lives: ScopeCheck,
     programs: Vec<Program>,
     /// The scene whose shortcut was pressed, until [`crate::scenes::SceneServer`] takes it.
     pub(super) asked: Option<String>,
@@ -137,11 +149,22 @@ impl Default for SceneWindows {
             scope_of: Box::new(|pid| {
                 crate::app_start::scope_of_process_named(pid, SCENE_SCOPE_PREFIX)
             }),
+            scope_lives: Box::new(scope_lives),
             groups: Vec::new(),
             programs: Vec::new(),
             asked: None,
         }
     }
+}
+
+/// Whether there is a scope called `scope` beside the one of process `pid`. systemd removes one when
+/// its last process ends.
+fn scope_lives(pid: i32, scope: &str) -> bool {
+    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    let own = cgroup.lines().find_map(|line| line.strip_prefix("0::/"));
+    let own = own.map(|own| Path::new("/sys/fs/cgroup").join(own));
+    own.and_then(|own| Some(own.parent()?.join(scope)))
+        .is_some_and(|beside| beside.is_dir())
 }
 
 impl SceneWindows {
@@ -173,6 +196,7 @@ impl SceneWindows {
             .position(by_process)
             .or_else(|| all().position(by_name))
             .or_else(|| all().position(|one| one.known_as == Some(pid)))?;
+        let at = self.handed_over(at, pid, &app_id).unwrap_or(at);
         let known = all().position(by_process) == Some(at);
         let one = self.programs.get_mut(at)?;
         let over = one.first_window.map_or_else(
@@ -189,6 +213,26 @@ impl SceneWindows {
         Some(Arrival {
             program: at,
             is_users,
+        })
+    }
+}
+
+impl SceneWindows {
+    /// The later start of the same application that a window of the process of program `at` is for.
+    fn handed_over(&self, at: usize, pid: i32, app_id: &String) -> Option<usize> {
+        let first = self.programs.get(at)?;
+        let begun = first.first_window?;
+        self.programs.iter().position(|one| {
+            let Started::App(scope) = &one.started else {
+                return false;
+            };
+            let age = one.since.elapsed();
+            one.what.id == first.what.id
+                && one.windows.is_empty()
+                && one.since >= begun
+                && age < PLACED_FOR
+                && one.what.names.contains(app_id)
+                && (age < HANDS_OVER_IN || !(self.scope_lives)(pid, scope))
         })
     }
 }
@@ -310,26 +354,54 @@ impl HeadlessWaylandState {
 
     /// How many programs `id` were started for `tags` and have not opened a window yet.
     pub(crate) fn scene_windows_to_come(&self, id: &str, tags: TagMask) -> usize {
-        let programs = self.scene_windows.programs.iter();
-        programs
-            .filter(|one| {
-                one.windows.is_empty()
-                    && one.since.elapsed() < PLACED_FOR
-                    && one.place.tags == tags
-                    && one.what.id == id
-            })
-            .count()
+        let coming = self.scene_programs_to_come(id);
+        coming.filter(|one| one.place.tags == tags).count()
     }
 
-    /// The window of `what` that a scene for `tags` should take: one there, or else another.
-    pub(crate) fn window_for_scene(&self, what: &Wanted, tags: TagMask) -> Option<u64> {
+    /// Whether `id` was started for any workspace and has not opened its window yet.
+    pub(crate) fn scene_waits_for(&self, id: &str) -> bool {
+        self.scene_programs_to_come(id).next().is_some()
+    }
+
+    fn scene_programs_to_come<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Program> {
+        let programs = self.scene_windows.programs.iter();
+        programs.filter(move |one| {
+            one.windows.is_empty() && one.since.elapsed() < PLACED_FOR && one.what.id == id
+        })
+    }
+
+    /// The window of `what` that a scene for `tags` should take: one there, or else another, but
+    /// none of those `taken`.
+    pub(crate) fn window_for_scene(
+        &self,
+        what: &Wanted,
+        tags: TagMask,
+        taken: &[u64],
+    ) -> Option<u64> {
         let fits = |id| {
-            self.process_of_window(id)
-                .is_some_and(|pid| process_fits(pid, &what.argv))
+            !taken.contains(&id)
+                && self
+                    .process_of_window(id)
+                    .is_some_and(|pid| process_fits(pid, &what.argv))
         };
         self.core.window_named(&what.names, tags, fits).or_else(|| {
             let came = self.windows_that_came(&what.id);
-            came.into_iter().next()
+            came.into_iter().find(|id| !taken.contains(id))
+        })
+    }
+
+    /// The window of `what` on `there` that is not on `tags` too.
+    pub(crate) fn scene_window_only_on(
+        &self,
+        what: &Wanted,
+        there: TagMask,
+        tags: TagMask,
+    ) -> Option<u64> {
+        let came = self.windows_that_came(&what.id);
+        let named = self.core.windows_named_on(&what.names, there);
+        came.into_iter().chain(named).find(|&id| {
+            let place = self.core.window_placement(id);
+            place.is_some_and(|place| place.tags.intersects(there) && !place.tags.intersects(tags))
         })
     }
 
@@ -479,6 +551,7 @@ mod tests {
         let now = Instant::now();
         let mut windows = SceneWindows {
             scope_of: Box::new(|pid| (pid == 7).then(|| "slicer.scope".to_owned())),
+            scope_lives: Box::new(|_, _| false),
             asked: None,
             groups: Vec::new(),
             programs: vec![
@@ -511,6 +584,34 @@ mod tests {
     }
 
     #[test]
+    fn a_second_start_that_hands_over_gets_the_window() -> Result<(), &'static str> {
+        let ago = |time: Duration| Instant::now().checked_sub(time).ok_or("just booted");
+        let app = |scope: &str| Started::App(scope.to_owned());
+        let begun = ago(Duration::from_secs(20))?;
+        let asked = |second: Instant, lives: bool, name: &str| {
+            let mut first = program(app("one.scope"), "web", begun);
+            first.first_window = Some(begun);
+            first.windows.push(40);
+            let mut windows = SceneWindows {
+                scope_of: Box::new(|_| Some("one.scope".to_owned())),
+                scope_lives: Box::new(move |_, scope| lives && scope == "two.scope"),
+                programs: vec![first, program(app("two.scope"), "web", second)],
+                ..SceneWindows::default()
+            };
+            windows.find(Some(7), name, None)
+        };
+        let now = Instant::now();
+        let later = ago(HANDS_OVER_IN * 2)?;
+        assert_eq!(asked(now, true, "web"), Some(placed(1)), "just begun");
+        assert_eq!(asked(later, false, "web"), Some(placed(1)), "it ended");
+        let own = "it is a program of its own, and this is the first one's";
+        assert_eq!(asked(later, true, "web"), Some(placed(0)), "{own}");
+        assert_eq!(asked(now, true, "a dialog"), Some(placed(0)));
+        assert_eq!(asked(ago(PLACED_FOR)?, false, "web"), Some(placed(0)));
+        Ok(())
+    }
+
+    #[test]
     fn a_terminal_is_known_by_what_it_started_too() -> Result<(), Box<dyn std::error::Error>> {
         let me = i32::try_from(std::process::id())?;
         let parent = u32::try_from(parent_of(me).ok_or("no parent")?)?;
@@ -518,6 +619,7 @@ mod tests {
         let pid = i32::try_from(child.id())?;
         let mut windows = SceneWindows {
             scope_of: Box::new(|_| None),
+            scope_lives: Box::new(|_, _| false),
             asked: None,
             groups: Vec::new(),
             programs: vec![program(Started::Terminal(parent), "foot", Instant::now())],
