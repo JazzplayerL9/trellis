@@ -116,7 +116,7 @@ impl HeadlessWaylandState {
         // Also between two tiles.
         let beside = || {
             let place = self.core.landing_at(window, self.pointer_pos);
-            place.filter(|_| on_tile).map(Drop::Beside)
+            place.filter(|_| on_tile).map(|(own, _)| Drop::Beside(own))
         };
         let Some(other) = under.filter(|&id| id != window && self.swaps_at_the_end(id)) else {
             return beside();
@@ -179,6 +179,17 @@ impl HeadlessWaylandState {
             Some(Drop::Swap(other)) => self.core.tile_place(other),
             Some(Drop::Beside(place)) => Some(place),
             None => self.core.tile_place(window),
+        }
+    }
+
+    /// The places other tiles get if lifted tile `window` is let go of now.
+    pub(super) fn others_after(&self, window: u64) -> Vec<Rect> {
+        match self.drop_of(window) {
+            Some(Drop::Beside(_)) => self
+                .core
+                .landing_at(window, self.pointer_pos)
+                .map_or_else(Vec::new, |(_, others)| others),
+            _ => Vec::new(),
         }
     }
 

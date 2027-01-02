@@ -328,7 +328,8 @@ Hold `Super` and drag anywhere in a window.
 
 In the `tree` layout a dragged window moves only when you let go of it. Near an edge of another
 window it takes that half of it, in the middle the two trade places, at the edge of the screen it
-takes that half of everything, and on its own place it stays.
+takes that half of everything, and on its own place it stays. Faint outlines show where the other
+windows go.
 
 A tiled window stays tiled. While you drag it, an outline shows the place it gets when you let
 go. A tab dragged off its strip, without `Super`, takes its window out of the group in the same

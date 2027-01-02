@@ -407,7 +407,7 @@ fn outline(scene: &Scene) -> Result<Option<Rect>, Box<dyn std::error::Error>> {
         .state()
         .scene()
         .iter()
-        .find(|node| node.kind == NodeKind::Landing)
+        .rfind(|node| node.kind == NodeKind::Landing)
         .and_then(|node| node.border);
     Ok(border.map(|b| b.rect))
 }
@@ -451,6 +451,19 @@ fn in_the_tree_a_tile_lands_where_it_is_let_go_of() -> TestResult {
     expect_at(&scene, "right", r, "before it is let go of")?;
     let shown = outline(&scene)?.ok_or("no outline over the other tile")?;
     check(shown.y > r.y && shown.width > r.width, "not the lower half")?;
+    // The other one makes room, which has an outline too.
+    let outlines = |scene: &Scene| -> Result<usize, Box<dyn std::error::Error>> {
+        let server = scene.server()?;
+        let nodes = server.state().scene();
+        let count = nodes
+            .iter()
+            .filter(|node| node.kind == NodeKind::Landing)
+            .count();
+        drop(nodes);
+        drop(server);
+        Ok(count)
+    };
+    check(outlines(&scene)? == 3, "no outline for the other one")?;
     release(&mut scene, LEFT)?;
     check(outline(&scene)?.is_none(), "an outline is left over")?;
     expect_at(&scene, "left", shown, "after it was let go of")?;

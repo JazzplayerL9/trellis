@@ -271,9 +271,10 @@ impl HeadlessWaylandState {
         self.leaving_nodes(&wm, &look, false, &mut nodes);
         self.ghost_nodes(&wm, &look, |id| cover != Some(id), &mut nodes);
         self.window_nodes(&wm, &look, |w| !w.floating && !is_cover(w), &mut nodes);
-        let mut landing = self.landing_node(&look);
+        let mut landing = self.landing_nodes(&look);
         if !self.moves_floating() {
-            nodes.extend(landing.take());
+            nodes.extend(self.landing_nodes_of_others(&look));
+            nodes.append(&mut landing);
         }
         if cover.is_none() {
             self.leaving_nodes(&wm, &look, true, &mut nodes);
@@ -401,12 +402,35 @@ impl HeadlessWaylandState {
             .collect()
     }
 
-    fn landing_node(&self, look: &WindowLook) -> Option<SceneNode<'_>> {
+    /// The place of a dragged window: a tint, and the outline on top of it.
+    fn landing_nodes(&self, look: &WindowLook) -> Vec<SceneNode<'_>> {
+        let Some(place) = self.landing_place() else {
+            return Vec::new();
+        };
+        let tint = self.outline_node(place, |rect, _| look.landing_tint(rect));
+        let outline = self.outline_node(place, |rect, scale| look.landing(rect, scale));
+        tint.into_iter().chain(outline).collect()
+    }
+
+    /// The same, fainter, for the tiles that make room for it.
+    fn landing_nodes_of_others(&self, look: &WindowLook) -> Vec<SceneNode<'_>> {
+        let paint = |rect, scale| look.landing_of_others(rect, scale);
+        let places = self.places_of_others().into_iter();
+        places
+            .filter_map(|place| self.outline_node(place, paint))
+            .collect()
+    }
+
+    fn outline_node(
+        &self,
+        place: Rect,
+        paint: impl Fn(Rect, u32) -> Option<BorderPaint>,
+    ) -> Option<SceneNode<'_>> {
         let scale = self.output_scale.max(1);
-        let rect = physical_rect(self.landing_place()?, scale);
+        let rect = physical_rect(place, scale);
         let mut node = SceneNode::bare(NodeKind::Landing, Vec::new(), rect);
-        node.border = look.landing(rect, scale);
-        Some(node)
+        node.border = paint(rect, scale);
+        node.border.is_some().then_some(node)
     }
 
     fn layer_nodes(&self, above: bool) -> Vec<SceneNode<'_>> {

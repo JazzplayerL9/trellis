@@ -94,6 +94,8 @@ pub(super) struct PointerDrag {
     alt_is_super: bool,
     /// The surface that was last told where the pointer is, its place, and the pointer's.
     pub(super) last_told: Option<PointerPlace>,
+    /// The places of other tiles that were outlined last.
+    others: Vec<Rect>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -465,6 +467,18 @@ impl HeadlessWaylandState {
         }
     }
 
+    /// The places other tiles get when the lifted one is let go of.
+    pub(super) fn places_of_others(&self) -> Vec<Rect> {
+        match self.drag.active {
+            Some(ActiveDrag {
+                window,
+                what: What::Swap { lifted: true, .. },
+                ..
+            }) => self.others_after(window),
+            _ => Vec::new(),
+        }
+    }
+
     /// A floating window is moved: the outline is above it, or it would hide the tabs' one.
     pub(super) fn moves_floating(&self) -> bool {
         self.drag
@@ -486,6 +500,9 @@ impl HeadlessWaylandState {
             self.after_core_change();
         }
         let landing = self.landing_of(window);
+        let others = self.others_after(window);
+        self.surface_dirty |= self.drag.others != others;
+        self.drag.others = others;
         if let Some(active) = &mut self.drag.active {
             let now = What::Swap {
                 from,

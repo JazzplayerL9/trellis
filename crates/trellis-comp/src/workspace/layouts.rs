@@ -349,16 +349,20 @@ impl CompositorCore {
         Some((place, asked, memory))
     }
 
-    /// Where tile `id` lands if it is let go of at `to`. `None` if it stays, or if its layout
-    /// leaves that to the host.
-    pub(crate) fn landing_at(&self, id: u64, to: (f64, f64)) -> Option<Rect> {
+    /// Where tile `id` lands if it is let go of at `to`, and the new places of the other tiles
+    /// that change theirs. `None` if it stays, or if its layout leaves that to the host.
+    pub(crate) fn landing_at(&self, id: u64, to: (f64, f64)) -> Option<(Rect, Vec<Rect>)> {
         let (place, asked, memory) = self.dropped(id, to)?;
         let arranged = self
             .layouts
             .registry
             .arrange(place.2, &asked.request(&memory));
-        let at = asked.tiles.iter().position(|tile| tile.id == id)?;
-        arranged.rects.get(at).copied()
+        let places = || asked.tiles.iter().zip(&arranged.rects);
+        let own = places().find(|(tile, _)| tile.id == id)?;
+        let others = places()
+            .filter(|(tile, rect)| tile.id != id && self.place_of(tile.id) != Some(**rect))
+            .map(|(_, rect)| *rect);
+        Some((*own.1, others.collect()))
     }
 
     /// Lets go of tile `id` at `to`, where [`Self::landing_at`] said it lands. `false` if it

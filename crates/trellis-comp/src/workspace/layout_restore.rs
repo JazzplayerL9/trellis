@@ -354,12 +354,24 @@ mod tests {
             (15.0, 540.0),
         ] {
             let mut core = core.clone();
-            let shown = core.landing_at(below, to);
+            let (shown, others) = core.landing_at(below, to).unzip();
             assert!(shown.is_some(), "{to:?}");
             assert_eq!(places(&core, &all), before, "only shown");
             assert!(core.land_at(below, to));
             assert_eq!(core.place_of(below), shown, "{to:?}");
             assert_ne!(places(&core, &all), before, "{to:?}");
+            // So do the others, and the outlines had all that move.
+            let mut moved: Vec<Rect> = places(&core, &[left, above])
+                .into_iter()
+                .zip(&before)
+                .filter(|(now, before)| now != *before)
+                .filter_map(|(now, _)| now)
+                .collect();
+            let mut others = others.unwrap_or_default();
+            let key = |at: &Rect| (at.x, at.y);
+            moved.sort_by_key(key);
+            others.sort_by_key(key);
+            assert_eq!(others, moved, "{to:?}");
             // It is no passing thing, and the others know.
             core.relayout_all();
             assert_eq!(core.place_of(below), shown);
