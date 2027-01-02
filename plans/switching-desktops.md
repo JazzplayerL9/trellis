@@ -1,5 +1,7 @@
 # Switching between Trellis and another desktop
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 Goal: log out of one, into the other, and back, and nothing is lost: sign-ins, passwords, settings, default programs, autostart.
 
 ## Found 2026-12-27: Chromium browsers are signed out by a switch

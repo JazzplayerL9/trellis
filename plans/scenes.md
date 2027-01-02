@@ -1,5 +1,7 @@
 # Plan: scenes ("set me up for ...")
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 State: steps 1 and 2 built and used since 2026-12-30 (`docs/CONFIGURATION.md`, Scenes); projects see the end. The name is open (scene, activity, workspace set).
 
 ## What it is
@@ -30,11 +32,7 @@ Layouts per tag and set at once, window rules (tag by program), startup programs
 CAD tools for the AI, voice, stay-awake, restoring programs after a reload.
 
 ## What is missing, in order
-1. Start a program on a given tag, also when its window comes late or from another process (rules match by program only).
-2. The scene file, `trellis-scene start`, "save what is open now".
-3. A request for the AI: list, start, propose a change. Then the question and the search for existing work.
-4. New work from a template (folder, first file, git).
-5. Settings while a scene is on, put back when it ends. Gaming: fullscreen, notifications off, stay awake, power profile.
+See [PUNCHLIST.md](../PUNCHLIST.md), "Scenes, second half".
 
 ## Look at first (Rule #0)
 KDE Activities (separate worlds, but few use them: too much to set up by hand; avoid that), Awesome and Hyprland rules and

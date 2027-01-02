@@ -1,9 +1,9 @@
 # Plan: shortcuts and the main key
 
-State: wanted (2026-12-26), not started. Belongs to steps 15, 16 and 25 of plans/easy-audit.md.
+State: wanted (2026-12-26), one table, the list of shortcuts, and own shortcuts for layouts and scenes exist. Open: [PUNCHLIST.md](../PUNCHLIST.md). Belongs to steps 15, 16 and 25 of plans/easy-audit.md.
 
 ## Today (dev cab265e)
-About 45 shortcuts are fixed in the code (`trellis-comp/src/actions.rs`), nearly all with Super. Nothing can be changed, and
+The built-in shortcuts are fixed in the code (`trellis-comp/src/actions.rs`), nearly all with Super. Nothing can be changed, and
 without a Super key Trellis can hardly be used. Only the nested test mode can use Alt instead (`--nested-mod`).
 `input.xkb_layout` is accepted but does nothing.
 

@@ -1,5 +1,7 @@
 # Wayland protocols: what Trellis speaks, what is missing
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 Date: 2026-12-29, against dev 3c32fb7 (`wayland-info` in a running session, and the source). The list of protocols is from
 wayland.app and the wayland-protocols mirror; the newest release number and what other compositors support were **not** checked.
 "Ready" means that Smithay 0.7.0, which Trellis uses, already has a module for it, so the work is connecting it, not writing it.
@@ -26,7 +28,7 @@ Only on the trusted socket, on purpose: image-copy-capture, image-capture-source
 | 2 | xdg-toplevel-drag | tearing a browser tab off shows no window under the pointer | not there | medium |
 | 3 | single-pixel-buffer, content-type, alpha-modifier, tearing-control | less efficient, or games cannot ask for tearing | ready, except tearing | small |
 | 3 | security-context | sandboxed programs (Flatpak) cannot be told apart | ready | small, security review |
-| 3 | ext-data-control | clipboard managers do not work | in `selection`, to be checked | small; reads every copy: security review, permission |
+| 3 | ext-data-control | clipboard managers do not work | used by Trellis's own keeper; not offered to others | small; reads every copy: security review, permission |
 | 3 | output-management, output-power (wlr) | screen settings tools of others do not work | not there | with several monitors |
 | 3 | ext-workspace, foreign-toplevel-management (wlr) | bars and docks of others do not work | not there | small, trusted socket |
 | 4 | color-management, color-representation | no HDR, no exact colours | not there | large |

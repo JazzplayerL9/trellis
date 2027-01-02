@@ -1,5 +1,7 @@
 # Plan: several monitors
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 State: wanted (2026-12-26), not started. A gap in the daily-driver basics, larger than the documents said.
 
 ## Today (dev 5d30b57, read in the code, never tried on hardware)

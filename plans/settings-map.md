@@ -1,5 +1,7 @@
 # What a complete desktop lets you set: KDE as a checklist
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 State: list made on 2026-12-26 from the roughly 90 pages of KDE's System Settings (`kcmshell6 --list`), compared with dev 406eb9f.
 Ideas only, no code or texts taken. Marks: **have**, **plan** (already in a plan), **new**, **skip**.
 
@@ -12,13 +14,11 @@ settings. A page that needs a manual is a wrong page.
 | What | Today | Wanted |
 |---|---|---|
 | Sleep, then hibernate | the power menu's Sleep leaves it to logind (`SleepOperation=`: suspend-then-hibernate where possible). Closing the lid is logind's `HandleLidSwitch=`, plain suspend by default; the delay is `HibernateDelaySec=`; no setting for any of it | a settings page: what the lid, idle time and the menu do, separately for battery and mains (nothing, lock, sleep, sleep then hibernate, hibernate, off), and after how long it hibernates. Says so if hibernation isn't set up (swap, resume) instead of offering it |
-| Low battery warning | only the icon's colour at 20 %; a message only while stay-awake blocks sleep. At 2 % UPower acts | message at 20 % and 10 %, sleep or hibernate at 5 %, amounts can be set; never twice for one descent. The charge can stand still for minutes after a resume or unplugging and then jump by 6 % (seen on one laptop), so compare with "at or below" and act on the lowest step passed |
 | Sleep when idle | screen off and lock only; the laptop never sleeps by itself while open | after a time, separately for battery and mains; stay-awake and players respected |
 | Power mode by source | by hand only | balanced or fast on mains, saver at low battery; what the lid does; charge limit where the firmware has one |
 | USB sticks and disks | nothing happens | a card: open, or safely remove; never runs anything from it |
 | Programs follow dark or light | not told | the appearance portal, so that GTK, Qt and browsers follow, by day and night too |
 | Touch screen, pen, turning the screen | input not delivered to programs | touch and pen work, the picture turns with the laptop (iio-sensor-proxy), a screen keyboard when folded |
-| Night light | colours of Trellis only | warmer picture from sunset, strength and times; same clock as the night wallpaper |
 | Window switcher | next and previous only | Alt+Tab with pictures, last used first, and an overview of all tags |
 
 ## The pages

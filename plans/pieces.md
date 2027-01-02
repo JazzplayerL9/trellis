@@ -1,5 +1,7 @@
 # Trellis in pieces: audit and plan
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 2026-12-25, `dev` at `e833377`. Read-only audit: nothing was compiled, so build times and
 "would run on Sway" are stated as *to be measured* unless a test already covers them. Places are
 `crate/file:line`. The plan is longer than the 3 to 5 pages first asked for because three

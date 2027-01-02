@@ -1,6 +1,8 @@
 # How the pieces run: one loop that never waits
 
-Written 2026-12-29. Model: the real-time loop and model flow of NI VeriStand (behaviour only). Not built; first compare with today's code.
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
+Written 2026-12-29. Model: the real-time loop and model flow of NI VeriStand (behaviour only). Steps 1 to 3 are built, step 4 is measured.
 
 - **The loop** is the compositor's: read input, publish values, start what is due, draw. Nothing outside it may delay a frame (16.7 ms at 60 Hz).
 - **Pieces** are layouts, bar items, widgets, routines, the AI. They exchange data with the loop only through **named values**, and only
@@ -117,3 +119,8 @@ Not being built; waits for a real device to drive. The desktop itself does not n
 - A model declares its rate, inputs, outputs and what is safe when a value is old or a deadline is missed. Compiled models only, no widget scripts.
 - The same interface on every kernel: best effort on a normal one, real time where the kernel offers it; late count and worst jitter are always shown.
 - The AI writes and deploys models with the user's approval and is never inside the loop. Danger to people needs a cutoff in hardware.
+
+## The dark screen at a reload, ideas so far
+The start takes a running screen over (7904bd5: 0.9 s, was 3.0 s). The old compositor still switches it off as it leaves: Smithay clears
+the CRTC when a surface is dropped, and removing a framebuffer in use does the same. Ideas: pause the device before the drop,
+`DRM_IOCTL_MODE_CLOSEFB`; the kernel console may step in between. First see how wlroots and KWin do it.

@@ -1,5 +1,7 @@
 # Trellis compositor: making it cheap to run
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 Implementation plan, 2026-12-23. Read-only analysis; nothing was built, run or profiled.
 
 - Repo: `~/Projects/TrellisDesktop`, branch `dev` (f928d09).

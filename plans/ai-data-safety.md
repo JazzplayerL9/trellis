@@ -1,5 +1,7 @@
 # Trellis AI data safety plan, version 2
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 Date: 2026-12-24. Design only: no code written, no cargo run, repo untouched. Version 1 (`ai-data-safety-plan.md`) is kept as it was; its research table and source list (sections 10 and 11) still stand and are not repeated here. The review is `ai-data-safety-review.md`.
 
 Marks: **[code]** read in the repo (`dev` at `12bc30c`), **[run]** read from a recorded Jarvis run on this machine, **[review]** the reviewer's point, checked, **[inferred]** my own design or reasoning, **[unverified]** not checked.

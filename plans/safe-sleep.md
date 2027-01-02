@@ -1,5 +1,7 @@
 # Safe sleep: get ready first, then sleep
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 Date: 2026-12-29. Idea by the user: a list of things to put into a safe state before sleeping, instead of repairs after waking.
 Reason: the fingerprint reader was refused after waking (fprintd 1.94.5 cannot close a reader while suspended).
 

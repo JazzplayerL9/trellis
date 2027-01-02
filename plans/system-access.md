@@ -1,5 +1,7 @@
 # The AI knows the system it lives in
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 Status: design, 2027-01-01. Built: the first readings (disk, busiest programs) for widgets, and hard
 line 2 below with the refused paste of line 5 (`trellis_proto::private_windows`). A security review of
 the finished code comes before the AI reads anything.

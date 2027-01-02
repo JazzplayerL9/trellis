@@ -1,5 +1,7 @@
 # Tiling: who does what best, and what Trellis should take
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 Read 2026-12-30, from source. Nothing was run and no code was changed.
 
 | Source | Commit | Licence | Use |
@@ -239,7 +241,7 @@ fn message(ctx, text) { if text == "flip" { #{ memory: #{ flipped: true } } } el
     - **Tried on hardware 2026-12-31 (r704):** grouping, taking out, closing and copying work. Every switch flashed, because the open and close animations played; fixed in 132b8a3.
     - **(c) groups in scenes** done in 0ee270a (`groups` of a workspace, `trellis-scene save` writes them). Hidden tabs in the state (`WmState::hidden_tabs`, protocol 0.2.2) in 0f7c699, with fixes for what looked only at seen windows: window sharing, closing browsers before a reload, quick notes at Privacy Blackout, sizes of X11 windows. Both packaged as r707; switching without a flash and groups in scenes confirmed on hardware 2026-12-31.
     - **(d) dragging** done in dde1a0b (`pointer_drag/tabs.rs`): a tab along its strip and off it, a tile onto the tabs. Confirmed on hardware 2026-12-31; on `main` since then.
-    - Dropping a floating window on the tabs, merging two groups by dragging, and tabs of a floating group kept below the bar: confirmed on hardware 2026-12-31 (5e94f1a). **Still open:** a README clip.
+    - Dropping a floating window on the tabs, merging two groups by dragging, and tabs of a floating group kept below the bar: confirmed on hardware 2026-12-31 (5e94f1a).
 11. **Layouts with memory**: tree (Hyprland dwindle, reusable under BSD-3 with its notice), then scrolling and zones. (L)
 12. **Rules**: output, master or stack, size, position, weight, group. Done in bb24b0e (`workspace/rule_place.rs`, `trellis_proto::window_place`; settings in docs/CONFIGURATION.md). Size, place and tabs confirmed on hardware 2026-12-31 (r709), on `main` since then; `output` needs real support for a second screen first. Next to it: "Always open here" and "Always float" in a window's right-click menu should write such a rule. (M)
 

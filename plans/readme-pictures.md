@@ -1,5 +1,7 @@
 # Plan: moving pictures in the README
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 State: ten clips made (2026-12-31): scenes, layouts, tiles, sizes, switch, show desktop, shortcuts, clipboard, night light, power menu
 with Privacy Blackout. `./scripts/record-demo.sh [NAME]` in the code records them, `storyboard.rs` says what happens, the branch
 `media` has the files (animated WebP). A new one is a function in the storyboard and its name in the script. To do: 6 and 7 (an AI

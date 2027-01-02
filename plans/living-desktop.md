@@ -1,5 +1,7 @@
 # The goal: a living desktop
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 Written 2026-12-29. A fantastic base that never breaks, and on top of it a desktop that its user and the AI change without end: add
 features, switch them off, bring them back, while the AI gets to know each person who logs in and becomes more useful day by day.
 

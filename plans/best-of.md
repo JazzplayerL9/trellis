@@ -1,5 +1,7 @@
 # The best of the other desktops
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 Started 2026-12-29. Rule #0: before building any behaviour, read how the popular desktops do it (source, not memory), choose the best,
 model Trellis on it and credit it in `ATTRIBUTION.md`. Trellis is MIT: Hyprland (BSD-3) and sway (MIT) may be reused with their notice;
 KWin, Plasma, Awesome, GNOME and niri are GPL: model the behaviour, copy no code.
@@ -34,8 +36,4 @@ KWin, Plasma, Awesome, GNOME and niri are GPL: model the behaviour, copy no code
 | Layouts as scripts | Lua, 50 ms limit per call, examples of a few lines | none | same shape in Rhai, but outside the loop: `loop.md` |
 
 ## Order
-1. Compare tiling (rows 1, 2; also least sizes, placement of new windows, moving, groups, focus) and write down who does what best.
-2. Quick and felt every day: night light (9), Show Desktop (7).
-3. Layouts (1), then scripts (2).
-4. The settings program with its AI (4, 5), filled page by page: shortcuts (6), power (8), wallpaper (10), Bluetooth (11), scaling (12).
-5. Start menu (3).
+See [PUNCHLIST.md](../PUNCHLIST.md).

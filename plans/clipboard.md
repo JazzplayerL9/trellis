@@ -1,6 +1,6 @@
 # Clipboard history
 
-Written 2026-12-29. Model: KDE's Klipper (plasma-workspace 6629d0d, GPL: behaviour only). Not started.
+Written 2026-12-29. Model: KDE's Klipper (plasma-workspace 6629d0d, GPL: behaviour only). Steps 1 and 2, and search and pictures of step 3, are built. Open: [PUNCHLIST.md](../PUNCHLIST.md).
 
 Today (c8d5fb1): copy, paste, drag and middle click work between Wayland and X11 programs. Nothing is kept: data goes from program to
 program, so there is no history, and **what was copied is gone when its program closes**.

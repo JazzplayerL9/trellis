@@ -1,6 +1,6 @@
 # Layouts with memory: tree, scrolling, zones
 
-Design of 2027-01-01. Nothing was built or run; no file of the project was changed.
+Design of 2027-01-01. Built since: steps 1 to 4, 6 and 7, and step 5 in part (`even`, `main`). Open: [PUNCHLIST.md](../PUNCHLIST.md).
 Continues `plans/tiling.md` (step 11). Trellis paths are under `crates/`.
 
 ## 0. What was read
@@ -408,7 +408,7 @@ rectangles with the mouse can follow; the file format already allows it.
 
 **State 2027-01-01:** steps 1 to 4 are built, step 7 too (`trellis-comp/src/workspace/layout_restore.rs`), in a simpler way than described here:
 no `Reserved` or `claim`; until all windows are back the layout gets the saved memory with the ids there are by now, and takes the missing ones
-for closed. Tested without hardware only. Next: 5 and 6, then 8.
+for closed. Tested without hardware only. Next: the rest of 5, then 8.
 
 Each step ends with `verify.sh`, its `ATTRIBUTION.md` rows and a tracker entry. Crate tests are
 tables and properties; compositor tests use the headless server (Rule #7).

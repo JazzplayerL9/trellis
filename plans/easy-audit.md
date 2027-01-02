@@ -1,5 +1,7 @@
 # Trellis against Rule #12: easy by default
 
+What of this is still open: [PUNCHLIST.md](../PUNCHLIST.md).
+
 2026-12-25, `dev` at `9c6f903`. Read from the README, `docs/CONFIGURATION.md` and the code, as a
 newcomer would meet them. Nothing was run: the counts are what the documents and code require,
 not what a stopwatch showed. Comparisons marked † are from the vendor's own help pages (linked);
