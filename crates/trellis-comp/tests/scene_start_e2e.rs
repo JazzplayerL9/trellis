@@ -354,23 +354,53 @@ fn check_tree(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult 
     check(written == saved, format!("{saved:?}"))
 }
 
-/// The AI starts only what was looked at, opens no files, and names none.
-fn check_by_ai(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
-    let plan = scenes.plan_for_ai(&TrellisConfig::default().ai.actions, "lamp")?;
+/// The AI starts only what was looked at, opens only harmless files, and is told no names.
+fn check_by_ai(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let file = dir.join("scenes/bulb.toml");
+    let text = "name = \"Bulb\"\nproject = \"~/Projects/lamp\"\n[[workspace]]\nnumber = 8\nopen = [\n\
+                { path = \"bulb.md\" },\n{ path = \"bulb.stl\", with = \"parts\" },\n\
+                { path = \"bulb.py\", with = \"parts\" },\n{ page = \"https://bulbs.org/\" },\n]\n";
+    std::fs::write(&file, text)?;
+    let project = dir.join("home/Projects/lamp");
+    for name in ["bulb.md", "bulb.stl", "bulb.py"] {
+        std::fs::write(project.join(name), "solid bulb\n")?;
+    }
+    let allowed = TrellisConfig::default().ai.actions;
+    let plan = scenes.plan_for_ai(&allowed, "bulb")?;
     check(
-        plan.leaves_out && plan.validate().is_ok(),
-        "nothing about the files",
+        plan.leaves_out && plan.opens && plan.validate().is_ok(),
+        format!("{plan:?}"),
     )?;
-    let file = dir.join("scenes/lamp.toml");
-    let text = std::fs::read_to_string(&file)?;
-    std::fs::write(&file, text.replace("number = 6", "number = 7"))?;
+    std::fs::write(&file, text.replace("number = 8", "number = 7"))?;
     let changed = scenes.start_for_ai(&mut *desk.server()?, &plan);
     check(changed.is_err(), "another scene than the user saw")?;
     std::fs::write(&file, text)?;
+    std::fs::write(project.join("bulb.stl"), "solid other bulb\n")?;
+    let changed = scenes.start_for_ai(&mut *desk.server()?, &plan);
+    check(changed.is_err(), "another model than the user saw")?;
+    let plan = scenes.plan_for_ai(&allowed, "bulb")?;
     let by_ai = scenes.start_for_ai(&mut *desk.server()?, &plan)?;
-    check(!by_ai.contains("Starting"), &by_ai)?;
-    let named = ["lamp", "Lamp", "example.org", "todo"];
-    check(!named.iter().any(|name| by_ai.contains(name)), &by_ai)?;
+    check(
+        by_ai
+            == "The scene\nStarting: a file on 8, a file on 8, a page on 8\n\
+                Some of its files, folders or pages are left for the user to open.",
+        &by_ai,
+    )?;
+    let log = dir.join("opened");
+    let opened = || std::fs::read_to_string(&log).unwrap_or_default();
+    wait_until("the AI's files", || Ok(opened().lines().count() == 3))?;
+    let all = opened();
+    let right = all.contains("bulb.md") && all.contains("bulb.stl") && !all.contains("bulb.py");
+    check(right, all)?;
+    std::fs::remove_file(&log)?;
+    // Their windows come, and go again.
+    for name in ["texts", "parts", "pages"] {
+        let window = desk.open(name)?;
+        wait_until("its place", || {
+            Ok(windows(desk)?.contains(&(name.to_owned(), 1 << 7)))
+        })?;
+        desk.close(&window)?;
+    }
     let again = scenes.start_for_ai(&mut *desk.server()?, &plan);
     check(again.is_err(), "the AI starts one after the other")?;
     Ok(())
@@ -414,9 +444,7 @@ fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Test
          { path = \"gone.3mf\", with = \"parts\" },\n{ path = \"odd.xyz\" },\n\
          { path = \"lamp.3mf\", with = \"pages\" },\n{ page = \"https://a.b/\", with = \"parts\" },\n]\n",
     )?;
-    // Not for the AI yet.
     check_by_ai(desk, scenes, dir)?;
-    check(opened().is_empty(), "the AI opened files")?;
     let runtime = desk.server()?.socket_path().parent().map(PathBuf::from);
     let runtime = runtime.ok_or("no runtime folder")?;
     let current = || trellis_proto::current_project::get(&runtime);

@@ -1302,6 +1302,7 @@ mod tests {
                 scene: "work".to_owned(),
                 places: (1..=9).map(line).collect(),
                 leaves_out: true,
+                opens: true,
                 stamp: "0".repeat(STAMP_LEN),
             };
             assert_eq!(plan.validate(), Ok(()));

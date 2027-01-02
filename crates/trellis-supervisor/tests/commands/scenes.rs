@@ -9,6 +9,7 @@ fn plan(stamp: &str) -> ScenePlan {
         scene: "work".to_owned(),
         places: vec!["2: Editor (editor)".to_owned()],
         leaves_out: false,
+        opens: false,
         stamp: stamp.repeat(64),
     }
 }

@@ -23,6 +23,7 @@
 mod add;
 mod for_ai;
 mod items;
+mod items_for_ai;
 mod memory;
 mod save;
 
@@ -59,6 +60,8 @@ struct Approved {
     apps: Apps,
     /// Where links led to for the folders of its terminals.
     folders: Vec<PathBuf>,
+    /// Its files, folders and pages that the AI may open.
+    items: Vec<items_for_ai::ForAi>,
 }
 
 /// Name of the request file in `$XDG_RUNTIME_DIR/trellis`.
@@ -728,8 +731,7 @@ pub struct May {
     pub switch_view: bool,
     /// Set layouts.
     pub arrange: bool,
-    /// Open the scene's files, folders and pages. Not for the AI: it could have changed a file
-    /// that the user would be asked about otherwise ([`crate::open_document`]).
+    /// Open the scene's files, folders and pages. For the AI only some of them (`items_for_ai`).
     pub open_items: bool,
     /// Open terminals in any folder, not only at home and where projects are: a shell can run
     /// what a folder brings along, such as the settings of a git repository. Not for the AI.
@@ -785,7 +787,7 @@ impl Told {
             }
         }
         if self.left_out {
-            text.push_str("\nIts files and pages are left for the user to open.");
+            text.push_str("\nSome of its files, folders or pages are left for the user to open.");
         }
         text
     }

@@ -218,7 +218,7 @@ impl SceneWindows {
 }
 
 impl SceneWindows {
-    /// The later start of the same application that a window of the process of program `at` is for.
+    /// The later start of the same application, perhaps with another file, that a window of the process of program `at` is for.
     fn handed_over(&self, at: usize, pid: i32, app_id: &String) -> Option<usize> {
         let first = self.programs.get(at)?;
         let begun = first.first_window?;
@@ -227,7 +227,8 @@ impl SceneWindows {
                 return false;
             };
             let age = one.since.elapsed();
-            one.what.id == first.what.id
+            // Also for another file.
+            one.what.names == first.what.names
                 && one.windows.is_empty()
                 && one.since >= begun
                 && age < PLACED_FOR

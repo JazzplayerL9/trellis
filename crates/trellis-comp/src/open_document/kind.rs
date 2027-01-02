@@ -378,6 +378,29 @@ pub fn of(found: &Found) -> Result<(Kind, DocumentRisk), ActionError> {
     Ok((kind, risk))
 }
 
+/// Whether `found` is a model for printing or CAD, by its name and its content. No document of
+/// [`of`]: what a program does with one is up to that program.
+#[must_use]
+pub fn is_model(found: &Found) -> bool {
+    /// The header of a binary STL file, with the number of its triangles at the end.
+    const STL_HEADER: usize = 84;
+    let name = found.name().to_ascii_lowercase();
+    let Ok((head, _)) = read_start(found, STL_HEADER) else {
+        return false;
+    };
+    match name.rsplit_once('.').map(|(_, ending)| ending) {
+        Some("3mf") => head.starts_with(b"PK\x03\x04"),
+        Some("step" | "stp") => head.starts_with(b"ISO-10303-21;"),
+        Some("stl") => {
+            let count = head.last_chunk().filter(|_| head.len() == STL_HEADER);
+            let bytes = count.map(|count| 84 + 50 * u64::from(u32::from_le_bytes(*count)));
+            let size = found.file().metadata().map(|meta| meta.len()).ok();
+            head.starts_with(b"solid ") || (bytes.is_some() && bytes == size)
+        }
+        _ => false,
+    }
+}
+
 const NOT_WHAT_IT_SAYS: &str =
     "The document's content is not what its name says, so it is not opened.";
 

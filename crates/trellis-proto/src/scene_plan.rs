@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai_actions::{ActionError, ActionErrorCode};
 use crate::confirm::CardText;
+use crate::documents::READS;
 use crate::scene::is_scene_id;
 use crate::terminal_command::MAX_SPACE_RUN;
 
@@ -35,6 +36,8 @@ pub struct ScenePlan {
     pub places: Vec<String>,
     /// The scene has more, which only the user can open: files, pages, terminals elsewhere.
     pub leaves_out: bool,
+    /// Files, folders or pages are opened.
+    pub opens: bool,
     /// Changes with the scene and with what its applications run. Compared only, never shown.
     pub stamp: String,
 }
@@ -98,8 +101,11 @@ impl SceneOffer {
                  programs changes",
             );
         }
+        if self.plan.opens {
+            warnings.push(READS);
+        }
         if self.plan.leaves_out {
-            warnings.push("The scene has more, such as files, that only you can open");
+            warnings.push("The scene has more, such as other files, that only you can open");
         }
         CardText {
             title: if self.standing {
@@ -147,6 +153,7 @@ mod tests {
             scene: "work".to_owned(),
             places: vec!["2: Editor (editor)".to_owned(), "3: its layout".to_owned()],
             leaves_out: false,
+            opens: false,
             stamp: "0a".repeat(32),
         }
     }
