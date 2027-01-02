@@ -95,7 +95,7 @@ impl EndOffer {
         }];
         if self.after_web {
             warnings.push(
-                "The AI has read web pages in this conversation. Was it you who wanted this?",
+                "The AI has read web pages or a log in this conversation. Was it you who wanted this?",
             );
         }
         CardText {

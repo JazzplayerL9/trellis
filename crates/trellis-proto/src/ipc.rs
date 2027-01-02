@@ -209,6 +209,10 @@ pub enum IpcRequest {
         question: String,
         /// What about.
         about: crate::system_report::ReportKind,
+        /// For [`Log`](crate::system_report::ReportKind::Log): the number of the service in the
+        /// last list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service: Option<usize>,
     },
     /// End one process, once the user has agreed, and by force only after they agreed to that as
     /// well ([`crate::end_program`]). From [`ClientRole::AiActions`]; the answer,

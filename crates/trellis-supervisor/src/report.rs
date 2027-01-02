@@ -9,6 +9,7 @@ use trellis_machine::{figures, pressure};
 use trellis_proto::private_windows::is_private_process;
 use trellis_proto::system_report::ReportKind;
 
+use crate::services::Service;
 use crate::stalls::StallLog;
 
 /// How long the processor is watched.
@@ -27,22 +28,26 @@ pub struct Reading {
     pub lines: Vec<String>,
     /// The processes whose numbers are in it.
     pub listed: Vec<Identity>,
+    /// The services whose numbers are in it, in their order.
+    pub services: Vec<Service>,
 }
 
-/// The lines about `kind`, from `proc` and `stalls`. Takes up to a little more than a second, and
+/// The lines about `kind`, one of those about programs, from `proc` and `stalls`. Takes up to a little more than a second, and
 /// blocks. `private` are more programs that are never named.
 #[must_use]
 pub fn read(proc: &Path, kind: ReportKind, private: &[String], stalls: &StallLog) -> Reading {
     match kind {
         ReportKind::Figures => Reading {
             lines: about_figures(proc),
-            listed: Vec::new(),
+            ..Reading::default()
         },
         ReportKind::Programs => about_programs(proc, private),
         ReportKind::Stalls => Reading {
             lines: stalls.lines(figures::uptime(proc).unwrap_or_default(), private),
-            listed: Vec::new(),
+            ..Reading::default()
         },
+        // Others tell about these: [`crate::services`].
+        ReportKind::Services | ReportKind::Log => Reading::default(),
     }
 }
 
@@ -200,6 +205,7 @@ fn about_programs(proc: &Path, private: &[String]) -> Reading {
     Reading {
         listed: listed.map(Process::identity).collect(),
         lines,
+        services: Vec::new(),
     }
 }
 

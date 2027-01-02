@@ -16,6 +16,7 @@ use trellis_proto::{
 use trellis_watch::record::Record;
 
 use crate::actions::ActionDesk;
+use crate::services::ServiceReader;
 use crate::stalls::StallLog;
 use crate::web::WebDesk;
 
@@ -136,6 +137,7 @@ pub struct SupervisorBroker {
     web: WebDesk,
     record: Arc<Mutex<Record>>,
     stalls: Arc<Mutex<StallLog>>,
+    services: ServiceReader,
 }
 
 impl SupervisorBroker {
@@ -177,7 +179,15 @@ impl SupervisorBroker {
             web: WebDesk::installed(),
             record: Arc::new(Mutex::new(Record::new(None))),
             stalls: Arc::default(),
+            services: ServiceReader::default(),
         }
+    }
+
+    /// Asks `services` about services instead of `systemd`.
+    #[must_use]
+    pub fn with_services(mut self, services: ServiceReader) -> Self {
+        self.services = services;
+        self
     }
 
     /// Looks things up with `web` instead of the installed programs.
@@ -510,8 +520,13 @@ impl SupervisorBroker {
             IpcRequest::StartScene { question, scene } => {
                 IpcResponse::Action(self.start_scene(role, &question, scene).await)
             }
-            IpcRequest::ReportSystem { question, about } => {
-                IpcResponse::Action(self.system_report(role, &question, about).await)
+            IpcRequest::ReportSystem {
+                question,
+                about,
+                service,
+            } => {
+                let outcome = self.system_report(role, &question, about, service).await;
+                IpcResponse::Action(outcome)
             }
             IpcRequest::EndProgram {
                 question,

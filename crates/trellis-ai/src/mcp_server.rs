@@ -44,7 +44,6 @@ use trellis_mcp::protocol::{LEGACY_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSION};
 
 use trellis_proto::desktop_apps::InstalledApp;
 use trellis_proto::documents::OpenRequest;
-use trellis_proto::system_report::ReportKind;
 use trellis_proto::widget_tool::WidgetReply;
 use trellis_proto::{ActionGroup, ActionResult, DesktopAction};
 
@@ -115,8 +114,8 @@ pub trait Desktop {
     ///
     /// # Errors
     /// Why not; the message goes to the model.
-    fn report(&mut self, about: ReportKind) -> ActionResult {
-        let _ = about;
+    fn report(&mut self, what: action_tools::ReportArgs) -> ActionResult {
+        let _ = what;
         Err(trellis_proto::ActionError::new(
             trellis_proto::ActionErrorCode::Unsupported,
             "Nothing can be told about this computer here.",
@@ -389,7 +388,7 @@ fn act(tool: &str, args: &Value, desktop: &mut dyn Desktop) -> Value {
     let result = if tool == "run_in_terminal" {
         action_tools::proposed_command(args).map(|command| desktop.propose(command))
     } else if tool == "system_report" {
-        action_tools::report_about(args).map(|about| desktop.report(about))
+        action_tools::report_about(args).map(|what| desktop.report(what))
     } else if tool == "end_program" {
         action_tools::program_to_end(args).map(|what| desktop.end_program(what))
     } else {

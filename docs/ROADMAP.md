@@ -124,6 +124,7 @@ One list, in the order it is worked on: the [punch list](https://github.com/Jazz
 - [x] `trellis-ai`: Claude (Claude Code), Gemini (`agy`) and a local OpenAI-compatible server, tried in order; the desktop as an MCP server (`trellis-desktop-mcp`)
 - [x] AI desktop actions within `[ai.actions]`, rate limits, audit log (`trellis-ai log`) and `trellis-ai undo`
 - [x] The AI can ask how busy the computer is; the user reads the answer first (`system_report`)
+- [x] The same for services that failed and the end of their logs, without names, addresses and secrets
 - [x] Web lookups for typed questions (`[ai.web]`, off by default)
 - [x] Workshop chats: the AI in one project folder (`/workshop`)
 - [x] Chat panel: select and copy text with the mouse; widgets: room on the disk and the busiest programs

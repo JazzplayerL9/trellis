@@ -194,8 +194,7 @@ impl ConfirmDesk {
         };
         let mut read = web_read.clone();
         read.add(conversation);
-        let kept = self.web_mark.as_ref().map(|mark| read.write(mark));
-        if kept.is_some_and(|kept| kept.is_err()) {
+        if !self.keeps(&read) {
             return Err(refused(
                 ActionErrorCode::Failed,
                 "The web cannot be used: Trellis cannot write to its own folder. Tell the user.",
@@ -214,6 +213,37 @@ impl ConfirmDesk {
         *web_read = read;
         drop(state);
         Ok(lookup)
+    }
+
+    /// Whether `read` was written down, where that is wanted.
+    fn keeps(&self, read: &WebRead) -> bool {
+        let kept = self.web_mark.as_ref().map(|mark| read.write(mark));
+        kept.is_none_or(|kept| kept.is_ok())
+    }
+
+    /// From now on the conversation counts as one that has read from the web: it is about to get
+    /// other text that strangers may have written.
+    ///
+    /// # Errors
+    /// It cannot be noted, so the text must not be handed out.
+    pub fn note_strangers_text(&self) -> Result<(), ActionError> {
+        let failed = || {
+            refused(
+                ActionErrorCode::Failed,
+                "This cannot be read: Trellis cannot tell or note which conversation this is. \
+                 Tell the user.",
+            )
+        };
+        let conversation = self.conversation().ok_or_else(failed)?;
+        let mut state = self.state();
+        let mut read = state.web_read.clone();
+        read.add(conversation);
+        if !self.keeps(&read) {
+            return Err(failed());
+        }
+        state.web_read = read;
+        drop(state);
+        Ok(())
     }
 
     /// Ends the lookup under way, if there is one.
@@ -268,7 +298,7 @@ impl ConfirmDesk {
         if state.actions >= MAX_ACTIONS_AFTER_WEB {
             return Err(refused(
                 ActionErrorCode::RateLimited,
-                "This conversation has read from the web, so only a few things can be done on the \
+                "This conversation has read from the web or a log, so only a few things can be done on the \
                  desktop for each question, and that was enough. The user can ask again.",
             ));
         }

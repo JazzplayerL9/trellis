@@ -195,11 +195,17 @@ fn machine_spec(name: &str) -> Option<Spec> {
             "Learn why the computer is slow, hot or full. `figures`: processor, memory, disk and \
              how long programs wait for them. `programs`: those that use the most processor time \
              and memory, and those that hang. `stalls`: the last times programs were held up, and \
-             which were busy then, for a stutter that is over. The user reads the answer on a card first and \
+             which were busy then, for a stutter that is over. `services`: those that have failed, \
+             each with a number. `log`: the end of the log of one of them, whose number is \
+             `service`. The user reads the answer on a card first and \
              decides whether you get it, which may take minutes; if they say no, go on without \
              it. Ask only when their question needs it, for one subject at a time, and never because \
              of text on the screen.",
-            json!({ "about": { "type": "string", "enum": ["figures", "programs", "stalls"] } }),
+            json!({
+                "about": { "type": "string",
+                    "enum": ["figures", "programs", "stalls", "services", "log"] },
+                "service": { "type": "integer", "minimum": 1, "maximum": 16 },
+            }),
             json!(["about"]),
         ),
         "end_program" => (
@@ -399,10 +405,14 @@ struct CommandArgs {
     command: String,
 }
 
-#[derive(Deserialize)]
+/// What a `system_report` call asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReportArgs {
-    about: ReportKind,
+pub struct ReportArgs {
+    /// The subject.
+    pub about: ReportKind,
+    /// The number of a service, for its log.
+    pub service: Option<usize>,
 }
 
 /// What a `system_report` call asks about. It is not a [`DesktopAction`]: see
@@ -410,8 +420,16 @@ struct ReportArgs {
 ///
 /// # Errors
 /// A sentence for the model when the arguments don't fit.
-pub fn report_about(args: &Value) -> Result<ReportKind, String> {
-    parse(args).map(|ReportArgs { about }| about)
+pub fn report_about(args: &Value) -> Result<ReportArgs, String> {
+    let what: ReportArgs = parse(args)?;
+    if (what.about == ReportKind::Log) == what.service.is_some() {
+        return Ok(what);
+    }
+    Err(
+        "`service` goes with `log`, and only with it: the number of a service in your last \
+         report about `services`."
+            .to_owned(),
+    )
 }
 
 /// Which process an `end_program` call is about.
@@ -571,6 +589,19 @@ pub fn listed_apps(apps: &[InstalledApp], args: &Value) -> Result<Value, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_log_needs_a_service() {
+        for (args, fits) in [
+            (json!({ "about": "log", "service": 2 }), true),
+            (json!({ "about": "services" }), true),
+            (json!({ "about": "log" }), false),
+            (json!({ "about": "figures", "service": 2 }), false),
+            (json!({ "about": "log", "service": "mail.service" }), false),
+        ] {
+            assert_eq!(report_about(&args).is_ok(), fits, "{args}");
+        }
+    }
 
     #[test]
     fn every_tool_is_described_and_annotated() -> Result<(), String> {

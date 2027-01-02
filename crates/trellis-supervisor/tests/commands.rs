@@ -33,7 +33,6 @@ use trellis_supervisor::confirm::{ConfirmDesk, MAX_OFFERS, WEB_READ_FILE};
 use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::RoleVerifier;
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
-use trellis_supervisor::web::WebDesk;
 
 #[path = "commands/workshop_calls.rs"]
 mod workshop_calls;
@@ -162,7 +161,7 @@ impl Session {
         lifetime: Duration,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> Result<Self, AnyError> {
-        Self::start_with(name, config, lifetime, clock, None)
+        Self::start_with(name, config, lifetime, clock, |broker| broker)
     }
 
     fn start_with(
@@ -170,7 +169,7 @@ impl Session {
         config: &str,
         lifetime: Duration,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
-        web: Option<WebDesk>,
+        with: impl FnOnce(SupervisorBroker) -> SupervisorBroker,
     ) -> Result<Self, AnyError> {
         let dir =
             std::env::temp_dir().join(format!("trellis-supcmd-{name}-{}", std::process::id()));
@@ -178,7 +177,7 @@ impl Session {
         in_conversation(&dir, 1)?;
         let socket = dir.join("run/supervisor.sock");
         let mut kept = None;
-        let mut broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(config)?)
+        let broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(config)?)
             .with_actions(
                 ActionDesk::with_log(ActionLog::new(dir.join("audit")))
                     .with_clock(clock)
@@ -197,9 +196,7 @@ impl Session {
                         desk
                     }),
             );
-        if let Some(web) = web {
-            broker = broker.with_web(web);
-        }
+        let broker = with(broker);
         let me = std::env::current_exe()?;
         let verifier = RoleVerifier::with_exe_policy(move |_, exe| exe == me);
         let serving = serve_with_verifier(

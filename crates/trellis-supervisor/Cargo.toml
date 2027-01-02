@@ -17,7 +17,7 @@ clap.workspace = true
 futures-util.workspace = true
 libc.workspace = true
 notify.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["system"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
