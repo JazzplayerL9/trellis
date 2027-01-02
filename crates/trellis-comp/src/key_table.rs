@@ -127,6 +127,11 @@ impl Shortcut {
 
     /// [`Self::text`], with the program that opens where that is known.
     fn words(&self, names: &SheetNames<'_>) -> String {
+        if let Keys::One(_, CompositorAction::StartApp { app, .. }) = &self.keys
+            && let Some(name) = names.apps.get(app)
+        {
+            return name.chars().filter(|c| !c.is_control()).take(40).collect();
+        }
         let program = match &self.keys {
             Keys::One(_, CompositorAction::SpawnTerminal) => names.terminal,
             Keys::One(_, CompositorAction::SpawnLauncher) => names.launcher,
@@ -244,6 +249,8 @@ pub struct SheetNames<'a> {
     pub terminal: Option<&'a str>,
     /// The launcher the user has set, if any.
     pub launcher: Option<&'a str>,
+    /// The names of programs with a shortcut of their own, by the ids of their desktop files.
+    pub apps: &'a BTreeMap<String, String>,
 }
 
 /// The shortcuts in effect.
@@ -297,6 +304,7 @@ impl KeyTable {
         const NONE: KeyModifiers = KeyModifiers::NONE;
         const S: KeyModifiers = KeyModifiers::SUPER;
         const SS: KeyModifiers = KeyModifiers::SUPER_SHIFT;
+        const SA: KeyModifiers = KeyModifiers::SUPER.with_alt();
         const SC: KeyModifiers = KeyModifiers::SUPER_CTRL;
         const SCS: KeyModifiers = KeyModifiers::SUPER_CTRL_SHIFT;
         const CA: KeyModifiers = KeyModifiers::NONE.with_ctrl().with_alt();
@@ -321,6 +329,8 @@ impl KeyTable {
             row(Windows, S, key('l', A::AdjustMfact(0.05)), "Master area wider"),
             row(Windows, SC, Arrows(W::Resize), "Move the border that way"),
             row(Windows, SC, key('e', A::Window(W::EvenOut)), "All tiles the same size again"),
+            row(Windows, SC, key('t', A::Window(W::Turn)), "Tree: turn the tile and its neighbour"),
+            row(Windows, SA, Arrows(W::NextOn), "Tree: the next window opens on that side"),
             row(Windows, S, key('g', A::Window(W::ToggleGroup)), "Group: new windows open as tabs; again: apart"),
             row(Windows, SCS, Arrows(W::Group), "Out of the group, or into the tile on that side"),
             row(Windows, S, One(PageDown, A::Window(W::NextTab)), "Next tab of the group"),
@@ -330,6 +340,7 @@ impl KeyTable {
             row(Windows, S, key('f', A::SetLayout(LayoutId::FLOATING)), "Floating layout"),
             row(Windows, S, One(BracketRight, A::NextLayout), "Next layout"),
             row(Windows, S, One(BracketLeft, A::PrevLayout), "Previous layout"),
+            row(Windows, SS, key('z', A::EditZones), "Edit the zones for windows"),
             row(Windows, SC, key('d', A::ShowDesktop), "Show the desktop; hold and tap on for more"),
             row(Windows, S, Elsewhere(" + left drag"), "Move the window"),
             row(Windows, S, Elsewhere(" + right drag"), "Resize the window"),
@@ -361,7 +372,7 @@ impl KeyTable {
             row(Session, NONE, Elsewhere("Power button"), "Power menu"),
             hatch(Session, SC, key('r', A::ReloadSession), "Reload Trellis"),
             hatch(Session, SCS, key('r', A::EnterSafeModeRollback), "Safe mode"),
-            hatch(Session, SS, key('e', A::ExitSession), "Log out at once"),
+            hatch(Session, SS, key('e', A::ExitSession), "Log out"),
             row(Session, CA, Elsewhere("+F1 … F12"), "Another virtual terminal"),
             row(Session, NONE, Elsewhere("Media keys"), "Volume, microphone, brightness, music"),
         ];
@@ -421,23 +432,55 @@ impl KeyTable {
             table.shortcuts.insert(at.unwrap_or(0), line);
         }
         for (id, chord) in &keys.scenes {
-            let (mods, key) = symbols(*chord);
-            if let Some(text) = table.untouchable(mods, key) {
-                problems.push(format!(
-                    "{chord} cannot be the shortcut of scene `{id}`: it stays with \"{text}\""
-                ));
-                continue;
-            }
-            table.free(mods, key, &format!("scene `{id}`"), &mut problems);
-            table.shortcuts.push(Shortcut {
-                group: KeyGroup::Open,
-                mods,
-                keys: Keys::One(key, CompositorAction::StartScene(id.clone())),
-                text: Cow::Owned(format!("Scene {id}")),
-                fixed: false,
-            });
+            let start = CompositorAction::StartScene(id.clone());
+            table.open_with(
+                *chord,
+                &format!("scene `{id}`"),
+                start,
+                format!("Scene {id}"),
+                &mut problems,
+            );
+        }
+        for (id, app) in &keys.apps {
+            let start = CompositorAction::StartApp {
+                app: id.clone(),
+                new: app.new,
+            };
+            table.open_with(
+                app.keys,
+                &format!("program `{id}`"),
+                start,
+                format!("Program {id}"),
+                &mut problems,
+            );
         }
         (table, problems)
+    }
+
+    /// Gives `chord` to `what`, which opens something.
+    fn open_with(
+        &mut self,
+        chord: Chord,
+        what: &str,
+        action: CompositorAction,
+        text: String,
+        problems: &mut Vec<String>,
+    ) {
+        let (mods, key) = symbols(chord);
+        if let Some(text) = self.untouchable(mods, key) {
+            problems.push(format!(
+                "{chord} cannot be the shortcut of {what}: it stays with \"{text}\""
+            ));
+            return;
+        }
+        self.free(mods, key, what, problems);
+        self.shortcuts.push(Shortcut {
+            group: KeyGroup::Open,
+            mods,
+            keys: Keys::One(key, action),
+            text: Cow::Owned(text),
+            fixed: false,
+        });
     }
 
     /// What `mods + key` does, if no setting can take it away.

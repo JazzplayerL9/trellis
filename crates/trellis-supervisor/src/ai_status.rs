@@ -10,9 +10,6 @@
 //! the active backend by name rather than a transport category; `$PATH` lookup follows
 //! POSIX `command -v`.
 
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
-
 use tokio::sync::broadcast::error::RecvError;
 use trellis_proto::config::{AiConfig, AiProvider};
 use trellis_proto::{AiProviderMode, StateDelta};
@@ -53,15 +50,6 @@ pub fn active_provider(
         )
 }
 
-/// `true` if `name` is an executable file in one of `path_var`'s directories.
-fn in_path(name: &str, path_var: &std::ffi::OsStr) -> bool {
-    std::env::split_paths(path_var).any(|dir| is_executable(&dir.join(name)))
-}
-
-fn is_executable(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
 /// Keeps the broker's AI status current: once now, then after every config change.
 #[must_use]
 pub fn spawn_ai_status(broker: SupervisorBroker) -> tokio::task::JoinHandle<()> {
@@ -69,9 +57,8 @@ pub fn spawn_ai_status(broker: SupervisorBroker) -> tokio::task::JoinHandle<()> 
         // Subscribe before the first read, so a change in between is not missed.
         let mut deltas = broker.subscribe_deltas();
         loop {
-            let path = std::env::var_os("PATH").unwrap_or_default();
             broker
-                .refresh_ai_provider(|name| in_path(name, &path))
+                .refresh_ai_provider(trellis_proto::programs::is_installed)
                 .await;
             loop {
                 match deltas.recv().await {
@@ -120,21 +107,6 @@ mod tests {
             active_provider(&chain(&[AiProvider::Claude]), |_| false),
             named(AiProviderMode::Offline, NO_PROVIDER)
         );
-    }
-
-    #[test]
-    fn only_executable_files_count_as_installed() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("trellis-ai-status-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("folder"))?;
-        for (name, mode) in [("tool", 0o755), ("notes", 0o644)] {
-            std::fs::write(dir.join(name), "")?;
-            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode))?;
-        }
-        let path = std::env::join_paths([Path::new("/nonexistent"), &dir])?;
-        let found = ["tool", "notes", "folder", "missing"].map(|name| in_path(name, &path));
-        std::fs::remove_dir_all(&dir)?;
-        assert_eq!(found, [true, false, false, false]);
-        Ok(())
     }
 
     #[tokio::test]

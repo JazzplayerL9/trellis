@@ -11,9 +11,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use scene_support::{Scene, TestResult, check};
-use trellis_comp::launcher::program_on_path;
 use trellis_comp::scenes::{May, SceneServer, run_cli};
 use trellis_comp::{KeyModifiers, KeySymbol, TagMask};
+use trellis_proto::programs::program_on_path;
 use trellis_proto::scene::SceneItem;
 use trellis_proto::{LayoutId, TrellisConfig};
 use trellis_test_support::install_executable;
@@ -74,6 +74,59 @@ fn windows(desk: &Scene) -> Result<Vec<(String, u16)>, String> {
         .iter()
         .map(|win| (win.app_id.clone(), win.tag_mask))
         .collect())
+}
+
+/// A program that the scene has on two workspaces gets a window on each, and keeps them.
+fn check_twice(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    std::fs::write(
+        dir.join("scenes/twice.toml"),
+        "name = \"Twice\"\n[[workspace]]\nnumber = 5\napps = [\"twice\"]\n\
+         [[workspace]]\nnumber = 6\napps = [\"twice\"]\n",
+    )?;
+    let log = dir.join("started");
+    let starts = || {
+        let all = std::fs::read_to_string(&log).unwrap_or_default();
+        all.lines().filter(|line| *line == "twice").count()
+    };
+    let places = |desk: &Scene| -> Result<Vec<u16>, String> {
+        let all = windows(desk)?.into_iter().filter(|one| one.0 == "twice");
+        let mut all: Vec<u16> = all.map(|one| one.1).collect();
+        all.sort_unstable();
+        Ok(all)
+    };
+    let told = command(desk, scenes, dir, &["start", "twice"])??;
+    check(told == "Twice\nStarting: twice on 5, twice on 6\n", told)?;
+    wait_until("the first start", || Ok(starts() == 1))?;
+    let again = command(desk, scenes, dir, &["start", "twice"])??;
+    check(!again.contains("Starting"), again)?;
+    for _ in 0..20 {
+        scenes.tick(&mut *desk.server()?);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    check(starts() == 1, "the second waits for the first one's window")?;
+    let one = desk.open("twice")?;
+    wait_until("the second start", || {
+        scenes.tick(&mut *desk.server()?);
+        Ok(starts() == 2)
+    })?;
+    let two = desk.open("twice")?;
+    wait_until("both windows", || Ok(places(desk)? == [1 << 4, 1 << 5]))?;
+    let again = command(desk, scenes, dir, &["start", "twice"])??;
+    check(
+        again == "Twice\nAlready there: twice on 5, twice on 6\n",
+        again,
+    )?;
+    check(places(desk)? == [1 << 4, 1 << 5], "they stay")?;
+    // Only the one on 6 is left: it stays there, and 5 gets a new one.
+    desk.close(&one)?;
+    wait_until("one window", || Ok(places(desk)? == [1 << 5]))?;
+    let again = command(desk, scenes, dir, &["start", "twice"])??;
+    check(
+        again == "Twice\nStarting: twice on 5\nAlready there: twice on 6\n",
+        again,
+    )?;
+    desk.close(&two)?;
+    Ok(())
 }
 
 /// The id of the window called `name`.
@@ -266,6 +319,63 @@ fn check_groups(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResul
     check(groups("tabs")? == groups("tabs-again")?, saved)
 }
 
+/// A tree comes back as the scene has it, and is saved as it is.
+fn check_tree(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let memory = "{ tree = [\"columns\", 0.4, { window = 1 }, \"rows\", 0.7, { window = 2 }, \
+                  { window = 3 }] }";
+    let text = format!(
+        "name = \"Cut\"\nshow = 8\n[[workspace]]\nnumber = 8\nlayout = \"tree\"\n\
+         apps = [\"slicer\", \"web\", \"cad\"]\nmaster = \"cad\"\n\
+         order = [\"cad\", \"web\", \"slicer\"]\nmemory = {memory}\n"
+    );
+    std::fs::write(dir.join("scenes/cut.toml"), text)?;
+    for _ in 0..2 {
+        let told = command(desk, scenes, dir, &["start", "cut"])??;
+        check(!told.contains("Did not work"), told)?;
+        let (cad, web) = (desk.geometry("cad")?, desk.geometry("web")?);
+        let slicer = desk.geometry("slicer")?;
+        check(
+            cad.x < web.x && web.x == slicer.x && web.y < slicer.y,
+            format!("{cad:?} {web:?} {slicer:?}"),
+        )?;
+        check(
+            cad.width < web.width && web.height > slicer.height,
+            format!("the sizes: {cad:?} {web:?} {slicer:?}"),
+        )?;
+    }
+    command(desk, scenes, dir, &["save", "Cut", "again"])??;
+    let eighth = |id| -> Result<_, Box<dyn std::error::Error>> {
+        let scene = trellis_proto::scene::load(&dir.join("scenes"), id)?;
+        let place = scene.workspaces.into_iter().find(|place| place.number == 8);
+        let place = place.ok_or("no 8")?;
+        Ok((place.order, place.memory))
+    };
+    let (written, saved) = (eighth("cut")?, eighth("cut-again")?);
+    check(written == saved, format!("{saved:?}"))
+}
+
+/// The AI starts only what was looked at, opens no files, and names none.
+fn check_by_ai(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let plan = scenes.plan_for_ai(&TrellisConfig::default().ai.actions, "lamp")?;
+    check(
+        plan.leaves_out && plan.validate().is_ok(),
+        "nothing about the files",
+    )?;
+    let file = dir.join("scenes/lamp.toml");
+    let text = std::fs::read_to_string(&file)?;
+    std::fs::write(&file, text.replace("number = 6", "number = 7"))?;
+    let changed = scenes.start_for_ai(&mut *desk.server()?, &plan);
+    check(changed.is_err(), "another scene than the user saw")?;
+    std::fs::write(&file, text)?;
+    let by_ai = scenes.start_for_ai(&mut *desk.server()?, &plan)?;
+    check(!by_ai.contains("Starting"), &by_ai)?;
+    let named = ["lamp", "Lamp", "example.org", "todo"];
+    check(!named.iter().any(|name| by_ai.contains(name)), &by_ai)?;
+    let again = scenes.start_for_ai(&mut *desk.server()?, &plan);
+    check(again.is_err(), "the AI starts one after the other")?;
+    Ok(())
+}
+
 fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
     let project = dir.join("home/Projects/lamp");
     std::fs::create_dir_all(&project)?;
@@ -305,10 +415,8 @@ fn check_project(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Test
          { path = \"lamp.3mf\", with = \"pages\" },\n{ page = \"https://a.b/\", with = \"parts\" },\n]\n",
     )?;
     // Not for the AI yet.
-    let by_ai = scenes.start_or_list(&mut *desk.server()?, "lamp")?;
-    check(!by_ai.contains("Starting") && opened().is_empty(), by_ai)?;
-    let again = scenes.start_or_list(&mut *desk.server()?, "lamp");
-    check(again.is_err(), "the AI starts one after the other")?;
+    check_by_ai(desk, scenes, dir)?;
+    check(opened().is_empty(), "the AI opened files")?;
     let runtime = desk.server()?.socket_path().parent().map(PathBuf::from);
     let runtime = runtime.ok_or("no runtime folder")?;
     let current = || trellis_proto::current_project::get(&runtime);
@@ -367,7 +475,7 @@ fn inside() -> TestResult {
     let dir = PathBuf::from(std::env::var_os(DIR).ok_or("not started by the test above")?);
     let log = dir.join("started");
     let starts = || std::fs::read_to_string(&log).unwrap_or_default();
-    for app in ["slicer", "web", "cad"] {
+    for app in ["slicer", "web", "cad", "twice"] {
         let program = dir.join(app);
         let script = format!("#!/bin/sh\necho {app} >> {}\n", log.display());
         install_executable(&program, script.as_bytes())?;
@@ -451,6 +559,8 @@ fn inside() -> TestResult {
     check(starts().lines().count() == 2, starts())?;
     check_project(&mut desk, &mut scenes, &dir)?;
     check_groups(&desk, &mut scenes, &dir)?;
+    check_tree(&desk, &mut scenes, &dir)?;
+    check_twice(&mut desk, &mut scenes, &dir)?;
     desk.close(&slicer)?;
     desk.close(&mine)?;
     Ok(())

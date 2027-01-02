@@ -435,7 +435,6 @@ impl XwmHandler for HeadlessWaylandState {
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
         let xid = window.window_id();
         let wants_fullscreen = self.x11_asks_for_fullscreen(&window);
-        self.clear_placeholders_if_present();
 
         let existing_win_id = self
             .x11_windows

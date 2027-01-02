@@ -34,6 +34,7 @@ ALLOW = {
     "trellis-rhai-host": {"trellis-proto", "trellis-values"},
     "trellis-shot": {"trellis-client", "trellis-proto"},
     "trellis-speak": {"trellis-proto"},
+    "trellis-machine": set(),
     "trellis-values": set(),
     "trellis-watch": set(),
     "trellis-web": set(),
@@ -41,7 +42,9 @@ ALLOW = {
     "trellis-lock": {"trellis-draw", "trellis-proto"},  # a program as well
     # Programs.
     "trellis-ai": {
-        "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot",
+        "trellis-client", "trellis-mcp", "trellis-proto",
+        "trellis-sandbox",  # the shield of the programs it starts
+        "trellis-shot",
         "trellis-speak",  # the note on tone of the chosen voice; not the speech model
         "trellis-workbench",
     },
@@ -53,10 +56,10 @@ ALLOW = {
     "trellis-settings": {"trellis-proto", "trellis-speak"},
     "trellis-shell": {
         "trellis-draw", "trellis-layout", "trellis-layout-script", "trellis-lock", "trellis-notify", "trellis-proto",
-        "trellis-rhai-host", "trellis-tray", "trellis-values", "trellis-watch",
+        "trellis-machine", "trellis-rhai-host", "trellis-tray", "trellis-values", "trellis-watch",
         "trellis-sandbox",  # the clipboard window protects itself like the keeper
     },
-    "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-watch", "trellis-web"},
+    "trellis-supervisor": {"trellis-machine", "trellis-proto", "trellis-sandbox", "trellis-watch", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},
 }
 

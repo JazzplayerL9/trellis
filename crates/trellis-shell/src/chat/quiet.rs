@@ -65,6 +65,8 @@ pub(super) enum Remark {
     Busy,
     /// The words are in the message box.
     Kept,
+    /// The same, because it may have a secret in it.
+    Secret,
     /// The question starts a new conversation.
     New,
     /// It goes to a conversation begun elsewhere.
@@ -90,6 +92,9 @@ impl Remark {
             Self::Off => "Listening is turned off in the settings.",
             Self::Busy => "One moment, I'm still working out what you said.",
             Self::Kept => "I wrote it down but didn't send it. It's in the chat.",
+            Self::Secret => {
+                "That may have a password or a key in it, so I didn't send it. It's in the chat."
+            }
             Self::New => "This starts a new conversation.",
             Self::Elsewhere => "This goes to a newer conversation.",
             Self::Approve => "This needs your approval. Open the chat to see it.",
@@ -287,6 +292,11 @@ impl App {
             self.model.set_notice(why.unwrap_or(still));
             return;
         }
+        // Saying it again is no answer: nobody has read the reason.
+        if self.secret_going_out(text).is_some() {
+            self.wait_with(text, Remark::Secret);
+            return;
+        }
         self.look_at_thread();
         let first = match self.model.thread.next() {
             Next::Fresh { .. } => Some(Remark::New),
@@ -320,9 +330,13 @@ impl App {
 
     /// Leaves `text` in the message box, and says so.
     fn keep_words(&mut self, text: &str) {
+        self.wait_with(text, Remark::Kept);
+    }
+
+    fn wait_with(&mut self, text: &str, why: Remark) {
         self.model.editor.append(text);
         self.quiet.waiting = true;
-        self.remark(Remark::Kept);
+        self.remark(why);
     }
 
     /// Takes note of an `event` of the running answer.

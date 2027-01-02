@@ -50,52 +50,37 @@
 //!   and its `FocusApp`/window APIs limited to known callers: why this is a closed list
 //!   behind a checked role rather than a general scripting door.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use trellis_proto::ai_actions::{Arrangement, TagView, WindowMove};
-use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app};
+use trellis_proto::desktop_apps::{InstalledApp, application_dirs};
 use trellis_proto::documents::DocumentStep;
+use trellis_proto::scene_plan::{ScenePlan, SceneStep};
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, DesktopAction, LayoutId,
     SupervisorEvent,
 };
 
-use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component, session_env};
-use crate::launcher::program_on_path;
+use crate::app_keys::AppKeys;
+use crate::app_start::{AppStarter, scope_of_process_named};
 use crate::open_document::handler::Handlers;
 use crate::open_document::{self, Opening, create_workspace};
 use crate::scenes::SceneServer;
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::tags::TagMask;
-use crate::terminal_app::{RUN_IN_TERMINAL_FLAG, RUNNER_PROGRAM};
 use crate::wayland_headless::HeadlessWaylandServer;
 use crate::workspace::CompositorCore;
 
 /// How long `wpctl` or `brightnessctl` may take before it is killed.
 pub const LEVEL_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Toolkit hints every app started by Trellis gets, so it opens a Wayland window.
-const WAYLAND_ENV: &[(&str, &str)] = &[
-    ("ELECTRON_OZONE_PLATFORM_HINT", "wayland"),
-    ("MOZ_ENABLE_WAYLAND", "1"),
-    ("QT_QPA_PLATFORM", "wayland;xcb"),
-    ("QT_WAYLAND_RECONNECT", "1"),
-    ("GDK_BACKEND", "wayland,x11"),
-    ("SDL_VIDEODRIVER", "wayland"),
-];
-
 /// Carries out actions for one compositor.
 #[derive(Debug)]
 pub struct ActionServer {
-    app_dirs: Vec<PathBuf>,
-    runner: SystemdScopeRunner,
-    /// Prepended to an app's command line (`trellis-shell --exec-app`, which adds the flags
-    /// Chromium browsers need, as for `Super+R`).
-    app_wrapper: Vec<String>,
+    starter: AppStarter,
     /// `wpctl`, when volume may be changed.
     volume_tool: Option<PathBuf>,
     /// `brightnessctl`, when brightness may be changed.
@@ -105,6 +90,8 @@ pub struct ActionServer {
     documents: Option<(PathBuf, Handlers)>,
     /// The user's scenes.
     scenes: Option<SceneServer>,
+    /// The shortcuts of programs.
+    app_keys: Option<AppKeys>,
 }
 
 /// A volume or brightness change whose tool is still running.
@@ -129,14 +116,13 @@ impl ActionServer {
     #[must_use]
     pub fn isolated() -> Self {
         Self {
-            app_dirs: Vec::new(),
-            runner: SystemdScopeRunner::new(&|_| false),
-            app_wrapper: Vec::new(),
+            starter: AppStarter::isolated(Vec::new()),
             volume_tool: None,
             brightness_tool: None,
             running: Vec::new(),
             documents: None,
             scenes: None,
+            app_keys: None,
         }
     }
 
@@ -144,16 +130,8 @@ impl ActionServer {
     /// `brightnessctl` from `$PATH`.
     #[must_use]
     pub fn live() -> Self {
-        let path = std::env::var_os("PATH");
-        let installed = |program: &str| program_on_path(program, path.as_deref());
         Self {
-            app_dirs: application_dirs(),
-            runner: SystemdScopeRunner::new(&installed),
-            app_wrapper: if installed("trellis-shell") {
-                vec!["trellis-shell".to_owned(), "--exec-app".to_owned()]
-            } else {
-                Vec::new()
-            },
+            starter: AppStarter::live(),
             volume_tool: Some("wpctl".into()),
             brightness_tool: Some("brightnessctl".into()),
             running: Vec::new(),
@@ -162,13 +140,14 @@ impl ActionServer {
                 .filter(|home| home.is_absolute())
                 .map(|home| (home, Handlers::live(application_dirs()))),
             scenes: SceneServer::live(),
+            app_keys: Some(AppKeys::live()),
         }
     }
 
     /// Launches applications from these directories (tests: a temporary one).
     #[must_use]
     pub fn with_app_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
-        self.app_dirs = dirs;
+        self.starter = AppStarter::isolated(dirs);
         self
     }
 
@@ -212,12 +191,19 @@ impl ActionServer {
         if let Some(scenes) = &mut self.scenes {
             scenes.tick(server);
         }
+        if let Some(keys) = &mut self.app_keys {
+            keys.tick(server);
+        }
         let mut answers: Vec<(u64, ActionResult)> = Vec::new();
         for request in bridge.take_actions() {
             let request = match request {
                 SupervisorEvent::Action(request) => request,
                 SupervisorEvent::Document(request) => {
                     answers.push((request.id, self.document(server, &request.step)));
+                    continue;
+                }
+                SupervisorEvent::Scene(request) => {
+                    answers.push((request.id, self.scene(server, &request.step)));
                     continue;
                 }
                 SupervisorEvent::RunCommand(request) => {
@@ -240,7 +226,7 @@ impl ActionServer {
             }
         }
         self.poll_running(&mut answers);
-        let _ = self.runner.reap();
+        self.starter.reap();
         if answers.is_empty() {
             return;
         }
@@ -270,7 +256,11 @@ impl ActionServer {
         }
         match action {
             DesktopAction::LaunchApp { app_id } => Step::Done(self.launch(server, app_id)),
-            DesktopAction::StartScene { scene } => Step::Done(self.start_scene(server, scene)),
+            // Only as a `SceneStep`, which the user has agreed to.
+            DesktopAction::StartScene { .. } => Step::Done(Err(ActionError::new(
+                ActionErrorCode::Unsupported,
+                "A scene cannot be started like this.",
+            ))),
             DesktopAction::CloseWindow { window_id }
                 if server.state().core.has_window(*window_id)
                     && !server.state().core.is_on_display(*window_id) =>
@@ -326,19 +316,33 @@ impl ActionServer {
         }
     }
 
-    fn start_scene(&mut self, server: &mut HeadlessWaylandServer, id: &str) -> ActionResult {
-        let started = self
+    /// Looks at a scene or starts it; see [`trellis_proto::scene_plan`].
+    fn scene(&mut self, server: &mut HeadlessWaylandServer, step: &SceneStep) -> ActionResult {
+        let (SceneStep::Inspect(id) | SceneStep::Start(ScenePlan { scene: id, .. })) = step;
+        may_act(server, &DesktopAction::StartScene { scene: id.clone() })?;
+        let not_found = |text| ActionError::new(ActionErrorCode::NotFound, text);
+        let scenes = self
             .scenes
             .as_mut()
-            .ok_or_else(|| "There are no scenes here.".to_owned())
-            .and_then(|scenes| scenes.start_or_list(server, id));
-        started
-            .map(|text| done(text, None))
-            .map_err(|text| ActionError::new(ActionErrorCode::NotFound, text))
+            .ok_or_else(|| not_found("There are no scenes here.".to_owned()))?;
+        match step {
+            SceneStep::Inspect(id) => {
+                let allowed = &server.state().core.config().ai.actions;
+                let plan = scenes.plan_for_ai(allowed, id).map_err(not_found)?;
+                Ok(ActionReport {
+                    scene: Some(Box::new(plan)),
+                    ..done("Found it.".to_owned(), None)
+                })
+            }
+            SceneStep::Start(plan) => scenes
+                .start_for_ai(server, plan)
+                .map(|text| done(text, None))
+                .map_err(not_found),
+        }
     }
 
     fn launch(&mut self, server: &mut HeadlessWaylandServer, app_id: &str) -> ActionResult {
-        let app = find_app(&self.app_dirs, app_id).ok_or_else(|| {
+        let app = self.starter.find(app_id).ok_or_else(|| {
             ActionError::new(
                 ActionErrorCode::NotFound,
                 "No installed application has that id. Call list_apps and use one of its ids.",
@@ -428,39 +432,19 @@ impl ActionServer {
         if server.spawns_frozen() {
             return failed("Trellis is reloading; try again in a few seconds.".to_owned());
         }
-        let app_id = &app.id;
-        let env = app_env(server);
-        let path = env.get("PATH").map(std::ffi::OsStr::new);
-        let sessions = sessions && program_on_path(RUNNER_PROGRAM, path);
-        let argv = app_command(app, &self.app_wrapper, sessions);
-        for program in [
-            app.argv.first().map(String::as_str),
-            app.terminal.then_some(TERMINAL),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !program_on_path(program, path) {
-                return failed(format!(
-                    "`{app_id}` needs the program `{program}`, which is not installed."
-                ));
-            }
-        }
         if let Launch::Document(opening) = what
             && !opening.found.is_still_there()
         {
             return failed("The document changed just now; try again.".to_owned());
         }
-        let unit = scope_name(app_id, self.runner.random());
-        match self.runner.start(&unit, &argv, &env) {
-            Ok(pid) => {
-                tracing::info!(app_id, pid, %unit, "launched an application for the AI");
+        match self.starter.start(server, app, SCOPE_PREFIX, sessions) {
+            Ok(_) => {
                 for name in app.window_names() {
                     server.state_mut().expect_ai_window(&name);
                 }
                 Ok(())
             }
-            Err(err) => failed(format!("`{app_id}` could not be started: {err}")),
+            Err(why) => failed(format!("`{}` was not started: {why}.", app.id)),
         }
     }
 }
@@ -477,27 +461,6 @@ enum Launch<'a> {
     Document(&'a Opening),
 }
 
-/// The terminal `Terminal=true` applications run in, as for `Super+R`'s fallback launcher.
-pub(crate) const TERMINAL: &str = "foot";
-
-/// The full command line for `app`. With `sessions`, a terminal program runs in a shpool session
-/// ([`crate::terminal_app`]).
-pub(crate) fn app_command(app: &InstalledApp, wrapper: &[String], sessions: bool) -> Vec<String> {
-    let mut argv = wrapper.to_vec();
-    if app.terminal && sessions {
-        argv.extend([
-            RUNNER_PROGRAM.to_owned(),
-            RUN_IN_TERMINAL_FLAG.to_owned(),
-            format!("--title={}", app.name),
-            "--".to_owned(),
-        ]);
-    } else if app.terminal {
-        argv.extend([TERMINAL.to_owned(), "-e".to_owned()]);
-    }
-    argv.extend(app.argv.iter().cloned());
-    argv
-}
-
 /// How the names of all scopes for applications the AI starts begin.
 const SCOPE_PREFIX: &str = "app-trellisai-";
 
@@ -505,49 +468,6 @@ const SCOPE_PREFIX: &str = "app-trellisai-";
 #[must_use]
 pub fn scope_of_process(pid: i32) -> Option<String> {
     scope_of_process_named(pid, SCOPE_PREFIX)
-}
-
-/// The scope whose name begins with `prefix` that process `pid` runs in, if it does.
-pub(crate) fn scope_of_process_named(pid: i32, prefix: &str) -> Option<String> {
-    let contents = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
-    scope_in_cgroup(&contents, prefix)
-}
-
-/// The scope in the contents of a `/proc/PID/cgroup` (cgroup v2, the `0::` line).
-fn scope_in_cgroup(contents: &str, prefix: &str) -> Option<String> {
-    contents
-        .lines()
-        .find_map(|line| line.strip_prefix("0::"))?
-        .split('/')
-        .find(|part| {
-            part.strip_suffix(".scope")
-                .is_some_and(|name| name.starts_with(prefix))
-        })
-        .map(str::to_owned)
-}
-
-fn scope_name(app_id: &str, random: u64) -> String {
-    format!(
-        "{SCOPE_PREFIX}{}-{random:016x}.scope",
-        escape_unit_component(app_id)
-    )
-}
-
-pub(crate) fn app_env(server: &HeadlessWaylandServer) -> BTreeMap<String, String> {
-    let mut env = session_env(
-        std::env::vars_os(),
-        server.socket_name(),
-        server.x11_display(),
-    );
-    if let Some(dir) = server.socket_path().parent().and_then(Path::to_str) {
-        env.insert("XDG_RUNTIME_DIR".to_owned(), dir.to_owned());
-    }
-    env.extend(
-        WAYLAND_ENV
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
-    );
-    env
 }
 
 /// The checks only the compositor can make for certain, and the user's `[ai.actions]`.
@@ -616,6 +536,7 @@ const fn done(summary: String, undo: Option<DesktopAction>) -> ActionReport {
         summary,
         undo,
         document: None,
+        scene: None,
     }
 }
 

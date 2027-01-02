@@ -68,6 +68,10 @@ impl Default for Opened {
 }
 
 fn card(item: &Item) -> Option<Card> {
+    // No picture of the screen may show it, and the drawer is in those.
+    if item.reads_programs() {
+        return None;
+    }
     let title = &item.widget.title;
     Some(Card::at_rest(title, item.contents.clone()?, item.width))
 }

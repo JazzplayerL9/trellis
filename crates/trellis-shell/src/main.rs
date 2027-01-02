@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
+use trellis_proto::LayoutId;
 use trellis_shell::bar_loop::{BarOptions, run_bar};
 use trellis_shell::chat::run_chat_panel;
 use trellis_shell::clipboard_list::run_clipboard_list;
@@ -18,6 +19,7 @@ use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
 use trellis_shell::power_menu::run_power_menu;
 use trellis_shell::widgets::{limit_process, run_widget_tool, run_widgets};
+use trellis_shell::zone_editor::run_zone_editor;
 
 /// Command-line flags for `trellis-shell`.
 #[allow(clippy::struct_excessive_bools)]
@@ -88,6 +90,10 @@ struct Cli {
     #[arg(long)]
     keys: bool,
 
+    /// Edit the zones of a layout for an output (`Super+Shift+Z`; started by `trellis-comp`).
+    #[arg(long, num_args = 2, value_names = ["LAYOUT", "OUTPUT"])]
+    zones: Option<Vec<String>>,
+
     /// Show what was copied before (`Super+V`; started by `trellis-comp`, with a socket to the
     /// clipboard keeper as its stdin and its Wayland connection as its stdout; see
     /// `trellis_shell::clipboard_list`).
@@ -116,7 +122,7 @@ struct Cli {
     widget_tool: bool,
 
     /// Explicit Wayland socket path for `--layer-shell`, `--widgets`, `--toggle-widgets`,
-    /// `--drawer`, `--chat`, `--power-menu` and `--keys` (defaults to `WAYLAND_DISPLAY`).
+    /// `--drawer`, `--chat`, `--power-menu`, `--keys` and `--zones` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
     wayland_socket: Option<PathBuf>,
 
@@ -193,6 +199,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if cli.keys {
         run_key_sheet(cli.wayland_socket.as_deref())?;
+        return Ok(());
+    }
+
+    if let Some([layout, output]) = cli.zones.as_deref() {
+        let layout = LayoutId::parse(layout)?;
+        run_zone_editor(cli.wayland_socket.as_deref(), layout, output.clone())?;
         return Ok(());
     }
 

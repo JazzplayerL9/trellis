@@ -90,6 +90,67 @@ fn log_out_is_left_to_the_session_and_asks_too() -> TestResult {
     Ok(())
 }
 
+fn press_log_out(h: &Harness) -> TestResult {
+    let outcome = h
+        .server()?
+        .simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('e'))?;
+    assert_eq!(outcome, Some(ActionOutcome::ExitRequested));
+    Ok(())
+}
+
+fn logs_out(h: &Harness) -> bool {
+    h.srv.lock().is_ok_and(|mut srv| srv.take_log_out_request())
+}
+
+#[test]
+fn the_log_out_keys_ask_first_and_pressed_again_say_yes() -> TestResult {
+    let h = Harness::start("keys")?;
+    // Nothing to lose, nothing to ask.
+    press_log_out(&h)?;
+    assert!(wait_until(|| logs_out(&h)));
+    assert!(!h.is_open());
+
+    let mut editor = Editor::open(&h)?;
+    thread::sleep(Duration::from_secs(1));
+    let ask = || -> TestResult {
+        assert!(wait_until(|| !h.is_open() && !h.on_screen()));
+        press_log_out(&h)?;
+        // A key that bounces is no answer.
+        press_log_out(&h)?;
+        assert!(wait_until(
+            || h.asks() == Some(PowerAction::LogOut) && h.on_screen()
+        ));
+        assert!(!logs_out(&h));
+        // Let it get the keyboard.
+        thread::sleep(Duration::from_millis(800));
+        Ok(())
+    };
+    ask()?;
+    h.tap(ENTER)?;
+    assert!(wait_until(|| !h.is_open()), "Cancel is selected first");
+    assert!(!logs_out(&h));
+    // After a no they ask again.
+    ask()?;
+    press_log_out(&h)?;
+    assert!(wait_until(|| logs_out(&h)));
+    assert!(wait_until(|| !h.is_open()));
+    editor.stays()?;
+    Ok(())
+}
+
+#[test]
+fn the_log_out_keys_work_without_a_menu() -> TestResult {
+    let h = Harness::with_menu("keys-broken", "exit 1")?;
+    let mut editor = Editor::open(&h)?;
+    press_log_out(&h)?;
+    thread::sleep(Duration::from_secs(1));
+    assert!(!logs_out(&h), "nobody was asked");
+    press_log_out(&h)?;
+    assert!(wait_until(|| logs_out(&h)));
+    editor.stays()?;
+    Ok(())
+}
+
 #[test]
 fn with_nothing_to_lose_there_is_no_question() -> TestResult {
     let h = Harness::start("empty")?;

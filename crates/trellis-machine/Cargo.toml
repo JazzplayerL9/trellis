@@ -1,0 +1,18 @@
+[package]
+name = "trellis-machine"
+description = "What a Linux machine is busy with: its programs, what waits for what, and ending one process safely"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rustix = { workspace = true, features = ["event", "param", "process"] }
+
+[dev-dependencies]
+trellis-test-support.workspace = true
+
+[lints]
+workspace = true

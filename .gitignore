@@ -13,3 +13,6 @@
 # What makepkg leaves behind.
 /packaging/arch/*
 !/packaging/arch/PKGBUILD
+
+# Remarks taken with Super+N: the user's own.
+/TRELLIS-NOTES.md

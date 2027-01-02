@@ -259,6 +259,7 @@ impl Desk {
             height,
             scale: 1,
             stay_awake: None,
+            night: None,
             tray: &[],
             notify: None,
             hover: None,

@@ -4,11 +4,17 @@
 //! `trellis-ai`'s `desktop_actions_e2e`.
 
 use trellis_proto::documents::{Document, DocumentRisk, OpenRequest};
+use trellis_proto::terminals::Terminal;
 use trellis_proto::{ActionGroup, Rect, TrellisConfig, WmState};
 
 use super::*;
+use crate::app_start::{app_command, scope_in_cgroup, scope_name};
 use crate::rules::WindowKind;
 use crate::workspace::NewWindowSpec;
+use trellis_proto::programs::program_on_path;
+
+/// The terminal these tests open.
+const TERMINAL: &str = "foot";
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -626,7 +632,9 @@ fn a_document_that_changed_at_the_last_moment_does_not_open() -> TestResult {
 /// "Open btop": the entry says `Terminal=true`, and a real `foot` opens a window running it.
 #[test]
 fn a_terminal_program_opens_in_a_terminal_of_its_own() -> TestResult {
-    if !program_on_path(TERMINAL, std::env::var_os("PATH").as_deref()) {
+    if trellis_proto::terminals::usual().program() != TERMINAL
+        || !program_on_path(TERMINAL, std::env::var_os("PATH").as_deref())
+    {
         return Ok(());
     }
     let mut desk = Desk::new("terminal", TrellisConfig::default())?;
@@ -664,7 +672,7 @@ fn a_terminal_program_opens_in_a_terminal_of_its_own() -> TestResult {
 
 #[test]
 fn launched_apps_get_their_own_kind_of_scope() {
-    let scope = scope_name("org.kde.dolphin", 7);
+    let scope = scope_name(SCOPE_PREFIX, "org.kde.dolphin", 7);
     assert_eq!(
         scope,
         "app-trellisai-org.kde.dolphin-0000000000000007.scope"
@@ -690,16 +698,17 @@ fn launched_apps_get_their_own_kind_of_scope() {
         description: String::new(),
         argv: vec!["btop".to_owned()],
         terminal: true,
+        is_terminal: false,
         window_class: None,
     };
     let wrapper = ["w".to_owned()];
     assert_eq!(
-        app_command(&app, &wrapper, false),
+        app_command(&app, &wrapper, Some(&Terminal::new("foot"))),
         ["w", "foot", "-e", "btop"]
     );
     // With sessions it survives a reload, like one picked in the launcher.
     assert_eq!(
-        app_command(&app, &wrapper, true),
+        app_command(&app, &wrapper, None),
         [
             "w",
             "trellis-comp",
@@ -711,10 +720,11 @@ fn launched_apps_get_their_own_kind_of_scope() {
     );
     let window_app = InstalledApp {
         terminal: false,
+        is_terminal: false,
         window_class: None,
         ..app
     };
-    assert_eq!(app_command(&window_app, &wrapper, true), ["w", "btop"]);
+    assert_eq!(app_command(&window_app, &wrapper, None), ["w", "btop"]);
 }
 
 #[test]

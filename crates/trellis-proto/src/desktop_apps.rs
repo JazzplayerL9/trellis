@@ -47,11 +47,25 @@ pub struct InstalledApp {
     pub argv: Vec<String>,
     /// `Terminal=true`: it needs a terminal window to run in.
     pub terminal: bool,
+    /// It is a terminal itself: `TerminalEmulator` in `Categories=`.
+    pub is_terminal: bool,
     /// `StartupWMClass=`: what its windows call themselves, if not by its id.
     pub window_class: Option<String>,
 }
 
 impl InstalledApp {
+    /// The names that mean a window is its own, in lower case: its id, and `StartupWMClass=` or,
+    /// without that, its program's file name. A web page installed as an application has the
+    /// browser as its program, which [`Self::window_names`] would name too.
+    #[must_use]
+    pub fn own_window_names(&self) -> Vec<String> {
+        let mut names = self.window_names();
+        if self.window_class.is_some() {
+            names.truncate(2);
+        }
+        names
+    }
+
     /// The names its windows may go by, in lower case: its id, `StartupWMClass=` and its
     /// program's file name. Nothing makes an application use any of them.
     #[must_use]
@@ -269,6 +283,10 @@ fn parse(contents: &str, path: &Path, id: &str, given: Option<Given<'_>>) -> Opt
             .to_owned(),
         argv,
         terminal: is_true("Terminal"),
+        is_terminal: get("Categories").is_some_and(|list| {
+            list.split(';')
+                .any(|name| name.trim() == "TerminalEmulator")
+        }),
         window_class: get("StartupWMClass").map(ToOwned::to_owned),
     })
 }
@@ -278,6 +296,26 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_terminal_is_known_and_a_class_goes_before_the_program() {
+        let read = |more: &str| {
+            let text =
+                format!("[Desktop Entry]\nType=Application\nName=X\nExec=/opt/Brave %U\n{more}");
+            parse_app(&text, Path::new("/x.desktop"), "Page").ok_or("not read")
+        };
+        let own = |more: &str| read(more).map(|app| app.own_window_names());
+        assert_eq!(own(""), Ok(vec!["page".to_owned(), "brave".to_owned()]));
+        let class = own("StartupWMClass=Crx_1");
+        assert_eq!(class, Ok(vec!["page".to_owned(), "crx_1".to_owned()]));
+        let terminal = |more: &str| read(more).map(|app| app.is_terminal);
+        assert_eq!(terminal("Categories=System;TerminalEmulator;"), Ok(true));
+        assert_eq!(
+            terminal("Categories=System;X-TerminalEmulatorX;"),
+            Ok(false)
+        );
+        assert_eq!(terminal(""), Ok(false));
+    }
 
     struct Dirs(PathBuf);
 

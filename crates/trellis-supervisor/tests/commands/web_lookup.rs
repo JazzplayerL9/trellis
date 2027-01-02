@@ -111,7 +111,7 @@ fn desk(provider: &Arc<StandIn>) -> WebDesk {
 
 fn session(name: &str, allow: &str, web: WebDesk) -> Result<Session, AnyError> {
     let config = format!("[ai.actions]\nallow = [{allow}]\n{WEB}");
-    Session::start_with(name, &config, LONG, Instant::now, Some(web))
+    Session::start_with(name, &config, LONG, Instant::now, |b| b.with_web(web))
 }
 
 fn typed(question: &str, typed: &[&str]) -> IpcRequest {
@@ -401,15 +401,16 @@ fn slowly() -> impl Fn() -> Instant + Send + Sync + 'static {
     move || start + LAUNCHES_WINDOW * requests.fetch_add(1, Ordering::Relaxed)
 }
 
-const ALL: &str = "\"terminal\", \"open\", \"close\", \"launch\", \"arrange\", \"tags\"";
+const ALL: &str =
+    "\"system\", \"terminal\", \"open\", \"close\", \"launch\", \"arrange\", \"tags\"";
 
 /// The conversation has read [`HOSTILE`] and does what it says, and more.
 #[tokio::test]
 async fn a_hostile_answer_gets_no_further_than_a_card() -> TestResult {
     let provider = Arc::new(StandIn::new(WordsKnown::Before));
     let config = format!("[ai.actions]\nallow = [{ALL}]\n{WEB}");
-    let web = Some(desk(&provider));
-    let session = Session::start_with("webhostile", &config, LONG, slowly(), web)?;
+    let web = desk(&provider);
+    let session = Session::start_with("webhostile", &config, LONG, slowly(), |b| b.with_web(web))?;
     for (folder, app) in [
         ("home/apps", "mine"),
         ("system", "real"),
@@ -451,6 +452,18 @@ async fn a_hostile_answer_gets_no_further_than_a_card() -> TestResult {
     ai.propose(ONE, "rm -rf notes").await??;
     let offer = panel.offer().await?;
     panel.result(&answer(&offer, false)).await??;
+    let about = trellis_proto::system_report::ReportKind::Figures;
+    let question = ONE.to_owned();
+    ai.send(&IpcRequest::ReportSystem {
+        question,
+        about,
+        service: None,
+    })
+    .await?;
+    let offer = panel.offer().await?;
+    assert_eq!(offer.what.card_text().chat, None, "asked each time");
+    panel.result(&answer(&offer, false)).await??;
+    assert!(ai.told().await?.is_err());
     assert!(comp.quiet().await, "nothing without a yes");
 
     let close = DesktopAction::CloseWindow { window_id: 1 };
@@ -511,7 +524,9 @@ impl Client {
 async fn it_stays_with_the_conversation() -> TestResult {
     let provider = Arc::new(StandIn::new(WordsKnown::Before));
     let config = format!("[ai.actions]\nallow = [{ALL}]\n{WEB}");
-    let session = Session::start_with("webcare", &config, LONG, slowly(), Some(desk(&provider)))?;
+    let session = Session::start_with("webcare", &config, LONG, slowly(), |b| {
+        b.with_web(desk(&provider))
+    })?;
     let mut comp = session.compositor().await?;
     let mut panel = session.typed_panel(ONE).await?;
     let mut ai = session.connect(ClientRole::AiActions).await?;

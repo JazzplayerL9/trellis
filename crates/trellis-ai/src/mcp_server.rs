@@ -110,6 +110,30 @@ pub trait Desktop {
         Err("This desktop has no widgets.".to_owned())
     }
 
+    /// Tells about the machine what the user agrees to. Waits for them.
+    ///
+    /// # Errors
+    /// Why not; the message goes to the model.
+    fn report(&mut self, what: action_tools::ReportArgs) -> ActionResult {
+        let _ = what;
+        Err(trellis_proto::ActionError::new(
+            trellis_proto::ActionErrorCode::Unsupported,
+            "Nothing can be told about this computer here.",
+        ))
+    }
+
+    /// Has the user asked about ending a process, and ends it if they agree.
+    ///
+    /// # Errors
+    /// Why not; the message goes to the model.
+    fn end_program(&mut self, what: action_tools::EndArgs) -> ActionResult {
+        let _ = what;
+        Err(trellis_proto::ActionError::new(
+            trellis_proto::ActionErrorCode::Unsupported,
+            "Programs cannot be ended here.",
+        ))
+    }
+
     /// Looks up on the web what the user typed.
     ///
     /// # Errors
@@ -363,6 +387,10 @@ fn act(tool: &str, args: &Value, desktop: &mut dyn Desktop) -> Value {
     }
     let result = if tool == "run_in_terminal" {
         action_tools::proposed_command(args).map(|command| desktop.propose(command))
+    } else if tool == "system_report" {
+        action_tools::report_about(args).map(|what| desktop.report(what))
+    } else if tool == "end_program" {
+        action_tools::program_to_end(args).map(|what| desktop.end_program(what))
     } else {
         action_tools::action(tool, args).map(|action| match OpenRequest::from_action(&action) {
             Some(what) => desktop.open(what),
@@ -534,6 +562,7 @@ mod tests {
                     summary: "Done.".to_owned(),
                     undo: None,
                     document: None,
+                    scene: None,
                 }),
             }
         }
@@ -552,6 +581,7 @@ mod tests {
                 summary: "Shown.".to_owned(),
                 undo: None,
                 document: None,
+                scene: None,
             })
         }
 
@@ -562,6 +592,7 @@ mod tests {
                 description: String::new(),
                 argv: vec!["foot".to_owned()],
                 terminal: false,
+                is_terminal: false,
                 window_class: None,
             }]
         }

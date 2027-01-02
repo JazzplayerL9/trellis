@@ -15,6 +15,7 @@ members = [
     "crates/trellis-notify",
     "crates/trellis-client",
     "crates/trellis-pointer",
+    "crates/trellis-machine",
     "crates/trellis-values",
     "crates/trellis-watch",
     "crates/trellis-layout",
@@ -69,6 +70,7 @@ trellis-tray = { path = "crates/trellis-tray" }
 trellis-sandbox = { path = "crates/trellis-sandbox" }
 trellis-client = { path = "crates/trellis-client" }
 trellis-pointer = { path = "crates/trellis-pointer" }
+trellis-machine = { path = "crates/trellis-machine" }
 trellis-values = { path = "crates/trellis-values" }
 trellis-watch = { path = "crates/trellis-watch" }
 trellis-layout = { path = "crates/trellis-layout" }
@@ -88,6 +90,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 base64 = "0.22.1"
 toml = "1.2.3"
+toml_edit = "0.25.21"
 httparse = "1.10.1"
 schemars = "1.2.2"
 

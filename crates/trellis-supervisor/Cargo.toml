@@ -17,12 +17,13 @@ clap.workspace = true
 futures-util.workspace = true
 libc.workspace = true
 notify.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["system"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+trellis-machine.workspace = true
 trellis-proto = { workspace = true, features = ["tokio"] }
 trellis-watch.workspace = true
 trellis-sandbox.workspace = true

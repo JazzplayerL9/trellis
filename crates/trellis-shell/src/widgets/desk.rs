@@ -113,7 +113,10 @@ impl Item {
         self.script.as_ref().is_ok_and(WidgetScript::reads_system)
     }
 
-    fn reads_programs(&self) -> bool {
+    /// Whether it is told which programs run. Then nothing of it is for the AI: no picture, no
+    /// stored value, and not whether it works.
+    #[must_use]
+    pub fn reads_programs(&self) -> bool {
         self.script.as_ref().is_ok_and(WidgetScript::reads_programs)
     }
 
@@ -531,7 +534,8 @@ impl Desk {
         // Not for one that is off the screen: they are read from every process.
         let programs = |item: &Item| item.reads_programs() && self.is_shown(item);
         let programs = self.items.iter().any(programs);
-        self.sampler.sample(programs);
+        let private = &self.snapshot.config.privacy.private_windows;
+        self.sampler.sample(programs.then_some(private));
         self.record
             .note("reading the sensors", started.elapsed(), MAX_TURN);
         self.sampled = Some(now);
@@ -600,16 +604,9 @@ impl Desk {
                 Some(why)
             }
         };
-        // Recorded for the AI's list_widgets, on a change only. The script chooses the words, so
-        // one that knows what the user runs could tell it there.
-        let error = error.map(|why| {
-            if item.reads_programs() {
-                "It failed; why is only shown on the widget, as it reads the running programs."
-                    .to_owned()
-            } else {
-                why
-            }
-        });
+        // Recorded for the AI's list_widgets, on a change only. The script chooses the words, and
+        // when to fail, so one that knows what the user runs could tell it there.
+        let error = error.filter(|_| !item.reads_programs());
         if item.widget.error != error {
             if let Err(err) = self.store.set_error(item.widget.id, error.as_deref()) {
                 tracing::warn!(error = %err, "could not record a widget's state");

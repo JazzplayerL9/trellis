@@ -33,6 +33,7 @@ use trellis_proto::web::{SearchFound, WebSource, WorkerInput, WorkerLine};
 use crate::claude::{DISALLOWED_TOOLS, ISOLATION_ARGS, events_in};
 use crate::provider::{Outcome, ProviderError};
 use crate::run::{ProcessRun, no_result, outcome_of, stream_process};
+use crate::shields::AiShield;
 use crate::watch::Watch;
 
 /// Claude Code's search tool.
@@ -136,6 +137,8 @@ impl SearchWorker {
                 cwd,
                 env: &env,
                 stdin: prompt.as_bytes(),
+                outside: None,
+                shield: Some(AiShield::claude(&self.claude, cwd, cwd.join("tmp"), None)),
             };
             run_once(&run, watch, report)
         };

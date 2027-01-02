@@ -18,10 +18,16 @@ use trellis_comp::{
 };
 use trellis_proto::TrellisConfig;
 
+use trellis_test_support::scratch::ScratchDir;
+
+#[path = "../../trellis-comp/tests/clipboard_support/mod.rs"]
+mod clipboard_support;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Shared = Arc<Mutex<HeadlessWaylandServer>>;
 
 const SHIFT: u32 = 42;
+const CTRL: u32 = 29;
 
 /// A running headless compositor with a "game" window focused and a fake workshop.
 struct Harness {
@@ -348,5 +354,78 @@ fn privacy_blackout_refuses_super_n_and_closes_an_open_popup() -> TestResult {
     thread::sleep(Duration::from_millis(600));
     assert_eq!(h.popup_count(), 0, "no popup may appear during blackout");
     assert!(!h.argv_path().exists(), "nothing reaches the workshop");
+    Ok(())
+}
+
+#[test]
+fn a_key_that_is_held_repeats() -> TestResult {
+    let h = Harness::start("repeat")?;
+    h.open_popup()?;
+    let key = |code, down| -> TestResult {
+        let mut guard = h.srv.lock().map_err(|_| "compositor mutex poisoned")?;
+        Ok(guard.inject_evdev_key(code, down)?)
+    };
+    key(30, true)?;
+    thread::sleep(Duration::from_millis(900));
+    key(30, false)?;
+    thread::sleep(Duration::from_millis(150));
+    h.type_text("x\n")?;
+    assert!(wait_until(Duration::from_secs(5), || h
+        .argv_path()
+        .exists()));
+    let argv = read_argv(&h.argv_path()).ok_or("no arguments")?;
+    let note = argv.last().ok_or("no note")?;
+    let held = note.strip_suffix('x').ok_or("no x at the end")?;
+    // 400 ms until the first repeat, then 25 a second.
+    assert!(held.len() > 4 && held.chars().all(|c| c == 'a'), "{note}");
+    Ok(())
+}
+
+/// What a note is when `copied` is on the clipboard and Ctrl+V and Enter are pressed.
+fn note_from_clipboard(
+    name: &str,
+    copied: &[(&str, &str)],
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let dir = ScratchDir::new(name)?;
+    let (script, out) = (dir.join("workshop"), dir.join("argv"));
+    let show = format!(
+        "#!/bin/sh\nprintf '%s\\0' \"$@\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\n",
+        out.display()
+    );
+    trellis_test_support::install_executable(&script, show.as_bytes())?;
+    let config = format!("[workshop]\nnote_command = \"{}\"\n", script.display());
+    let mut desktop = clipboard_support::Desktop::start_with(name, &config)?;
+    desktop
+        .server
+        .set_note_popup_program(env!("CARGO_BIN_EXE_trellis-shell"));
+    let mut editor = desktop.open()?;
+    desktop.copy(&mut editor, copied)?;
+    let _ = desktop
+        .server
+        .simulate_key(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
+    let _ = desktop.work(&mut editor, Duration::from_secs(10), |desktop, _| {
+        let wm = desktop.server.wm_state();
+        let popup = wm.windows.iter().find(|w| w.app_id == NOTE_POPUP_APP_ID);
+        popup.is_some_and(|popup| Some(popup.id) == wm.focused_window_id)
+    })?;
+    for (codes, wait) in [(&[CTRL, 47][..], 400), (&[28][..], 700)] {
+        for code in codes {
+            desktop.server.inject_evdev_key(*code, true)?;
+        }
+        for code in codes.iter().rev() {
+            desktop.server.inject_evdev_key(*code, false)?;
+        }
+        let _ = desktop.work(&mut editor, Duration::from_millis(wait), |_, _| false)?;
+    }
+    Ok(read_argv(&out).and_then(|argv| argv.last().cloned()))
+}
+
+#[test]
+fn ctrl_v_pastes_the_clipboard_as_one_line() -> TestResult {
+    use clipboard_support::{HINT, TEXT};
+    let note = note_from_clipboard("note-paste", &[(TEXT, "it says:\n\tno such file\n")])?;
+    assert_eq!(note.as_deref(), Some("it says: no such file"));
+    let secret = note_from_clipboard("note-secret", &[(TEXT, "hunter2"), (HINT, "secret")])?;
+    assert_eq!(secret, None, "a password was pasted");
     Ok(())
 }

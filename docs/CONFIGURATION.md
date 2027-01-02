@@ -24,9 +24,13 @@ Contents: [look](#look) · [day and night](#day-and-night) · [night light](#nig
 [display](#display) ·
 [bar](#bar) · [tiling](#tiling) · [input](#input) · [window rules](#window-rules) ·
 [launcher](#launcher) · [notifications](#notifications) · [system tray](#system-tray) ·
-[lock, screen and stay-awake](#lock-screen-and-stay-awake) · [startup programs](#startup-programs) ·
-[AI](#ai) · [web lookups](#web-lookups) · [spoken replies](#spoken-replies) · [Workshop](#workshop) · [MCP servers](#mcp-servers) ·
-[keys without an effect](#keys-without-an-effect) · [diagnostics](#diagnostics)
+[lock, screen and stay-awake](#lock-screen-and-stay-awake) · [private windows](#private-windows) ·
+[low battery](#low-battery) · [clipboard](#clipboard) · [startup programs](#startup-programs) ·
+[scenes](#scenes) · [after a crash](#after-a-crash) ·
+[AI](#ai) · [web lookups](#web-lookups) · [AI memory](#ai-memory) · [widgets](#widgets) ·
+[how the AI answers](#how-the-ai-answers) · [spoken replies](#spoken-replies) · [Workshop](#workshop) ·
+[MCP servers](#mcp-servers) · [3D printers](#3d-printers) · [dark or light programs](#dark-or-light-programs) ·
+[diagnostics](#diagnostics)
 
 ## Look
 
@@ -66,7 +70,7 @@ shadow.
 # border_focused_night = "#f5a855"
 
 # [theme.daylight]
-# latitude = 51.48              # your own place, north and east positive ...
+# latitude = 51.48              # your own place, north and east positive; both or neither ...
 # longitude = 0.0
 # day_starts = "07:30"          # ... or fixed local times, not both
 # night_starts = "18:00"
@@ -108,6 +112,11 @@ commands below, a laptop opened after sunset.
 
 To have it off for good, set `enabled = false`.
 
+The moon in the bar, left of the cup, shows what it does, and a click switches it: full while the
+screen is warm, hollow by day while it waits for the evening, struck through and coloured while it is
+off until the morning, struck through and grey when it is not in use. By day a click shows the
+night's colour until the morning; the next click ends that.
+
 A command lasts for the session, also across `trellis-reload`; a new login starts from
 `enabled`, and so does a change of `enabled` in the file.
 
@@ -131,6 +140,7 @@ Fractional scaling is not supported.
 
 ```toml
 [bar]
+enabled = true                  # false: no bar
 edge = "top"                    # or "bottom"
 height_px = 28                  # 16 to 128
 font_family = "sans-serif"
@@ -141,8 +151,10 @@ clock_format = "%a %b %d  %H:%M"   # chrono/strftime syntax; widgets show 12 or 
 ```
 
 `modules` turns modules on and off; it does not change their order. The tools and the
-stay-awake cup are always there; the battery and the volume are shown when there is one. `enabled = false` does
-not hide the bar of a running `trellis-shell` yet.
+stay-awake cup are always there, and so is the night light's moon; the battery and the volume are shown when there is one.
+
+`enabled = false` takes the bar away and gives its space to the windows. Notifications, the volume
+display and all shortcuts stay; `Super+S` lists them. This, `edge` and `height_px` count at once.
 
 ## Tiling
 
@@ -155,10 +167,11 @@ column_count = 1                # columns beside the master area, 1 to 8 (rows i
 master_fill = "expand"          # masters without others: "expand" takes all the room, "keep" keeps their width in the middle
 layout_cycle = []               # what Super+] and Super+[ walk through, e.g. ["tile", "fair", "monocle"]; empty: all layouts
 inner_gap_px = 8                # 0 to 128
-outer_gap_px = 10
+outer_gap_px = 10               # 0 to 128
 enable_window_swallowing = true # an app started in a terminal takes the terminal's place
 group_new_windows = true         # a new window opened from a group becomes a tab of it
 new_window = "end"              # where a new tiled window goes: "end", "master" or "after_focused"
+warp_pointer = false            # true: the pointer moves to a window you choose with a key
 
 [tiling.tag_layouts]            # other layouts for single tags, 1 to 9
 3 = "monocle"
@@ -231,16 +244,17 @@ The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one
 | `fair`, `fair_horizontal` | `###` `===` | A grid in which every window has about the same room, filled column after column or row after row. |
 | `dwindle`, `spiral` | `[\]` `[@]` | Every window takes half of what the one before left, toward the bottom right corner or winding inward. |
 | `tree` | `[Y]` | A new window takes half of the one in use: the right half of a wide tile, the lower half of a tall one. Nothing else moves, and every border can be dragged on its own. |
+| `zones` | `[Z]` | Three fixed places, the middle one wide. A window takes the first free place, and one that closes leaves it free. See [Zones](#zones). |
 | `corner_nw`, `corner_ne`, `corner_sw`, `corner_se` | ``[`]`` `[']` `[,]` `[.]` | The master in that corner, the others in a column beside it and a row under or over it. |
 | `magnifier` | `[+]` | The focused window large in the middle, the others in strips behind it. |
 | `monocle` | `[M]` | One window at a time, as large as the work area. |
-| `fullscreen` | `[F]` | One window at a time, over the bar too, without gaps. |
+| `fullscreen` | `[F]` | One window at a time, without gaps. The bar stays visible. |
 | `columns`, `rows` | `\|\|\|` `=-=` | All windows side by side, or one above the other. |
 | `floating` | `><>` | No tiling: every window keeps its place. |
 
 Names are forgiving: `Tile-Left`, `centre` and `max` (for `monocle`) are understood.
 `nmaster` is what each workspace starts with; there is no key for it, but the AI can change it.
-`nmaster = 0` leaves out the master area: with `column_count = 3` that gives three equal columns. `fullscreen` does not cover the bar yet; until then it is `monocle` without gaps.
+`nmaster = 0` leaves out the master area: with `column_count = 3` that gives three equal columns.
 
 A window is fullscreen when its program asks for it (a video, `F11`, a game) or with
 `Super+Shift+F`; there is nothing to configure. It covers the bar. Notifications, the volume
@@ -276,11 +290,63 @@ Everything a script can use is in the
 [description of the crate](../crates/trellis-layout-script/src/lib.rs), and there are
 [examples](../crates/trellis-layout-script/examples/layouts) to copy.
 
+A layout can also remember something for each workspace, take the keys of the tree layout and let
+its borders be dragged: see `memory` in that description, and `hinge.rhai` among the examples.
+
 - A file with a mistake is not used, and a notification says what is wrong. Workspaces that had the
   layout get their usual one until it is right again.
 - A script sees numbers only: no titles, programs, files or network. It has 5 ms for an answer;
   after being too slow three times it is left alone until you change the file.
 - After two crashes in a row (safe mode) no scripts are read.
+
+### Zones
+
+Places that are always there, for a wide screen or for programs that belong somewhere. `zones` has
+three. `Super+Shift+Z`, or "Edit zones…" at the end of the bar's list of layouts, opens an editor for
+a set of your own:
+
+- Click a place and split it with `V` (side by side) or `H` (one below the other); `Delete` gives its
+  room to the places beside it. `1`, `2` and `3` begin with a ready-made set.
+- Drag a border; what touches it comes along. By keys: arrows choose a place, `Shift` + arrow moves
+  its border.
+- `Ctrl+Z` takes a change back, `Enter` saves and uses the set, `Escape` leaves everything as it was.
+  Any other shortcut closes the editor too, without saving.
+- It edits the set the workspace has, if that is a file of yours, else `my_zones.toml`. The file from
+  before is kept with `.before` at the end of its name; comments in it are only kept there.
+
+A set is a file in the same folder; `wide.toml` is the layout `wide`:
+
+```toml
+name = "Wide: a large place and two small ones"   # may be left out
+
+[[zone]]          # in percent of the screen without the bar
+x = 0
+y = 0
+w = 70
+h = 100
+
+[[zone]]
+x = 70
+y = 0
+w = 30
+h = 50
+
+[[zone]]
+x = 70
+y = 50
+w = 30
+h = 50
+```
+
+- A new window takes the first free place, in the order of the file. When all are taken, it shares
+  the place of the window you are in.
+- A window that closes leaves its place free; the others stay where they are.
+- Drag a window to another place: an outline shows where it lands. On the middle of a window the two
+  trade places, near its edge they share one. `Super+Shift` + arrow takes the window to a free place
+  on that side, or trades it with the window there.
+- Places may leave holes or lie over each other; the window you are in is then on top. There may be
+  up to 32.
+- A place keeps its size. A window that needs more room sticks out.
 
 ### Shortcuts for layouts
 
@@ -295,7 +361,7 @@ One shortcut for each layout, by the names in the table above. Layouts without o
 with `Super+]` and `Super+[` or from the list in the bar, which shows these shortcuts too; `tile`, `monocle` and `floating` keep `Super+T`, `Super+M` and
 `Super+F` unless they get another here. A shortcut is `Super`, if wanted `Ctrl`, `Alt` and
 `Shift`, and one key: a letter, a digit, `F1` to `F12`, `Space`, `Enter`, `Escape`, `Tab`, `Left`,
-`Right`, `Up`, `Down`, `[` or `]`. Trellis itself uses none with `Super+Alt`, so all of those are
+`Right`, `Up`, `Down`, `PageUp`, `PageDown`, `[` or `]`. Trellis itself uses none with `Super+Alt`, so all of those are
 free. (In a session inside another desktop, where `Alt` stands for `Super`, they do not work.)
 
 A change counts at once, and the list of shortcuts (`Super+S`) shows it. A shortcut that
@@ -303,19 +369,66 @@ something else has goes to the layout, and the other one is without; the log say
 arrow keys, lock, Privacy Blackout, log out, reload, safe mode and the AI keys cannot be taken.
 The same shortcut for two layouts, or a text that is no shortcut, is an error in the file.
 
+### Shortcuts for programs
+
+```toml
+[keys.apps]
+brave-browser = "Super+Alt+B"
+"org.kde.dolphin" = { keys = "Super+Alt+E", new = true }   # a new window every time
+```
+
+The name is that of the program's desktop file without `.desktop`, as in `/usr/share/applications`.
+A name with a dot in it stands in quotes.
+
+- **No window yet:** the program starts. Pressing again while it starts does nothing.
+- **It has a window elsewhere:** you go there, to the one you used last, on its workspace.
+- **You are in its window already:** you go to its next one, and with each press on to all of them.
+- **Terminals**, and programs that run in one, open a new window every time. So does any program
+  with `new = true`. The terminal that `Super+Enter` opens comes back after a reload here as well.
+
+The shortcuts follow the rules of those [for layouts](#shortcuts-for-layouts), and `Super+S` lists
+them by the program's name. If a program is not installed, a notification says so when you press.
+
 ## Input
 
 ```toml
 [input]
+xkb_layout = ""                 # "us", "us(dvorak)", "us, de"; empty: the system's
+xkb_options = ""                # "ctrl:nocaps", "grp:alt_shift_toggle"; empty: the system's
 repeat_rate = 25                # keys per second, 1 to 200
 repeat_delay_ms = 400           # 100 to 2000
 touchpad_tap_to_click = true
 touchpad_natural_scroll = true
 touchpad_click_method = "default"   # "button_areas" or "clickfinger"
+three_finger_tag_swipe = true   # three fingers sideways change the workspace
 focus_follows_mouse = true
 power_button_menu = true        # false: the power button shuts down at once, as without Trellis
 drag_snap_px = 10               # how near a moved window sticks to an edge, 0 (never) to 100
 ```
+
+### Keyboard layouts
+
+`xkb_layout` names up to four layouts, each with its variant in brackets. Without one Trellis takes what
+the system was set to (`localectl`, or `/etc/default/keyboard` on Debian and Ubuntu). A change counts at
+once. `localectl list-x11-keymap-layouts` and `localectl list-x11-keymap-variants us` show what there is.
+
+With several layouts, name a way to switch in `xkb_options`, such as `grp:alt_shift_toggle` or
+`grp:caps_toggle`. `grp:win_space_toggle` does nothing: `Super+Space` is a shortcut of Trellis already.
+
+Shortcuts follow the letters of the layout in use: `Super+F` is the key that types F. Digits keep their
+place in the top row. Letters that are not Latin count as those of the next layout in the list that has
+Latin ones, or else as the US letter in the same place.
+
+### Touchpad gestures
+
+Move **three fingers sideways** to go to the workspace before or after this one. That
+workspace comes along with your fingers (not with `animations = false`), and it changes when you
+lift them, if they went far enough or left quickly; go back with them first and nothing happens. With
+`touchpad_natural_scroll` three fingers to the left go on to the next one, without it to the right. It
+stops at workspaces 1 and 9. `three_finger_tag_swipe = false` turns it off.
+
+All other gestures are the program's under the pointer: pinch with two fingers to zoom in a browser or
+an image viewer.
 
 ### Moving and resizing with the mouse
 
@@ -325,6 +438,11 @@ Hold `Super` and drag anywhere in a window.
 | :-- | :-- | :-- |
 | Floating window | Moves it. It sticks to the edges of the screen and the bar. Let go with the pointer on the tabs of a group, it becomes one of them. | Resizes it at the nearest corner; near the middle of a side, only that side. |
 | Tiled window | Swaps it with the tile you drag it onto. With a group, once you let go; on the tabs of the group it becomes one of them, with all its own if it is a group. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
+
+In the `tree` layout `Super+Ctrl+T` turns the window in use and what is beside it by a quarter: side by side becomes
+one above the other, and after four times all is as before. `Super+Alt` with an arrow chooses on which side of the
+window in use the next one opens; an outline shows the place, and the same arrow again takes it back. It counts for
+one window, also when new windows would otherwise open as tabs or as the master.
 
 In the `tree` layout a dragged window moves only when you let go of it. Near an edge of another
 window it takes that half of it, in the middle the two trade places, at the edge of the screen it
@@ -365,7 +483,7 @@ What does not fit scrolls with the wheel, the arrow keys, `Page Up` and `Page Do
 
 The list comes from the running compositor, so it shows what is in effect: the terminal that
 opens, the launcher set in `[launcher] command`, and `Alt` in place of `Super` in a nested
-session. The shortcuts themselves cannot be changed yet.
+session, and your own shortcuts for layouts, scenes and programs.
 
 ### Power button
 
@@ -390,6 +508,7 @@ With `power_button_menu = false`, and on another virtual terminal, `systemd-logi
 (`HandlePowerKey=` in `logind.conf`). It also does in the moment after a crash of Trellis.
 
 ## After a crash
+
 If the compositor crashes, `trellis-session` starts another one. Terminals come back with what runs in
 them. Programs that can connect again (many Qt 6 programs) stay; others end, as with every Wayland
 desktop. A screen that was locked is locked again, and so is one that was about to lock; Privacy Blackout
@@ -411,13 +530,15 @@ tag = 9                         # 1 to 9
 # floating = true
 # sticky = true                 # on every tag
 # scratchpad = "terminal"       # Super+Shift+Enter shows and hides the slot named "terminal"
-# size = [400, "60%"]           # width, height: pixels, or a part of the screen
+# size = [400, "60%"]           # width, height: pixels, or 1% to 100% of the screen
 # place = "bottom-right"        # or center, top, left, top-left, …, or [x, y] in pixels
 # slot = "master"               # the large tile; "side" for a place beside it
-# share = 2.0                   # twice the space of its neighbours in a row or column
+# share = 2.0                   # twice the space of its neighbours in a row or column, 0.01 to 10
 # tabs = true                   # a tab of the other windows of this rule; false: never a tab
 # output = "HDMI-A-1"           # the screen, by its connector
 ```
+
+`name` is required. A rule with both expressions holds only where both match.
 
 A rule holds when a window opens. After that you move and resize the window as you like. If
 several rules match, the later one wins, setting by setting.
@@ -488,7 +609,8 @@ position = "center"             # "top" or "bottom"
 
 `Super+R` opens `bemenu` with your installed applications from `j4-dmenu-desktop`, most used
 first, in the bar's font and the theme's colours. If either program is missing, it opens a
-simple launcher in the `foot` terminal instead.
+simple launcher in a terminal instead: `$TERMINAL` if that is set, otherwise the first installed of
+`foot`, `kitty`, `alacritty`, `konsole` and `wezterm`.
 
 ## Notifications
 
@@ -522,20 +644,21 @@ Without `tray` in `modules`, the job is left to another bar.
 [privacy]
 blackout_on_screen_lock = true  # Privacy Blackout while the session is locked
 indicator_border_px = 3         # 1 to 16
-idle_lock_timeout_secs = 300    # 0: never lock by itself
+idle_lock_timeout_secs = 300    # 0: never lock by itself; this and the next three: at most 86400
 screen_off_locked_secs = 30     # on the lock screen; 0: never
 screen_off_idle_secs = 0        # unlocked; going dark this way also locks
 screen_off_awake_secs = 600     # while stay-awake is on, 0: never; wakes unlocked
-awake_battery_warn_pct = 15
-awake_battery_release_pct = 10  # stay-awake lets a discharging laptop sleep again
+awake_battery_warn_pct = 15     # stay-awake warns at this charge; 0: never
+awake_battery_release_pct = 10  # stay-awake lets a discharging laptop sleep again; at most the one above, 0: never
 stay_awake_default = "off"      # "idle", "sleep" or "screen"; read at login only
 mask_clipboard_after_blackout = true
 private_windows = []            # more programs that are black in every screenshot, by app_id
-# fingerprint_finger = "right-index-finger"   # for readers that check only one finger
+# fingerprint_finger = "right-index-finger"   # for readers that check only one finger; left- or right-,
+                                # then thumb, index-finger, middle-finger, ring-finger or little-finger
 ```
 
 `mask_clipboard_after_blackout` is a rule for AI clients that read the clipboard. No such client
-exists yet, so it changes nothing you can see.
+exists, so it changes nothing you can see.
 
 Stay-awake has three levels. The cup on the bar, right of the tools, shows what is on, and rests
 cold while nothing is. Click it for the next level: no idle lock, then no sleep either,
@@ -573,12 +696,19 @@ A password manager that is an extension of your browser is part of the browser's
 covered. The bar may show the title of the window you are using, in pictures too. A copy that a password
 manager marks as secret cannot be pasted into the chat panel.
 
+A message that looks as if it had a password, a key or a card number in it is not sent at once: the
+chat panel says so, and `Enter` right after that sends it all the same. Said with the panel closed, it
+waits in the box. It is never used for a web search. A window title that looks like that is left out of
+what the AI is told. This is a guess by the look of the words, not a guarantee: a password in an
+ordinary sentence or inside a command can pass. Messages are not looked at where only the `local`
+provider may answer and its model runs on this computer.
+
 ## Low battery
 
 ```toml
 [power]
 battery_low_pct = 15                    # a warning at or below this; 0: none
-battery_critical_pct = 5                # at or below this, a minute to plug in; 0: never
+battery_critical_pct = 5                # at or below this, a minute to plug in; at most battery_low_pct, 0: never
 battery_critical_action = "hibernate"   # "sleep", "shut_down" or "nothing" (only a warning)
 ```
 
@@ -595,9 +725,9 @@ you are told which. "shut_down" loses what is not saved.
 
 ```toml
 [clipboard]
-# enabled = true           # false: nothing is read or kept, and Super+V only says so
-# entries = 100            # how many copies the list holds, 1 to 500
-# clear_on_lock = false    # true: locking the screen drops the list and the kept copy
+enabled = true             # false: nothing is read or kept, and Super+V only says so
+entries = 100              # how many copies the list holds, 1 to 500
+clear_on_lock = false      # true: locking the screen drops the list and the kept copy
 ```
 
 All three apply at once when the file is saved.
@@ -646,13 +776,12 @@ terminal would get it. The same thing copied again moves to the top.
 - Files that were *cut* come back as *copied*: pasting a kept copy never moves files.
 - After a `trellis-reload` the list is still there.
 - `wl-copy --clear`, or a program that clears the clipboard by itself, as password managers do after
-  some seconds, empties the clipboard and drops that copy from the list; earlier ones stay. Not yet for
+  some seconds, empties the clipboard and drops that copy from the list; earlier ones stay. Not for
   X11 programs: what they clear comes back.
 - It relies on `kernel.yama.ptrace_scope` being 1 or more (the default on Arch). At 0, any of your
   programs can look into the others, and so read the clipboard too.
-- Also at 1, a program of yours that runs outside a sandbox can read what windows show: it can open
-  their shared memory through the compositor's entry in `/proc` (`/proc/<pid>/fd`). That includes the
-  list while it is open, and neither the capture rules nor Privacy Blackout stop it.
+- Programs of yours that run outside a sandbox are trusted. Neither the capture rules nor Privacy
+  Blackout protect what windows show from them, the open list included.
 
 ## Startup programs
 
@@ -713,6 +842,7 @@ master = "com.orcaslicer.OrcaSlicer"       # has the master area; default: the f
 layout = "tile"                            # may be left out
 master_size = 60                           # percent of the screen, 10 to 90; may be left out
 masters = 1                                # windows that share the master area; may be left out
+order = ["com.orcaslicer.OrcaSlicer", "org.gnome.Calculator"]   # of the tiles, whichever opens first; may be left out
 sizes = { "org.gnome.Calculator" = 50 }    # its part of its row or column, 100 is an equal one; may be left out
 
 [[workspace]]
@@ -746,7 +876,11 @@ open = [
 - `with` is a desktop-file id, like those in `apps`. Without it, text, PDF, pictures and office files
   open in your default program, folders in your file manager and pages in your browser. Any other
   file needs `with`, because opening it may run something.
-- `master`, `sizes` and the `tabs` of `groups` name a file or page by its `path` or `page`, as written there.
+- `memory`, in a saved scene, is what the layout remembers, such as the cuts of the tree layout. Its
+  windows are numbers in `order`. Take `memory` out if you change `layout`.
+- `master`, `order`, `sizes` and the `tabs` of `groups` name a file or page by its `path` or `page`, as written there.
+- A program can be on two workspaces, with a window on each. The second opens when the first is there.
+  Two windows of it on one workspace are not told apart.
 - A file that is missing is named, and the rest starts. A file that is open already is not opened
   again if the scene opened it, or if its program was started with it. If you opened it from the
   program's own menu, Trellis cannot know; it is handed to the program once more.
@@ -762,12 +896,13 @@ open = [
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
-| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters, the groups and the sizes of the tiles. Not what runs in a terminal. |
+| `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters, the groups, the order and sizes of the tiles and the shape of a tree. Not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`, earlier ones as `3d-printing.toml.old.1` and so on. |
 | `trellis-scene save --project ~/Projects/lamp Lamp` | A scene for that project: also the files and folders in it that programs were started with, for instance from your file manager. What a scene opened is saved in every case. |
+| `trellis-scene add lamp notes.txt https://example.org` | The scene also opens these files, folders and pages, on the workspace it shows. `--workspace 2` is another one, `--with org.kde.kate` another program than usual. The rest of the file, comments included, stays as it is. |
 
-A file that you opened from a program's own menu cannot be seen from outside. Add it to the scene's
-file under `open`; `trellis-scene save` says which file that is. Files outside the project are left
+A file that you opened from a program's own menu cannot be seen from outside. Add it with
+`trellis-scene add`. Files outside the project are left
 out, and no command line is ever saved.
 
 The launcher (`Super+R`) lists them too, as "Scene: 3D printing". A scene can have a shortcut, by the
@@ -786,6 +921,11 @@ without `"move"` it leaves open windows where they are, without `"tags"` it does
 `show`, and without `"arrange"` it leaves the layouts alone. It cannot make or change scenes, and it
 cannot start one after reading from the web.
 
+The first time, a card asks you: it lists the programs on each workspace. If you allow it, the AI may
+start that scene without asking until the scene or one of its programs changes. If you say no or do
+not answer, the next card is for a single start. A scene that is too long for the card, or has
+accents or symbols in its names, only you can start.
+
 - Programs are named by their desktop-file id, the file's name in `/usr/share/applications` without
   `.desktop`. Commands are not accepted.
 - What is open already is moved to its workspace, not opened again. Nothing is closed.
@@ -802,7 +942,7 @@ cannot start one after reading from the web.
 
 ```toml
 [ai]
-providers = ["claude", "gemini", "local"]    # tried in this order
+providers = ["claude", "local"]  # tried in this order; "gemini" only if you add it
 idle_minutes = 30               # then the next question starts a new conversation; 0 = never
 
 [ai.claude]
@@ -818,13 +958,14 @@ endpoint = "http://127.0.0.1:8080"   # an OpenAI-compatible server, plain HTTP
 max_tool_rounds = 8             # 1 to 32
 
 [ai.actions]
-allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "brightness", "conjure"]
+allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "brightness", "conjure", "system"]
 ```
 
 - **Providers.** `claude` runs the Claude Code program (`claude`), `gemini` the Antigravity
   program (`agy`), and `local` talks to a server you start yourself, such as llama.cpp's
   `llama-server`. The next one is tried only if one is not installed, not running, signed out or
-  out of quota before it has said anything. If you want nothing sent to a cloud service, use
+  out of quota before it has said anything. Nobody else is asked: a question for Claude goes to
+  Google only if you put `gemini` in the list yourself. If you want nothing sent to a cloud service, use
   `providers = ["local"]` with an endpoint on this computer.
 - **A new conversation after a break.** After `idle_minutes` (at most 1440) without a question or
   an answer, the next question starts a new conversation. The time counts sleep, and goes on
@@ -845,9 +986,32 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
     (the panel does every hour, once it has been opened). Nothing of it goes to a provider unless
     you go on with it. Claude Code and `agy` keep transcripts of their own by their own rules, and
     deleting Trellis's files does not delete those.
-- **Actions** in the list run without asking you. `allow = []` makes the AI read-only. `close`
+- **Actions** in the list run without asking you, except some of `open` and all of `system` and
+  `terminal`, which show you a card. `allow = []` makes the AI read-only. `close`
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
+- **How busy the computer is.** `system` lets the AI ask why the computer is slow. Trellis reads
+  the figures (processor, memory, disk, how long programs wait), the list of the busiest and
+  hanging programs, or the last times at which programs were held up and which were busy then
+  (kept in memory only, and not in Privacy Blackout), and a card shows you the exact text. The AI gets it only if you agree: to
+  programs each time, to the figures once or for the rest of the chat. What a cloud provider's AI
+  is told leaves your computer. The list has the programs' names and no command lines, folders or
+  window titles. It leaves out password managers, and programs in `[privacy] private_windows`
+  whose process is named like the last part of the `app_id`.
+- **What the computer is made of.** `system` also lets the AI ask for the model, the system, the
+  disks, sound and USB devices by model, how many screens and at which sockets, whether there is a
+  camera, the battery, and whether the internet can be reached and the network, Wi-Fi,
+  Bluetooth and a VPN are on. You read it on a card each time. Names of networks, addresses, serial
+  numbers and your Bluetooth devices are not read.
+- **Ending a program that hangs.** With `system` the AI may also ask to end one process, if it was
+  in the last list of programs you let it have in this conversation. A card shows its name,
+  number, file, age and memory, every time, and only a click or a key answers it. Trellis asks the
+  program to end; if it is still there after five seconds, a second card asks about force. Never
+  ended are programs of other users, password managers, parts of Trellis, what the session needs
+  (systemd's `session.slice`, sound, the display), what holds your terminals, the AI itself, and
+  programs that let nobody look into them, such as the sandboxed tabs of a browser.
+- **Widgets that show running programs** are left out of every screenshot and recording, yours
+  too, and have no picture in the drawer. The AI is not told whether such a widget works.
 - **Documents and folders.** `open` lets the AI open a document of yours in its default
   application, and a folder in a terminal, file manager or picture viewer. It asks with a card in
   the chat panel:
@@ -1042,8 +1206,7 @@ edit one and it changes when you save, add one and it appears, delete one and it
 `Super+Shift+W` (or `trellis-shell --toggle-widgets`) hides the widgets that are on the screen; the
 next press shows them again. It only hides: what is in your tools and what is on the screen stay as
 they are, hidden widgets run nothing, and one that is conjured or shown meanwhile appears. They stay
-hidden across `trellis-reload`, and are back after you log in again. Like all of Trellis' keys this
-one cannot be changed yet.
+hidden across `trellis-reload`, and are back after you log in again.
 
 `Super+Ctrl+D` shows the desktop. Pressed and let go of, it takes every window of the screen out
 of view, so that the widgets can be seen and used, and the next press brings the windows back,
@@ -1065,17 +1228,10 @@ A widget that is off the screen runs only while you look at it in the drawer. A 
 script leaves the time and the text with `alert_at`, and the widget process shows the notification
 without running the script, at most a minute late after the computer slept. During Privacy Blackout
 and behind the lock screen it waits, and then says when it was due. A widget that shows its own
-"done" but does not call `alert_at` says nothing while it is out of sight; that includes copies of
-the ready-made "Focus" that you kept before it had this. A temporary widget stays until its
+"done" but does not call `alert_at` says nothing while it is out of sight. A temporary widget stays until its
 timer has been told; closing it drops the timer. If the notification cannot be shown (`notify-send`
 is missing or fails), it is tried again after 5 seconds, 30 seconds and 2 minutes; then the widget's
 card in the drawer says that the timer ended, until you press "OK, I have seen it".
-
-Going back to a version of Trellis from before the drawer listed widgets (up to commit `ac46b20`)
-needs no step: it reads the same archive. It does not know "in my tools but off the screen", so
-kept widgets all appear on the screen, those past the 32nd are listed as closed, and deleted ones
-are listed as closed too. Nothing is lost at once, but while it runs it only keeps the 100
-most recently closed widgets and does not spare the ones that were in your tools.
 
 ## How the AI answers
 
@@ -1215,10 +1371,12 @@ A panel you start yourself with `trellis-shell --chat` closes the microphone on 
 Blackout too, but cannot be sure when they are over. Press Esc and open it again to go on. It does
 not react to `Super+Ctrl+Space`.
 
-Only the text goes to the AI. Install the engine and a model once:
+Only the text goes to the AI. Install the engine, whisper.cpp, and a model once. The engine is the
+program `whisper-cli`; if your distribution has no package for it, build it from
+[its source](https://github.com/ggml-org/whisper.cpp).
 
 ```sh
-sudo pacman -S whisper-cpp
+sudo pacman -S whisper-cpp    # Arch Linux
 trellis-voice-setup           # downloads the model (60 MB) and checks it
 trellis-voice-setup --check   # optional: read five sentences aloud and compare; each recording is
                               # in a private file in memory until it was recognised
@@ -1231,7 +1389,7 @@ engine_command = ["whisper-cli"]
 model = "~/.local/share/trellis/whisper/ggml-base.en-q5_1.bin"
 threads = 3                     # 1 to 8
 language = "en"                 # or "auto", with a model that is not ".en"
-words = ["Trellis", "btop", "conjure"]   # names to expect, spelled as they should appear
+words = ["Trellis", "btop", "conjure"]   # names to expect, spelled as they should appear; at most 50
 review = false                  # true: look at the text, then press Enter
 ```
 
@@ -1292,7 +1450,7 @@ disallowed_tools = [
     "Bash(rm -rf /:*)",
     "Bash(rm -rf ~:*)",
 ]
-timeout_minutes = 45
+timeout_minutes = 45            # for one batch of notes, 1 or more
 notify = true
 picture_projects = []           # projects whose notes are sent with a picture of the window
 read_paths = []                 # read-only folders in your home that a build needs
@@ -1338,24 +1496,13 @@ You can still print it yourself.
 
 ## Dark or light programs
 
-Trellis has no switch of its own yet; programs follow the desktop settings they know.
+Trellis has no switch of its own; programs follow the desktop settings they know.
 
 - **GTK programs and browsers** ask the portal, which reads
   `gsettings set org.gnome.desktop.interface color-scheme prefer-dark` (or `prefer-light`).
 - **Qt programs** follow the look chosen in KDE's settings if its theme plugin (package
   `plasma-integration`) is installed: `trellis-session` then sets `QT_QPA_PLATFORMTHEME=kde`. A value
   that is already set stays, for example `qt6ct`.
-
-## Keys without an effect
-
-These keys are accepted, but nothing uses them yet:
-
-| Key | Today |
-| :-- | :-- |
-| `input.xkb_layout` | The keyboard layout comes from the `XKB_DEFAULT_*` environment variables, else US. Trellis's own key bindings always use US key positions. |
-| `input.three_finger_tag_swipe` | There are no touchpad gestures. |
-| `tiling.focus_policy` | Use `input.focus_follows_mouse`. |
-| `tiling.warp_pointer` | The pointer never moves by itself. |
 
 ## Diagnostics
 

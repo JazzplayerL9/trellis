@@ -59,6 +59,7 @@ use trellis_proto::Rect;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, DRAWER_NAMESPACE};
 use trellis_proto::conjure::WIDGET_NAMESPACE;
 
+use super::private_windows::is_private_widget;
 use super::{CapturedShmBuffer, FloatingShmPlacement, HeadlessWaylandState};
 use crate::layer_geometry::{
     LayerAnchor, LayerMargins, LayerRequest, LayerZone, bounds_for, configure_size,
@@ -89,7 +90,12 @@ pub(super) fn is_trellis_bar(surface: &LayerSurface) -> bool {
 
 /// Whether `surface` says it is Trellis's own bar or one of its widgets.
 pub(super) fn is_own_surface(surface: &LayerSurface) -> bool {
-    is_trellis_bar(surface) || has_namespace(surface, WIDGET_NAMESPACE)
+    is_trellis_bar(surface) || is_widget(surface)
+}
+
+/// Whether `surface` is a desktop widget.
+pub(super) fn is_widget(surface: &LayerSurface) -> bool {
+    has_namespace(surface, WIDGET_NAMESPACE) || is_private_widget(surface)
 }
 
 /// Whether `surface` was created with `namespace`.
@@ -313,7 +319,7 @@ impl HeadlessWaylandState {
         };
         let menu = self.exclusive_keyboard_layer();
         let raised = |ls: &LayerSurface, layer: Layer| match layer {
-            _ if has_namespace(ls, WIDGET_NAMESPACE) => 0_u8,
+            _ if is_widget(ls) => 0_u8,
             Layer::Overlay if menu.as_ref() == Some(ls.wl_surface()) => 3,
             Layer::Overlay if has_namespace(ls, CHAT_PANEL_NAMESPACE) => 2,
             _ => 1,

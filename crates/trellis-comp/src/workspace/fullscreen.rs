@@ -120,6 +120,17 @@ impl CompositorCore {
         self.is_fullscreen(id)
     }
 
+    /// Window `id` covered its screen before the reload and does so again, on a tag out of view as
+    /// soon as that is looked at.
+    pub(crate) fn restore_fullscreen(&mut self, id: u64) {
+        if self.set_fullscreen(id, true)
+            && let Some(win) = self.windows.get(&id)
+            && let Some(out) = self.outputs.get_mut(&win.output)
+        {
+            out.last_focused_by_tag.insert(win.tags.bits(), id);
+        }
+    }
+
     /// Window `id` has something to show now. Returns whether that ended a fullscreen.
     pub(crate) fn window_drew(&mut self, id: u64) -> bool {
         let Some(win) = self.windows.get_mut(&id).filter(|win| !win.has_drawn) else {

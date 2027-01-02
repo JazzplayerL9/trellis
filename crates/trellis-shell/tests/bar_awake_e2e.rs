@@ -17,6 +17,7 @@ use trellis_comp::headless_render::Framebuffer;
 use trellis_comp::scroll::{Scroll, ScrollStep};
 use trellis_comp::stay_awake::{HeldInhibitor, InhibitGuard, ThreadedSleepBlocker};
 use trellis_proto::config::{BarStyle, RgbaColor};
+use trellis_proto::night_light::{NightCommand, NightMeans, NightMode};
 use trellis_proto::stay_awake::{AwakeCommand, AwakeStatus, StayAwakeLevel};
 use trellis_proto::{StateSnapshot, TrellisConfig};
 use trellis_shell::bar_loop::{BarOptions, ServiceBus, run_bar};
@@ -113,6 +114,7 @@ fn spans(text: &TextRenderer) -> TestResult<[(u32, u32); 2]> {
         height,
         scale: 1,
         stay_awake: None,
+        night: None,
         tray: &[],
         notify: None,
         hover: None,
@@ -377,6 +379,47 @@ fn clicks_go_round_and_the_cup_follows() -> TestResult {
     )?;
     assert_eq!(desk.status()?.level, StayAwakeLevel::Idle, "one step only");
     Ok(())
+}
+
+#[test]
+fn the_moon_shows_the_night_light_and_a_click_switches_it() -> TestResult {
+    let desk = Desk::start("moon", true)?;
+    // No moon while there is no screen to colour. It comes to the left of the cup.
+    desk.comp(|c| c.enable_night_light(&desk.dir, NightMeans::Gamma))?;
+    let mode = |d: &Desk| d.comp(|c| c.state().night_light_mode());
+    assert_eq!(mode(&desk)?, NightMode::Off);
+    let left_of_cup = |d: &Desk| -> TestResult<Vec<(u8, u8, u8)>> {
+        let to = d.span.0;
+        d.comp(|c| {
+            let buffer = c.state().latest_layer_shm_buffer();
+            let buffer = buffer.filter(|b| b.height == 28);
+            let all = buffer.iter().flat_map(|b| {
+                let places = (0..b.height).flat_map(|y| (to - 30..to).map(move |x| (x, y)));
+                places.filter_map(|(x, y)| b.get_pixel(x, y))
+            });
+            all.map(|p| (p.r, p.g, p.b)).collect()
+        })
+    };
+    let accent = theme().accent;
+    let lit = |d: &Desk| {
+        let ink = (accent.r(), accent.g(), accent.b());
+        Ok(left_of_cup(d)?.iter().filter(|p| **p == ink).count() > 4)
+    };
+    desk.comp(|c| c.handle_pointer_absolute(f64::from(desk.span.0) - 10.0, 14.0))??;
+    let unlit = left_of_cup(&desk)?;
+    desk.until("the moon", |d| Ok(left_of_cup(d)? != unlit || lit(d)?))?;
+    desk.click(LEFT)?;
+    desk.until("the click to switch it on", |d| {
+        Ok(mode(d)? == NightMode::Schedule)
+    })?;
+
+    // The bar follows the keyboard, and the next click goes on from there.
+    desk.comp(|c| c.state_mut().apply_night_light(NightCommand::Warm))?;
+    desk.until("the full moon", lit)?;
+    desk.click(RIGHT)?;
+    desk.click(LEFT)?;
+    desk.until("the click to end it", |d| Ok(mode(d)? == NightMode::Off))?;
+    desk.until("the moon to go dark", |d| Ok(!lit(d)?))
 }
 
 #[test]

@@ -21,10 +21,12 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
+use trellis_layout::Memory;
+use trellis_proto::LayoutId;
 use trellis_proto::desktop_apps::InstalledApp;
 use trellis_proto::scene::{Scene, SceneGroup, SceneItem, SceneWorkspace, TERMINAL};
 
-use super::short;
+use super::{memory, short};
 use crate::tags::TagMask;
 use crate::workspace::{SavedTab, TagLayoutState};
 
@@ -45,6 +47,15 @@ pub(super) struct Open {
     pub share: f32,
     /// Which tab of a group it is.
     pub tab: Option<SavedTab>,
+    /// The window itself.
+    pub id: u64,
+}
+
+/// How the workspaces are arranged now.
+pub(super) struct Now<'a> {
+    pub arrangement_of: &'a dyn Fn(TagMask) -> Option<TagLayoutState>,
+    /// What a layout remembers of the windows there.
+    pub memory_of: &'a dyn Fn(TagMask, LayoutId) -> Option<Memory>,
 }
 
 /// The tabs found so far on one workspace, and what a scene calls them.
@@ -117,17 +128,7 @@ pub(super) struct Making<'a> {
 impl Making<'_> {
     /// `path` as the scene's file has it, or `None` if it cannot be written there.
     fn text_of(&self, path: &Path) -> Option<String> {
-        let inside = self
-            .project
-            .and_then(|project| path.strip_prefix(project).ok());
-        let inside = inside.map(|rest| match rest.to_str() {
-            Some("") => Some("."),
-            // The home folder stands for that.
-            text => text.filter(|text| !text.starts_with('~')),
-        });
-        let text = inside.flatten().map(str::to_owned);
-        text.or_else(|| whole_text(path, self.home))
-            .filter(|text| !text.chars().any(char::is_control))
+        text_in(self.project, self.home, path)
     }
 
     /// The application of a window, and the scene's entries for what is open in it.
@@ -168,12 +169,30 @@ impl Making<'_> {
     }
 }
 
+/// Workspace `number` of a scene, with nothing on it.
+const fn empty(number: u8) -> SceneWorkspace {
+    SceneWorkspace {
+        number,
+        layout: None,
+        master_size: None,
+        masters: None,
+        apps: Vec::new(),
+        terminals: Vec::new(),
+        master: None,
+        sizes: BTreeMap::new(),
+        open: Vec::new(),
+        groups: Vec::new(),
+        order: Vec::new(),
+        memory: BTreeMap::new(),
+    }
+}
+
 /// The scene that has `open`, and what could not be saved, in words.
 pub(super) fn scene_of(
     name: &str,
     open: &[Open],
     show: Option<u8>,
-    arrangement_of: impl Fn(TagMask) -> Option<TagLayoutState>,
+    now: &Now<'_>,
     making: &Making<'_>,
 ) -> (Scene, Vec<String>) {
     let mut workspaces: Vec<SceneWorkspace> = Vec::new();
@@ -182,18 +201,8 @@ pub(super) fn scene_of(
         let Some(tags) = TagMask::from_tag(number) else {
             continue;
         };
-        let mut place = SceneWorkspace {
-            number,
-            layout: None,
-            master_size: None,
-            masters: None,
-            apps: Vec::new(),
-            terminals: Vec::new(),
-            master: None,
-            sizes: BTreeMap::new(),
-            open: Vec::new(),
-            groups: Vec::new(),
-        };
+        let mut place = empty(number);
+        let mut ordered = Vec::new();
         let mut grouped = Tabs::default();
         // A window on several workspaces belongs to the first.
         for window in open.iter().filter(|w| first_tag(w.tag_mask) == Some(tags)) {
@@ -203,6 +212,7 @@ pub(super) fn scene_of(
                     let folder = making.text_of(folder).unwrap_or_else(|| "~".to_owned());
                     place.terminals.push(folder.clone());
                     grouped.note(window, &folder);
+                    ordered.push((window.id, folder.clone()));
                     (TERMINAL.to_owned(), folder)
                 }
                 What::App {
@@ -226,20 +236,15 @@ pub(super) fn scene_of(
                         };
                         place.open.extend(new);
                         grouped.note(window, &text);
+                        ordered.push((window.id, text.clone()));
                         note(&mut place, window, text.clone(), text);
                         continue;
                     }
                     let known = |place: &SceneWorkspace| place.apps.contains(&app.id);
-                    if workspaces.iter().any(known) {
-                        problems.push(format!(
-                            "only one window of {} can have a workspace",
-                            short(&app.name)
-                        ));
-                        continue;
-                    }
                     if !known(&place) {
                         place.apps.push(app.id.clone());
                         grouped.note(window, &app.id);
+                        ordered.push((window.id, app.id.clone()));
                     }
                     (app.id.clone(), app.id.clone())
                 }
@@ -250,10 +255,17 @@ pub(super) fn scene_of(
             continue;
         }
         place.groups = grouped.groups();
-        if let Some(now) = arrangement_of(tags) {
-            place.layout = Some(now.layout);
-            place.master_size = percent(now.mfact);
-            place.masters = Some(now.nmaster).filter(|count| (1..=16).contains(count));
+        let (ids, names): (Vec<u64>, Vec<String>) = ordered.into_iter().unzip();
+        if let Some(arranged) = (now.arrangement_of)(tags) {
+            place.layout = Some(arranged.layout);
+            place.master_size = percent(arranged.mfact);
+            place.masters = Some(arranged.nmaster).filter(|count| (1..=16).contains(count));
+            let memory = (now.memory_of)(tags, arranged.layout).filter(|_| ids.len() > 1);
+            let memory = memory.and_then(|memory| memory::to_scene(&memory, &ids));
+            place.memory = memory.unwrap_or_default();
+        }
+        if names.len() > 1 {
+            place.order = names;
         }
         workspaces.push(place);
     }
@@ -325,6 +337,19 @@ fn app_of<'a>(apps: &'a [InstalledApp], app_id: &str, program: &str) -> Option<&
             let mut all = apps.iter().filter(runs);
             all.next().filter(|_| all.next().is_none())
         })
+}
+
+/// `path` as the file of a scene for `project` has it, or `None` if it cannot be written there.
+pub(super) fn text_in(project: Option<&Path>, home: &Path, path: &Path) -> Option<String> {
+    let inside = project.and_then(|project| path.strip_prefix(project).ok());
+    let inside = inside.map(|rest| match rest.to_str() {
+        Some("") => Some("."),
+        // The home folder stands for that.
+        text => text.filter(|text| !text.starts_with('~')),
+    });
+    let text = inside.flatten().map(str::to_owned);
+    text.or_else(|| whole_text(path, home))
+        .filter(|text| !text.chars().any(char::is_control))
 }
 
 /// `path` from the home folder or from the root.
@@ -428,9 +453,12 @@ pub(super) fn write(dir: &Path, id: &str, scene: &Scene, replace: bool) -> Resul
 mod tests {
     use trellis_test_support::scratch::ScratchDir;
 
-    use trellis_proto::LayoutId;
-
     use super::*;
+
+    const NOTHING: Now<'_> = Now {
+        arrangement_of: &|_| None,
+        memory_of: &|_, _| None,
+    };
 
     fn app(id: &str, class: Option<&str>, program: &str) -> InstalledApp {
         InstalledApp {
@@ -439,6 +467,7 @@ mod tests {
             description: String::new(),
             argv: vec![program.to_owned()],
             terminal: false,
+            is_terminal: false,
             window_class: class.map(str::to_owned),
         }
     }
@@ -455,6 +484,7 @@ mod tests {
             floating: false,
             share: 1.0,
             tab: None,
+            id: 0,
         }
     }
 
@@ -465,6 +495,7 @@ mod tests {
             floating: false,
             share: 1.456,
             tab: None,
+            id: 0,
         }
     }
 
@@ -504,25 +535,26 @@ mod tests {
             project: None,
             can_open: &|_, _| true,
         };
-        let (scene, problems) = scene_of(" Work ", &open, Some(2), arranged, &making);
+        let now = Now {
+            arrangement_of: &arranged,
+            memory_of: &|_, _| None,
+        };
+        let (scene, problems) = scene_of(" Work ", &open, Some(2), &now, &making);
         scene.validate()?;
         let expected = Scene::parse(
             "name = \"Work\"\nshow = 2\n\
              [[workspace]]\nnumber = 1\napps = [\"org.slicer\"]\nterminals = [\"~/work\"]\n\
+             order = [\"org.slicer\", \"~/work\"]\n\
              master = \"terminal\"\nsizes = { \"~/work\" = 146 }\n\
              [[workspace]]\nnumber = 2\napps = [\"web\"]\nmaster = \"web\"\n\
              layout = \"monocle\"\nmaster_size = 65\nmasters = 2\n\
              [[workspace]]\nnumber = 4\napps = [\"cad\"]\nterminals = [\"~\", \"/srv\"]\n\
-             master = \"cad\"\nsizes = { \"~\" = 146, \"/srv\" = 146 }\n",
+             order = [\"cad\", \"~\", \"/srv\"]\n\
+             master = \"cad\"\nsizes = { \"~\" = 146, \"/srv\" = 146 }\n\
+             [[workspace]]\nnumber = 5\napps = [\"web\"]\nmaster = \"web\"\n",
         )?;
         assert_eq!(scene, expected);
-        assert_eq!(
-            problems,
-            [
-                "unknown is not in the list of programs",
-                "only one window of web can have a workspace"
-            ]
-        );
+        assert_eq!(problems, ["unknown is not in the list of programs"]);
         Ok(())
     }
 
@@ -556,11 +588,12 @@ mod tests {
             project: None,
             can_open: &|_, _| true,
         };
-        let (scene, _) = scene_of("Tabs", &open, None, |_| None, &making);
+        let (scene, _) = scene_of("Tabs", &open, None, &NOTHING, &making);
         scene.validate()?;
         let expected = Scene::parse(
             "name = \"Tabs\"\n[[workspace]]\nnumber = 1\napps = [\"web\", \"cad\"]\n\
-             terminals = [\"~\", \"~\"]\nmaster = \"terminal\"\n\
+             terminals = [\"~\", \"~\"]\n\
+             order = [\"~\", \"web\", \"~\", \"cad\"]\nmaster = \"terminal\"\n\
              groups = [{ tabs = [\"~\", \"web\", \"~\"], shown = \"web\" }]\n",
         )?;
         assert_eq!(scene, expected);
@@ -605,13 +638,14 @@ mod tests {
             project: Some(Path::new(lamp)),
             can_open: &|id, _| id != "game",
         };
-        let (scene, problems) = scene_of("Lamp", &open, None, |_| None, &making);
+        let (scene, problems) = scene_of("Lamp", &open, None, &NOTHING, &making);
         scene.validate()?;
         let expected = Scene::parse(
             "name = \"Lamp\"\nproject = \"~/lamp\"\n\
              [[workspace]]\nnumber = 1\nmaster = \"a b.3mf\"\nsizes = { \"a b.3mf\" = 150 }\n\
              open = [{ path = \"a b.3mf\", with = \"slicer\" }, { path = \".\", with = \"slicer\" }]\n\
-             [[workspace]]\nnumber = 2\nmaster = \"https://a.b/c\"\napps = [\"game\"]\n\
+             [[workspace]]\nnumber = 2\n\
+             order = [\"https://a.b/c\", \"/srv/x.md\", \"game\", \".\", \"~/lamp/~x\"]\nmaster = \"https://a.b/c\"\napps = [\"game\"]\n\
              terminals = [\".\", \"~/lamp/~x\"]\nsizes = { \".\" = 146, \"~/lamp/~x\" = 146 }\n\
              open = [{ page = \"https://a.b/c\", with = \"web\" }, { path = \"/srv/x.md\", with = \"notes\" }]\n",
         )?;

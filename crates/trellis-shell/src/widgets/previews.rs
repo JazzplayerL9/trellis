@@ -50,8 +50,11 @@ impl Default for Previews {
 
 impl Previews {
     /// The picture of `item`, drawn anew only if it looks different; `None` until its script
-    /// has run.
+    /// has run, and for one that no picture of the screen may show ([`Item::reads_programs`]).
     pub fn of(&mut self, item: &Item, look: &Look, look_version: u64) -> Option<&Picture> {
+        if item.reads_programs() {
+            return None;
+        }
         let id = item.widget.id;
         let card = Card::at_rest(&item.widget.title, item.contents.clone()?, item.width);
         let look_id = (look_version, look.scale);

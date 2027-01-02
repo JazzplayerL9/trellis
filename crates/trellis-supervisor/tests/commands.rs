@@ -29,15 +29,21 @@ use trellis_proto::{
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::action_limits::LAUNCHES_WINDOW;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
-use trellis_supervisor::confirm::{MAX_OFFERS, WEB_READ_FILE};
+use trellis_supervisor::confirm::{ConfirmDesk, MAX_OFFERS, WEB_READ_FILE};
 use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::RoleVerifier;
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
-use trellis_supervisor::web::WebDesk;
 
 #[path = "commands/workshop_calls.rs"]
 mod workshop_calls;
 
+#[path = "commands/system_reports.rs"]
+mod system_reports;
+
+#[path = "commands/ending.rs"]
+mod ending;
+#[path = "commands/scenes.rs"]
+mod scenes;
 #[path = "commands/web_lookup.rs"]
 mod web_lookup;
 
@@ -113,6 +119,7 @@ struct Session {
     dir: PathBuf,
     socket: PathBuf,
     broker: SupervisorBroker,
+    desk: ConfirmDesk,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -138,9 +145,14 @@ impl Session {
 
     /// For documents: only a few may be opened in half a minute, so each request comes one later.
     fn documents(name: &str, lifetime: Duration) -> Result<Self, AnyError> {
+        Self::unhurried(name, OPEN, lifetime)
+    }
+
+    /// Each request comes so much later that none is too soon after the last.
+    fn unhurried(name: &str, config: &str, lifetime: Duration) -> Result<Self, AnyError> {
         let (start, requests) = (Instant::now(), AtomicU32::new(0));
         let clock = move || start + LAUNCHES_WINDOW * requests.fetch_add(1, Ordering::Relaxed);
-        Self::start_at(name, OPEN, lifetime, clock)
+        Self::start_at(name, config, lifetime, clock)
     }
 
     fn start_at(
@@ -149,7 +161,7 @@ impl Session {
         lifetime: Duration,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> Result<Self, AnyError> {
-        Self::start_with(name, config, lifetime, clock, None)
+        Self::start_with(name, config, lifetime, clock, |broker| broker)
     }
 
     fn start_with(
@@ -157,32 +169,34 @@ impl Session {
         config: &str,
         lifetime: Duration,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
-        web: Option<WebDesk>,
+        with: impl FnOnce(SupervisorBroker) -> SupervisorBroker,
     ) -> Result<Self, AnyError> {
         let dir =
             std::env::temp_dir().join(format!("trellis-supcmd-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         in_conversation(&dir, 1)?;
         let socket = dir.join("run/supervisor.sock");
-        let mut broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(config)?)
+        let mut kept = None;
+        let broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(config)?)
             .with_actions(
                 ActionDesk::with_log(ActionLog::new(dir.join("audit")))
                     .with_clock(clock)
                     .with_app_dirs(vec![dir.join("home/apps"), dir.join("system")])
                     .with_home(Some(dir.join("home")))
                     .with_confirm(|desk| {
-                        desk.with_dir(Some("/home/me".to_owned()))
+                        let desk = desk
+                            .with_dir(Some("/home/me".to_owned()))
                             .with_consent(Consent::new(dir.join("consent")))
                             .with_web_mark(
                                 Some(dir.join("consent").join(WEB_READ_FILE)),
                                 Some(dir.join("ai")),
                             )
-                            .with_lifetime(lifetime)
+                            .with_lifetime(lifetime);
+                        kept = Some(desk.clone());
+                        desk
                     }),
             );
-        if let Some(web) = web {
-            broker = broker.with_web(web);
-        }
+        let broker = with(broker);
         let me = std::env::current_exe()?;
         let verifier = RoleVerifier::with_exe_policy(move |_, exe| exe == me);
         let serving = serve_with_verifier(
@@ -198,6 +212,7 @@ impl Session {
             dir,
             socket,
             broker,
+            desk: kept.ok_or("no desk")?,
             task,
         })
     }
@@ -287,9 +302,7 @@ fn answer(offer: &Offer, approve: bool) -> IpcRequest {
 fn text(offer: &mut Offer) -> std::io::Result<&mut TerminalCommand> {
     match &mut offer.what {
         Proposal::TerminalCommand(what) => Ok(what),
-        Proposal::OpenDocument(_) | Proposal::WorkshopCall(_) => {
-            Err(std::io::Error::other("not a command"))
-        }
+        _ => Err(std::io::Error::other("not a command")),
     }
 }
 
@@ -357,6 +370,7 @@ async fn an_approved_command_runs_once_and_is_logged() -> TestResult {
             summary: "Running.".to_owned(),
             undo: None,
             document: None,
+            scene: None,
         }),
     })
     .await?;
@@ -725,6 +739,7 @@ async fn nothing_else_is_done_while_a_command_waits() -> TestResult {
             summary: "Set.".to_owned(),
             undo: Some(DesktopAction::SetVolume { percent: 50 }),
             document: None,
+            scene: None,
         }),
     })
     .await?;
@@ -800,6 +815,7 @@ async fn an_expired_command_is_the_last_one_for_its_question() -> TestResult {
 }
 
 const OPEN: &str = "[ai.actions]\nallow = [\"open\"]\n";
+const LAUNCH: &str = "[ai.actions]\nallow = [\"launch\"]\n";
 
 fn document(name: &str, risk: DocumentRisk) -> Document {
     Document {
@@ -853,6 +869,7 @@ impl Client {
                 summary: "Opened it.".to_owned(),
                 undo: None,
                 document: Some(Box::new(document)),
+                scene: None,
             }),
         })
         .await?;

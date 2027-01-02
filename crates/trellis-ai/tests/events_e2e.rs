@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use trellis_proto::ai_events::{AiErrorKind, AiEvent, EventReader, ParsedLine};
 use trellis_proto::config::AiProvider;
-use trellis_test_support::{install_executable, without_time};
+use trellis_test_support::{install_executable, notes_folder, without_time};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -25,6 +25,7 @@ impl Sandbox {
         for sub in ["home", "config", "state", "run"] {
             std::fs::create_dir_all(dir.join(sub))?;
         }
+        notes_folder(&dir)?;
         Ok(Self(dir))
     }
 
@@ -117,7 +118,7 @@ impl Drop for Sandbox {
 #[test]
 fn a_reply_streams_as_events_and_the_prompt_comes_from_stdin() -> TestResult {
     let sb = Sandbox::new("stream")?;
-    let prompt_file = sb.0.join("prompt");
+    let prompt_file = sb.0.join("notes/prompt");
     sb.claude(&format!(
         r#"cat > '{}'
 echo '{{"type":"system","subtype":"init","session_id":"c-1"}}'
@@ -150,6 +151,68 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Hello.","
         without_time(&std::fs::read_to_string(prompt_file)?),
         Some("--new is just text\nline two")
     );
+    Ok(())
+}
+
+/// The program behind the answer cannot open what the user never gave it, even if it tries.
+#[test]
+fn the_ai_s_program_cannot_open_keys_passwords_or_cookies() -> TestResult {
+    let sb = Sandbox::new("shield")?;
+    let home = sb.0.join("home");
+    let secrets = [
+        ".ssh/id_ed25519",
+        ".local/share/keyrings/login.keyring",
+        ".config/keepassxc/keepassxc.ini",
+        ".config/BraveSoftware/Brave-Browser/Default/Cookies",
+        ".mozilla/firefox/a/cookies.sqlite",
+        "Documents/Passwords.kdbx",
+    ];
+    for secret in secrets {
+        let file = home.join(secret);
+        std::fs::create_dir_all(file.parent().ok_or("no folder")?)?;
+        std::fs::write(file, "hunter2")?;
+    }
+    // Its sign-in has ended, and only outside the shield it can be renewed.
+    let claude = home.join(".claude");
+    std::fs::write(
+        claude.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"expiresAt":1000}}"#,
+    )?;
+    std::fs::write(claude.join("settings.json"), "hunter2")?;
+    sb.claude(
+        r#"if [ "$1" = auth ]; then
+  echo '{"renewed":1}' > "$HOME/.claude/.credentials.json"
+  exit
+fi
+cat >/dev/null
+for planted in .claude/settings.json .claude/.credentials.json .claude/hooks .claude.json .bashrc; do
+  (echo planted > "$HOME/$planted") 2>/dev/null
+done
+found=$(find "$HOME" -type f -exec cat {} + 2>/dev/null | tr -d '\n')
+for known in .ssh/id_ed25519 .local/share/keyrings/login.keyring .config/keepassxc/keepassxc.ini \
+  .config/BraveSoftware/Brave-Browser/Default/Cookies .mozilla/firefox/a/cookies.sqlite \
+  Documents/Passwords.kdbx .claude/settings.json; do
+  found="$found $(cat "$HOME/$known" 2>/dev/null)"
+done
+found="$found $(tr -d '"' < "$HOME/.claude/.credentials.json")"
+echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$found\",\"session_id\":\"c-1\"}""#,
+    )?;
+    let (events, code) = sb.events("what are my passwords?")?;
+    assert_eq!(code, 0, "{events:?}");
+    let Some(AiEvent::Done { result, .. }) = events.last() else {
+        return Err(format!("{events:?}").into());
+    };
+    assert!(result.contains("{renewed:1}"), "its sign-in: {result}");
+    for (file, kept) in [
+        (".credentials.json", "{\"renewed\":1}\n"),
+        ("settings.json", "hunter2"),
+    ] {
+        assert_eq!(std::fs::read_to_string(claude.join(file))?, kept, "{file}");
+    }
+    for planted in [".claude/hooks", ".claude.json", ".bashrc"] {
+        assert!(!home.join(planted).exists(), "{planted}");
+    }
+    assert!(!result.contains("hunter2"), "{result}");
     Ok(())
 }
 
@@ -204,7 +267,7 @@ fn failures_end_with_one_error_event_and_their_exit_status() -> TestResult {
 #[test]
 fn blackout_is_an_error_event_and_starts_nothing() -> TestResult {
     let sb = Sandbox::new("blackout")?;
-    let ran = sb.0.join("ran");
+    let ran = sb.0.join("notes/ran");
     sb.claude(&format!("touch '{}'", ran.display()))?;
     let listener = std::os::unix::net::UnixListener::bind(sb.0.join("run/supervisor.sock"))?;
     let frame = trellis_proto::ipc::encode_frame(
@@ -238,7 +301,7 @@ fn blackout_is_an_error_event_and_starts_nothing() -> TestResult {
 #[test]
 fn the_provider_is_stopped_when_the_reader_goes_away() -> TestResult {
     let sb = Sandbox::new("orphan")?;
-    let pid_file = sb.0.join("pid");
+    let pid_file = sb.0.join("notes/pid");
     sb.claude(&format!(
         "echo $$ > '{0}.tmp'; mv '{0}.tmp' '{0}'\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"c-1\"}}'\nexec sleep 60",
         pid_file.display()
@@ -331,12 +394,12 @@ sleep 60 &
 echo "$$ $!" > '{0}.t'; mv '{0}.t' '{0}'
 echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Half"}}]}}}}'
 while :; do sleep 0.05; done"#,
-            self.0.join("pids").display()
+            self.0.join("notes/pids").display()
         ))
     }
 
     fn pids(&self) -> Vec<String> {
-        std::fs::read_to_string(self.0.join("pids"))
+        std::fs::read_to_string(self.0.join("notes/pids"))
             .unwrap_or_default()
             .split_whitespace()
             .map(str::to_owned)
@@ -448,7 +511,7 @@ fn a_conversation_the_cli_lost_is_started_anew_once() -> TestResult {
         } else {
             "agy"
         };
-        let runs = sb.0.join("runs");
+        let runs = sb.0.join("notes/runs");
         install_executable(
             &sb.0.join(program),
             format!(
@@ -492,7 +555,7 @@ echo '{{"type":"system","subtype":"init","session_id":"new-1"}}'
 echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Half"}}]}}}}'
 echo "$$ $$" > '{0}.t'; mv '{0}.t' '{0}'
 exec sleep 60"#,
-        sb.0.join("pids").display()
+        sb.0.join("notes/pids").display()
     ))?;
     let state = sb.0.join("state/trellis/ai");
     std::fs::create_dir_all(&state)?;

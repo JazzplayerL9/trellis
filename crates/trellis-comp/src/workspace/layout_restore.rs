@@ -5,18 +5,27 @@
 //! place of ids. Until all windows are back, a layout is asked each time with that memory and the
 //! ids there are by now: it takes those that are missing for closed windows, so the others share
 //! their room, and each one that comes finds its old place free. No layout has to know of this.
+//!
+//! A scene that starts is the same: its file has what the layout remembers, and its programs open
+//! their windows when they are ready.
 
 use std::time::{Duration, Instant};
 
+use tracing::info;
 use trellis_layout::Memory;
+
+use trellis_proto::LayoutId;
 
 use super::{CompositorCore, MemoryPlace};
 use crate::reload::SavedLayoutMemory;
+use crate::tags::TagMask;
 
 /// A window that is not back by then is not waited for.
 const WAIT: Duration = Duration::from_secs(60);
 /// More workspaces than anybody has.
 const MOST: usize = 64;
+/// A program that a scene started may take longer.
+const WAIT_FOR_SCENE: Duration = Duration::from_mins(2);
 /// All memories in a checkpoint together ([`Memory::weight`]), a few hundred windows: too large a
 /// checkpoint would be refused, and the windows are more important.
 const MOST_BYTES: usize = 6 * 1024;
@@ -30,6 +39,15 @@ const LOST: u64 = MISSING + MISSING / 2;
 pub(super) struct Expected {
     memory: Memory,
     until: Instant,
+    /// Whether the slots are those of a scene, not of the time before a reload.
+    of_scene: bool,
+}
+
+/// For the log: a tree that came back in another shape could not be explained without it. It
+/// has numbers of windows, no names.
+fn tell(what: &str, (output, tags, layout): &MemoryPlace, memory: &Memory) {
+    let memory = serde_json::to_string(memory).unwrap_or_default();
+    info!(%output, tags, %layout, memory, "what a layout remembers: {what}");
 }
 
 impl CompositorCore {
@@ -51,7 +69,7 @@ impl CompositorCore {
         let host = &self.layouts;
         let places = host.memory.keys().chain(host.expected.keys());
         let places: std::collections::BTreeSet<&MemoryPlace> = places.collect();
-        places
+        let saved: Vec<SavedLayoutMemory> = places
             .into_iter()
             .take(MOST)
             .filter_map(|place| {
@@ -65,7 +83,15 @@ impl CompositorCore {
                     memory,
                 })
             })
-            .collect()
+            .collect();
+        for one in &saved {
+            tell(
+                "saved",
+                &(one.output.clone(), one.tags, one.layout),
+                &one.memory,
+            );
+        }
+        saved
     }
 
     /// Gives the layouts back what they remembered, as soon as their windows are there.
@@ -78,9 +104,72 @@ impl CompositorCore {
             .map(|one| {
                 let place = (one.output.clone(), one.tags, one.layout);
                 let memory = one.memory.clone();
-                (place, Expected { memory, until })
+                tell("expected", &place, &memory);
+                let expected = Expected {
+                    memory,
+                    until,
+                    of_scene: false,
+                };
+                (place, expected)
             })
             .collect();
+    }
+
+    /// A scene starts on `tags` of `output`. What its layout there remembers, if the scene has
+    /// that, is `memory`, with slots for the windows: [`Self::take_scene_slot`]. Those from
+    /// [`Self::NOT_OF_SCENE`] on are of windows the scene does not have.
+    pub fn expect_scene(&mut self, output: &str, tags: TagMask, memory: Option<Memory>) {
+        for win in self.windows.values_mut() {
+            if win.output == output && win.tags == tags {
+                win.scene_slot = None;
+            }
+        }
+        let Some(layout) = self.tag_arrangement(output, tags).map(|now| now.layout) else {
+            return;
+        };
+        let place = (output.to_owned(), tags.bits(), layout);
+        self.layouts.expected.remove(&place);
+        if let Some(memory) = memory.filter(Memory::fits) {
+            tell("of a scene", &place, &memory);
+            let expected = Expected {
+                memory,
+                until: Instant::now() + WAIT_FOR_SCENE,
+                of_scene: true,
+            };
+            self.layouts.expected.insert(place, expected);
+        }
+        self.relayout_all();
+    }
+
+    /// See [`Self::expect_scene`].
+    pub const NOT_OF_SCENE: u64 = LOST;
+
+    /// Window `id` is the one that has `slot` in the scene that was started on its tags. The
+    /// scene's windows there get their order: first those with slot `master`, then by slot.
+    pub fn take_scene_slot(&mut self, id: u64, slot: usize, master: Option<usize>) {
+        let Some(win) = self.windows.get_mut(&id) else {
+            return;
+        };
+        win.scene_slot = Some(slot);
+        let (output, tags) = (win.output.clone(), win.tags);
+        let mut own: Vec<(usize, u64)> = self
+            .window_order
+            .iter()
+            .filter_map(|id| Some((*id, self.windows.get(id)?)))
+            .filter(|(_, win)| win.output == output && win.tags == tags && win.is_present())
+            .filter_map(|(id, win)| Some((win.scene_slot?, id)))
+            .collect();
+        // Two with one slot stay as they are: a splash screen and the window after it.
+        own.sort_by_key(|&(slot, _)| (Some(slot) != master, slot));
+        let order: Vec<u64> = own.into_iter().map(|(_, id)| id).collect();
+        self.reorder(&order);
+        self.relayout_all();
+    }
+
+    /// What `layout` remembers of the windows on `tags` of `output`.
+    #[must_use]
+    pub fn layout_memory(&self, output: &str, tags: TagMask, layout: LayoutId) -> Option<Memory> {
+        self.as_it_is_now(&(output.to_owned(), tags.bits(), layout))
     }
 
     /// One window takes the other's place in everything the layouts remember: the tile of a group
@@ -110,6 +199,7 @@ impl CompositorCore {
         let missing = memory.is_about(|id| (MISSING..LOST).contains(&id));
         if !missing || Instant::now() >= expected.until {
             self.layouts.expected.remove(place);
+            tell(if missing { "given up" } else { "back" }, place, &memory);
         }
         (memory, true)
     }
@@ -124,8 +214,14 @@ impl CompositorCore {
                 return slot;
             }
             let back = self.windows.values().find(|win| {
-                win.restore_slot
-                    .is_some_and(|own| u64::try_from(own) == Ok(slot))
+                let own = if expected.of_scene {
+                    // The tabs of a group have one slot; the one that is seen has the tile.
+                    let here = win.tags.bits() == place.1 && win.output == place.0;
+                    win.scene_slot.filter(|_| here && win.is_present())
+                } else {
+                    win.restore_slot
+                };
+                own.is_some_and(|own| u64::try_from(own) == Ok(slot))
             });
             back.map_or_else(|| MISSING.saturating_add(slot), |win| win.id)
         })
@@ -134,11 +230,10 @@ impl CompositorCore {
 
 #[cfg(test)]
 mod tests {
-    use trellis_proto::{LayoutId, ProtoError, Rect, TrellisConfig};
+    use trellis_proto::{ProtoError, Rect, TrellisConfig};
 
     use super::*;
     use crate::rules::WindowKind;
-    use crate::tags::TagMask;
     use crate::workspace::NewWindowSpec;
 
     fn core() -> Result<CompositorCore, ProtoError> {
@@ -224,6 +319,196 @@ mod tests {
             }
             assert_eq!(places(&core, &ids), before, "{slots:?}");
             assert!(core.layouts.expected.is_empty(), "nothing to wait for");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_gives_every_window_its_place_in_whatever_order_they_come()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (before, saved) = arranged()?;
+        let memory = saved.first().map(|one| one.memory.clone());
+        for slots in [[0, 1, 2, 3], [3, 1, 0, 2], [2, 3, 1, 0]] {
+            let mut core = core()?;
+            // Two are there before it starts.
+            let mut ids = [0; 4];
+            for (at, slot) in slots.into_iter().enumerate() {
+                if at < 2
+                    && let Some(own) = ids.get_mut(slot)
+                {
+                    *own = open(&mut core, "a");
+                }
+            }
+            let (output, tags) = core.output_view(None).ok_or("no screen")?;
+            core.expect_scene(&output, tags, memory.clone());
+            for slot in slots {
+                let own = ids.get_mut(slot).ok_or("no slot")?;
+                if *own == 0 {
+                    *own = open(&mut core, "a");
+                }
+                core.take_scene_slot(*own, slot, Some(0));
+            }
+            assert_eq!(places(&core, &ids), before, "{slots:?}");
+            assert!(core.layouts.expected.is_empty(), "nothing to wait for");
+        }
+        Ok(())
+    }
+
+    /// In zones the order of the tiles does not say where they are.
+    #[test]
+    fn windows_come_back_into_their_zones() -> Result<(), Box<dyn std::error::Error>> {
+        let zoned = || -> Result<_, ProtoError> {
+            let mut core = core()?;
+            core.set_layout(LayoutId::literal("zones"));
+            Ok(core)
+        };
+        let mut old = zoned()?;
+        let first = open(&mut old, "a");
+        let second = open(&mut old, "b");
+        let place = |core: &CompositorCore, id| core.place_of(id).map(|rect| rect.x);
+        let left = place(&old, first);
+        // By the key for a trade: the one on the right is free, and then the middle.
+        assert!(old.swap_in_direction(crate::direction::Direction::Right));
+        old.focus_window(Some(first));
+        assert!(old.swap_in_direction(crate::direction::Direction::Right));
+        assert!(place(&old, first) > left && place(&old, second) > place(&old, first));
+        let third = open(&mut old, "c");
+        assert_eq!(place(&old, third), left);
+        let order = old.windows_with_tabs();
+        let before = places(&old, &order);
+        let saved = old.saved_layout_memories();
+        for slots in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
+            let mut core = zoned()?;
+            core.expect_layout_memories(&saved);
+            let mut ids = [0; 3];
+            for slot in slots {
+                let id = come_back(&mut core, slot);
+                *ids.get_mut(slot).ok_or("no slot")? = id;
+            }
+            assert_eq!(places(&core, &ids), before, "{slots:?}");
+        }
+        Ok(())
+    }
+
+    /// Three windows of one program on a workspace that is not in view, one border moved.
+    #[test]
+    fn a_hidden_workspace_has_its_tree_again_when_it_is_shown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let third = TagMask::from_tag(3).unwrap_or(TagMask::TAG_ONE);
+        let mut old = core()?;
+        old.set_layout(LayoutId::TILE);
+        let _ = open(&mut old, "foot");
+        old.view_tags(third);
+        old.set_layout(LayoutId::literal("tree"));
+        for _ in 0..3 {
+            let _ = open(&mut old, "browser");
+        }
+        old.adjust_mfact(0.2);
+        let order = old.windows_with_tabs();
+        let before = places(&old, &order);
+        old.view_tags(TagMask::TAG_ONE);
+        let (tags, layout, mfact, nmaster) = old.primary_output_view();
+        let per_tag = old.primary_output_per_tag_layouts();
+        let saved = old.saved_layout_memories();
+        for shown_early in [false, true] {
+            let mut new = core()?;
+            let tags = TagMask::from_raw(tags);
+            new.restore_output_view(tags, layout, mfact, nmaster, &per_tag);
+            new.expect_layout_memories(&saved);
+            if shown_early {
+                new.view_tags(third);
+            }
+            let mut ids = Vec::new();
+            for (slot, tags) in [TagMask::TAG_ONE, third, third, third]
+                .into_iter()
+                .enumerate()
+            {
+                let id = open(&mut new, "browser");
+                new.apply_restored_window_placement(id, tags, slot, false, false, true);
+                ids.push(id);
+            }
+            new.view_tags(third);
+            assert_eq!(
+                places(&new, &ids).get(1..),
+                before.get(1..),
+                "{shown_early}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The user may look at the workspace, away, and at it again while its windows come, and may
+    /// take one into use.
+    #[test]
+    fn nothing_the_user_looks_at_meanwhile_spoils_the_tree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let third = TagMask::from_tag(3).unwrap_or(TagMask::TAG_ONE);
+        for dragged in [false, true] {
+            let mut old = core()?;
+            old.set_layout(LayoutId::TILE);
+            let _ = open(&mut old, "foot");
+            old.view_tags(third);
+            old.set_layout(LayoutId::literal("tree"));
+            let ids: Vec<u64> = (0..3).map(|_| open(&mut old, "browser")).collect();
+            if dragged && let Some(last) = ids.last() {
+                assert!(old.land_at(*last, (200.0, 1000.0)));
+            }
+            old.adjust_mfact(0.2);
+            let before = places(&old, &old.windows_with_tabs());
+            old.view_tags(TagMask::TAG_ONE);
+            let (tags, layout, mfact, nmaster) = old.primary_output_view();
+            let per_tag = old.primary_output_per_tag_layouts();
+            let saved = old.saved_layout_memories();
+            for (order, steps) in
+                (0..6_usize).flat_map(|order| (0..256_u32).map(move |s| (order, s)))
+            {
+                let mut new = core()?;
+                let tags = TagMask::from_raw(tags);
+                new.restore_output_view(tags, layout, mfact, nmaster, &per_tag);
+                new.expect_layout_memories(&saved);
+                let orders = [
+                    [1, 2, 3],
+                    [1, 3, 2],
+                    [2, 1, 3],
+                    [2, 3, 1],
+                    [3, 1, 2],
+                    [3, 2, 1],
+                ];
+                let slots = orders.get(order).copied().unwrap_or([1, 2, 3]);
+                let mut back = [0; 4];
+                for (at, slot) in slots.into_iter().chain([0]).enumerate() {
+                    let look = (steps >> (2 * at)) & 3;
+                    new.view_tags(if look & 1 == 0 {
+                        TagMask::TAG_ONE
+                    } else {
+                        third
+                    });
+                    let id = open(&mut new, "browser");
+                    let tags = if slot == 0 { TagMask::TAG_ONE } else { third };
+                    new.apply_restored_window_placement(
+                        id,
+                        tags,
+                        slot,
+                        false,
+                        false,
+                        look & 2 != 0,
+                    );
+                    let _ = new.set_frame_limits(id, (300, 200), (0, 0));
+                    if look & 2 != 0 {
+                        new.focus_window(Some(id));
+                    }
+                    if let Some(own) = back.get_mut(slot) {
+                        *own = id;
+                    }
+                }
+                new.view_tags(third);
+                let after = places(&new, &back);
+                assert_eq!(
+                    after.get(1..),
+                    before.get(1..),
+                    "{dragged} {slots:?} {steps:b}"
+                );
+            }
         }
         Ok(())
     }

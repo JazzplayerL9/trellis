@@ -35,6 +35,7 @@ mod window_keys;
 mod window_ops;
 
 pub use window_ops::WindowPlacement;
+pub(crate) use window_ops::WindowSpot;
 
 /// Metadata supplied when a new Wayland/XWayland window maps.
 #[derive(Debug, Clone)]
@@ -183,6 +184,8 @@ struct ManagedWindow {
     restore_slot: Option<usize>,
     /// Which tab of its group it was before a reload.
     restore_tab: Option<u32>,
+    /// Its place among the windows of the scene that was started on its tags.
+    scene_slot: Option<usize>,
 }
 
 impl ManagedWindow {
@@ -482,6 +485,7 @@ impl CompositorCore {
             behind_tab,
             restore_slot: None,
             restore_tab: None,
+            scene_slot: None,
         };
 
         self.windows.insert(id, win);
@@ -1037,7 +1041,11 @@ impl CompositorCore {
             }
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
             CompositorAction::ToggleKeySheet => ActionOutcome::KeySheetRequested,
+            CompositorAction::EditZones => ActionOutcome::ZoneEditorRequested,
             CompositorAction::StartScene(id) => ActionOutcome::SceneRequested(id),
+            CompositorAction::StartApp { app, new } => {
+                ActionOutcome::AppRequested(crate::app_keys::AppAsked { app, new })
+            }
             CompositorAction::ClipboardList { older } => {
                 ActionOutcome::ClipboardListRequested { older }
             }
@@ -1103,6 +1111,11 @@ impl CompositorCore {
             (TagMask::TAG_ONE.bits(), LayoutId::TILE, 0.55_f32, 1_u8),
             |o| (o.selected_tags.bits(), o.layout, o.mfact, o.nmaster),
         )
+    }
+
+    /// The name of the output with the keyboard.
+    pub(crate) fn focused_output_name(&self) -> Option<&str> {
+        self.focused_output.as_deref()
     }
 
     /// Returns a copy of the primary output's saved per-workspace `(layout, mfact, nmaster)` map.

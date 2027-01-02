@@ -14,6 +14,7 @@ use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
 use crate::documents::{DocumentRequest, OpenRequest};
 use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
+use crate::scene_plan::SceneRequest;
 use crate::state::{PrivacyState, StateDelta, StateSnapshot, VoiceState, WmState};
 use crate::terminal_command::CommandRequest;
 use crate::web::WebEvent;
@@ -155,6 +156,14 @@ pub enum IpcRequest {
         /// What to open, and with what.
         what: OpenRequest,
     },
+    /// Start a scene ([`ClientRole::AiActions`] only); answered like [`Self::OpenDocument`]. See
+    /// [`crate::scene_plan`].
+    StartScene {
+        /// As for [`Self::OpenDocument`].
+        question: String,
+        /// The scene's id.
+        scene: String,
+    },
     /// Ask the user about one step of a workshop chat ([`ClientRole::AiActions`] only). Answered
     /// with [`IpcResponse::Decision`] once the user decided or can no longer, or at once with
     /// [`IpcResponse::Action`] and the reason if it cannot be shown. Closing the connection
@@ -192,6 +201,30 @@ pub enum IpcRequest {
     /// ([`ClientRole::Shell`] only, on the connection that sent [`Self::ShowOffers`]). Added in
     /// protocol 0.1.6, together with `chat` there and `decision` in [`Self::AnswerOffer`].
     EndChat,
+    /// Tell the AI about the machine, once the user has read the answer and agreed
+    /// ([`crate::system_report`]). From [`ClientRole::AiActions`]; the answer,
+    /// [`IpcResponse::Action`], comes after the decision.
+    ReportSystem {
+        /// The token of the question being answered.
+        question: String,
+        /// What about.
+        about: crate::system_report::ReportKind,
+        /// For [`Log`](crate::system_report::ReportKind::Log): the number of the service in the
+        /// last list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service: Option<usize>,
+    },
+    /// End one process, once the user has agreed, and by force only after they agreed to that as
+    /// well ([`crate::end_program`]). From [`ClientRole::AiActions`]; the answer,
+    /// [`IpcResponse::Action`], comes when it has ended or was left alone.
+    EndProgram {
+        /// The token of the question being answered.
+        question: String,
+        /// Its number.
+        process: u32,
+        /// Its name, which has to fit.
+        name: String,
+    },
     /// The user's decision about a [`SupervisorEvent::Offer`], on the connection it was
     /// sent to; answered with [`IpcResponse::Action`].
     AnswerOffer {
@@ -256,6 +289,8 @@ pub enum SupervisorEvent {
     RunCommand(CommandRequest),
     /// Look at a document or open it. Sent and answered like [`Self::Action`].
     Document(DocumentRequest),
+    /// Look at a scene or start it. Sent and answered like [`Self::Action`].
+    Scene(SceneRequest),
     /// Something for the user to decide. Sent only to a connection that sent
     /// [`IpcRequest::ShowOffers`].
     Offer(Offer),

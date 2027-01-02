@@ -1,4 +1,4 @@
-//! A folder of layout scripts: `NAME.rhai` is the layout `NAME`.
+//! A folder of layouts: `NAME.rhai` is the layout `NAME` as a script, `NAME.toml` as a set of zones.
 
 use std::io::Read as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use trellis_layout::Registry;
+use trellis_layout::layouts::Zones;
+use trellis_layout::{Layout, Registry};
 use trellis_proto::LayoutId;
 
-use crate::{MAX_SCRIPT_BYTES, ScriptLayout};
+use crate::{MAX_SCRIPT_BYTES, ScriptLayout, zone_file};
 
 /// More files than this are not read.
 pub const MAX_FILES: usize = 64;
@@ -59,7 +60,19 @@ impl Folder {
     }
 }
 
-/// The scripts in `dir`, by name.
+/// The file in `dir` with the zones of the layout `id`, by the same names as [`Folder`] reads.
+#[must_use]
+pub fn zones_of(dir: &Path, id: LayoutId) -> Option<(PathBuf, Zones)> {
+    let of_id = |path: &Path| {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        LayoutId::parse(&name) == Ok(id) && path.extension().is_some_and(|end| end == "toml")
+    };
+    let (path, ..) = stamps(dir).into_iter().find(|(path, ..)| of_id(path))?;
+    let zones = zone_file::parse(id, &text(&path).ok()?).ok()?;
+    Some((path, zones))
+}
+
+/// The files of layouts in `dir`, by name.
 fn stamps(dir: &Path) -> Vec<Stamp> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -67,7 +80,10 @@ fn stamps(dir: &Path) -> Vec<Stamp> {
     let mut found: Vec<Stamp> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|end| end == "rhai"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|end| end == "rhai" || end == "toml")
+        })
         .filter_map(|path| {
             let about = std::fs::metadata(&path).ok()?;
             Some((path, about.modified().ok(), about.len()))
@@ -87,8 +103,8 @@ fn load<'a>(files: impl Iterator<Item = &'a Path>) -> Loaded {
         let added = one(path).and_then(|layout| {
             loaded
                 .registry
-                .register(Arc::new(layout))
-                .map_err(|_| "Trellis has a layout with this name; choose another".to_owned())
+                .register(layout)
+                .map_err(|_| "there is a layout with this name; choose another".to_owned())
         });
         if let Err(why) = added {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -98,10 +114,15 @@ fn load<'a>(files: impl Iterator<Item = &'a Path>) -> Loaded {
     loaded
 }
 
-fn one(path: &Path) -> Result<ScriptLayout, String> {
+fn one(path: &Path) -> Result<Arc<dyn Layout>, String> {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let id = LayoutId::parse(&name).map_err(|error| error.to_string())?;
-    ScriptLayout::new(id, &text(path)?)
+    let text = text(path)?;
+    Ok(if path.extension().is_some_and(|end| end == "toml") {
+        Arc::new(zone_file::parse(id, &text)?)
+    } else {
+        Arc::new(ScriptLayout::new(id, &text)?)
+    })
 }
 
 /// The text of a file, if it is an ordinary one of a sensible size.
@@ -142,16 +163,26 @@ mod tests {
         std::fs::write(dir.join("mine.rhai"), ROWS)?;
         std::fs::write(dir.join("tile.rhai"), ROWS)?;
         std::fs::write(dir.join("bad.rhai"), "fn arrange(")?;
+        let zone = "[[zone]]\nx = 0\ny = 0\nw = 50\nh = 100\n";
+        std::fs::write(dir.join("half.toml"), zone)?;
         std::fs::write(dir.join("notes.txt"), "not a layout")?;
         std::fs::create_dir(dir.join("deep.rhai"))?;
+        let found = zones_of(&dir, LayoutId::literal("half")).map(|(path, _)| path);
+        assert_eq!(found, Some(dir.join("half.toml")));
+        assert!(
+            zones_of(&dir, LayoutId::literal("mine")).is_none(),
+            "a script"
+        );
         let loaded = folder.changed().unwrap_or_default();
         assert!(loaded.registry.contains(LayoutId::literal("mine")));
-        assert_eq!(loaded.registry.len(), builtin + 1);
+        assert!(loaded.registry.contains(LayoutId::literal("half")));
+        assert_eq!(loaded.registry.len(), builtin + 2);
         let names: Vec<&str> = loaded.problems.iter().map(|(name, _)| &**name).collect();
         assert_eq!(names, ["bad.rhai", "deep.rhai", "tile.rhai"]);
         assert!(folder.changed().is_none(), "nothing has changed");
 
         std::fs::remove_file(dir.join("mine.rhai"))?;
+        std::fs::remove_file(dir.join("half.toml"))?;
         let loaded = folder.changed().unwrap_or_default();
         assert_eq!(loaded.registry.len(), builtin);
         std::fs::remove_dir_all(&dir)

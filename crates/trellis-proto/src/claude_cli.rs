@@ -129,6 +129,15 @@ pub fn config_dir(lookup: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> 
         .or_else(|| Some(PathBuf::from(lookup("HOME")?).join(".claude")))
 }
 
+/// Where in `config_dir` Claude Code keeps the conversations it has while working in `cwd`.
+#[must_use]
+pub fn conversations_dir(config_dir: &Path, cwd: &str) -> PathBuf {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    config_dir
+        .join("projects")
+        .join(cwd.chars().map(plain).collect::<String>())
+}
+
 /// Compares the tools of one run with the list Trellis allows, line by line of its
 /// `stream-json` output. See the [module docs](self) for what it can and cannot see.
 #[derive(Debug, Clone)]
@@ -262,18 +271,8 @@ fn called_tool(block: &Value) -> Option<&str> {
 /// The transcript of the run that `init` describes.
 fn transcript_path(config_dir: &Path, init: &Value) -> Option<PathBuf> {
     let session = init.get("session_id").and_then(Value::as_str)?;
-    let folder: String = init
-        .get("cwd")
-        .and_then(Value::as_str)?
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    is_tool_name(session).then(|| {
-        config_dir
-            .join("projects")
-            .join(folder)
-            .join(format!("{session}.jsonl"))
-    })
+    let folder = conversations_dir(config_dir, init.get("cwd").and_then(Value::as_str)?);
+    is_tool_name(session).then(|| folder.join(format!("{session}.jsonl")))
 }
 
 /// The tools of the last request in `transcript` that run on the provider's servers: those with

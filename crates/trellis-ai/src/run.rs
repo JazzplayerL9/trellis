@@ -25,7 +25,9 @@ use std::process::{Command, Stdio};
 use trellis_proto::confirm::QUESTION_ENV;
 
 use crate::guard::Guard;
+use crate::outside::Outside;
 use crate::provider::{AiProvider, BrainEvent, Outcome, ProviderError, reads_as_unavailable};
+use crate::shields::{AiShield, secrets_in_environment};
 use crate::watch::{SpawnError, Watch};
 
 /// Largest `stream-json` line kept, in bytes. Tool results can carry base64 screenshots
@@ -85,6 +87,12 @@ impl SessionStore {
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The folder for the temporary files of `provider`'s program.
+    #[must_use]
+    pub fn temporary(&self, provider: AiProvider) -> PathBuf {
+        self.dir.join("tmp").join(provider.as_str())
     }
 
     /// The file holding `provider`'s conversation.
@@ -167,6 +175,10 @@ pub struct ProcessRun<'a> {
     pub env: &'a [(&'a str, &'a str)],
     /// Written to its stdin, which is then closed.
     pub stdin: &'a [u8],
+    /// What keeps it from the user's other files.
+    pub shield: Option<AiShield>,
+    /// The server it uses that is not behind the shield.
+    pub outside: Option<Outside>,
 }
 
 /// How a CLI provider's process ended.
@@ -279,23 +291,37 @@ pub fn stream_process(
 ) -> Result<ProcessEnd, ProviderError> {
     std::fs::create_dir_all(run.cwd).map_err(|e| failed("creating the working folder", &e))?;
     let guard = Guard::start().map_err(|e| failed("starting the provider's guard", &e))?;
+    let serve = |outside: &Outside| outside.serve(run.cwd, guard.group());
+    let serving = run.outside.as_ref().map(serve).transpose();
+    let serving = serving.map_err(|e| failed("making room for the workshop's server", &e))?;
     let mut command = Command::new(run.program);
+    if run.shield.is_some() {
+        for name in secrets_in_environment() {
+            command.env_remove(name);
+        }
+    }
     command
         .args(&run.args)
         // Only the desktop server may have it.
         .env_remove(QUESTION_ENV)
         .envs(run.env.iter().copied())
+        .envs(run.shield.iter().flat_map(AiShield::env))
         .current_dir(run.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(guard.group());
-    let mut child = watch.spawn(|| command.spawn()).map_err(|e| match e {
-        SpawnError::Stopped(why) => ProviderError::Failed(why.to_string()),
-        SpawnError::Io(e) => {
-            ProviderError::Unavailable(format!("cannot run {}: {e}", run.program.display()))
-        }
-    })?;
+    let mut child = watch
+        .spawn(|| match &run.shield {
+            Some(shield) => shield.start(|| command.spawn()),
+            None => command.spawn(),
+        })
+        .map_err(|e| match e {
+            SpawnError::Stopped(why) => ProviderError::Failed(why.to_string()),
+            SpawnError::Io(e) => {
+                ProviderError::Unavailable(format!("cannot run {}: {e}", run.program.display()))
+            }
+        })?;
     if let Some(mut stdin) = child.stdin.take() {
         // A provider that exits early closes stdin; its result (or lack of one) says why.
         let _ = stdin.write_all(run.stdin);
@@ -328,6 +354,7 @@ pub fn stream_process(
     let status = watch
         .reap(&mut child)
         .map_err(|e| failed("waiting for the provider", &e))?;
+    drop(serving);
     guard.dismiss();
     result?;
     let stderr = stderr
@@ -521,6 +548,8 @@ mod tests {
                 cwd: &dir,
                 env: &[],
                 stdin: b"",
+                shield: None,
+                outside: None,
             },
             &crate::watch::tests::clear(),
             |_| Ok(()),

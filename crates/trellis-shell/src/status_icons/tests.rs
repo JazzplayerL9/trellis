@@ -12,6 +12,8 @@ use super::state::{
     Part, ai_icon, ai_parts, audio_parts, battery_color, bell_parts, power_mark, power_parts,
     volume_level,
 };
+use crate::night_light::NightMark;
+
 use super::{AiIcon, AwakeIcon, BellIcon, GRID, Icon, PowerMark, VolumeLevel, describe};
 use crate::canvas::Canvas;
 use crate::theme::ResolvedTheme;
@@ -60,6 +62,15 @@ fn every_state() -> Vec<Icon> {
     );
     all.extend([AiIcon::Ready, AiIcon::Local, AiIcon::Offline, AiIcon::Off].map(Icon::Ai));
     all.extend([BellIcon::Quiet, BellIcon::Unread, BellIcon::Off].map(Icon::Bell));
+    all.extend(
+        [
+            NightMark::Warm,
+            NightMark::Waiting,
+            NightMark::Paused,
+            NightMark::Off,
+        ]
+        .map(Icon::Night),
+    );
     all
 }
 

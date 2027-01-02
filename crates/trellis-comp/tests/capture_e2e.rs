@@ -11,7 +11,7 @@
 //!   failures the protocol defines, and a running session is stopped by a blackout;
 //! - backend-rendered images (the `--drm` GPU path's contract) are checked before they reach
 //!   the client, and `Xrgb8888` buffers get opaque pixels and a real presentation time;
-//! - subsurfaces, `buffer_scale`, the live theme, placeholders and title updates behave as
+//! - subsurfaces, `buffer_scale`, the live theme, windows without a client and title updates behave as
 //!   documented.
 
 use std::io::Write as _;
@@ -1497,28 +1497,25 @@ fn output_captures_use_the_live_theme() -> TestResult {
 }
 
 #[test]
-fn placeholder_windows_cannot_be_captured_or_listed() -> TestResult {
-    let h = Harness::start("placeholder", TrellisConfig::default(), 1)?;
+fn windows_without_a_client_cannot_be_captured_or_listed() -> TestResult {
+    let h = Harness::start("no-client", TrellisConfig::default(), 1)?;
     h.with_server(|s| {
-        s.state_mut().seed_starter_placeholders(vec![NewWindowSpec {
+        let _ = s.state_mut().core.map_window(NewWindowSpec {
             app_id: "trellis-welcome".to_owned(),
             title: "Welcome".to_owned(),
             initial_size: (400, 300),
             kind: WindowKind::Normal,
             parent_terminal_id: None,
-        }]);
+        });
     })?;
-    let placeholder = h.window("trellis-welcome")?;
+    let window = h.window("trellis-welcome")?;
     assert!(matches!(
-        h.shoot(&Target::Window(placeholder.id)),
-        Err(ShotError::NoSuchWindow(id)) if id == placeholder.id
+        h.shoot(&Target::Window(window.id)),
+        Err(ShotError::NoSuchWindow(id)) if id == window.id
     ));
     let (_conn, mut queue, mut lister) = connect(&h.capture_socket)?;
     queue.roundtrip(&mut lister)?;
-    assert!(
-        lister.toplevels.is_empty(),
-        "placeholders have no client to show"
-    );
+    assert!(lister.toplevels.is_empty(), "there is no client to show");
     Ok(())
 }
 

@@ -64,14 +64,14 @@ use crate::runtime_paths::read_capped;
 /// The most programs and terminals one scene starts.
 pub const MAX_SCENE_STARTS: usize = 24;
 /// The largest scene file read.
-const MAX_FILE_BYTES: u64 = 64 * 1024;
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 /// The most scene files listed.
 const MAX_SCENES: usize = 100;
 const MAX_NAME_CHARS: usize = 60;
 const MAX_ID_BYTES: usize = 64;
 
 /// A scene, as its file has it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
     /// What the user calls it.
@@ -89,7 +89,7 @@ pub struct Scene {
 }
 
 /// One workspace of a [`Scene`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneWorkspace {
     /// `1..=9`.
@@ -115,6 +115,10 @@ pub struct SceneWorkspace {
     /// [`Self::open`], or [`TERMINAL`] for the first terminal. The first application if absent, or else the first of [`Self::open`], or else the first terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master: Option<String>,
+    /// What opens here in tiling order, named as in [`Self::sizes`], however long each takes to
+    /// open. What is not here comes after it. [`Self::master`] is in front in any case.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
     /// How much of its row or column a tile takes, in percent of an equal share, by what is in
     /// [`Self::apps`] or [`Self::terminals`]. What is not here has an equal share.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -125,6 +129,50 @@ pub struct SceneWorkspace {
     /// What shares one tile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<SceneGroup>,
+    /// What [`Self::layout`] remembers of its windows, such as the cuts of a tree. Each layout
+    /// has its own form for it; only the windows are known to all.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub memory: BTreeMap<String, SceneValue>,
+}
+
+/// A value of [`SceneWorkspace::memory`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SceneValue {
+    /// Yes or no.
+    Bool(bool),
+    /// A whole number.
+    Int(i64),
+    /// A number with a fraction.
+    Number(f64),
+    /// Text.
+    Text(String),
+    /// One of the windows.
+    Window(SceneWindow),
+    /// Values in order.
+    List(Vec<Self>),
+    /// Values by name.
+    Map(BTreeMap<String, Self>),
+}
+
+/// A window in [`SceneWorkspace::memory`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneWindow {
+    /// Its place in [`SceneWorkspace::order`], from 1; 0 for one that the scene does not have.
+    pub window: usize,
+}
+
+impl SceneValue {
+    /// The greatest number of a window in it.
+    fn last_window(&self) -> usize {
+        match self {
+            Self::Window(one) => one.window,
+            Self::List(items) => items.iter().map(Self::last_window).max().unwrap_or(0),
+            Self::Map(entries) => entries.values().map(Self::last_window).max().unwrap_or(0),
+            Self::Bool(_) | Self::Int(_) | Self::Number(_) | Self::Text(_) => 0,
+        }
+    }
 }
 
 /// Windows that share one tile, as tabs.
@@ -271,6 +319,49 @@ impl SceneWorkspace {
         meant.nth(nth).map(|(_, tab)| tab)
     }
 
+    /// The place in [`Self::order`], from 0, of the `nth` (from 0) of what is called `what`. All
+    /// tabs of a group have the same one: they share a tile.
+    #[must_use]
+    pub fn slot_of(&self, what: &str, nth: usize) -> Option<usize> {
+        let group = self.tab_of(what, nth).map(|tab| tab.group);
+        self.order.iter().enumerate().position(|(at, name)| {
+            let before = self.order.iter().take(at);
+            let own = before.filter(|other| *other == name).count();
+            (name == what && own == nth)
+                || (group.is_some() && self.tab_of(name, own).map(|tab| tab.group) == group)
+        })
+    }
+
+    /// [`Self::slot_of`] for what is at place `at` of [`Self::order`], from 0.
+    #[must_use]
+    pub fn slot_at(&self, at: usize) -> Option<usize> {
+        let name = self.order.get(at)?;
+        let before = self.order.iter().take(at);
+        self.slot_of(name, before.filter(|other| *other == name).count())
+    }
+
+    /// Why [`Self::order`] or [`Self::memory`] cannot be, and which of them.
+    fn order_problem(&self) -> Option<(&'static str, String)> {
+        let count = |name: &String| self.order.iter().filter(|other| *other == name).count();
+        let too_often = self
+            .order
+            .iter()
+            .find(|&name| count(name) > self.count_of(name));
+        if let Some(name) = too_often {
+            let reason = format!("{name:?} is there more often than it opens on this workspace");
+            return Some(("order", reason));
+        }
+        if self.memory.is_empty() {
+            return None;
+        }
+        if self.layout.is_none() {
+            return Some(("memory", "it needs the layout it is of".to_owned()));
+        }
+        let windows = self.memory.values().map(SceneValue::last_window);
+        let last = windows.max().unwrap_or(0);
+        (last > self.order.len()).then(|| ("memory", format!("there is no window {last} in order")))
+    }
+
     /// The group that has the master area, if one has.
     #[must_use]
     pub fn master_group(&self) -> Option<usize> {
@@ -322,6 +413,9 @@ impl SceneWorkspace {
         }
         if let Some(reason) = self.group_problem() {
             return Some(("groups", reason));
+        }
+        if let Some(problem) = self.order_problem() {
+            return Some(problem);
         }
         let master = self.master.as_deref()?;
         let known = self.apps.iter().any(|app| app == master)
@@ -503,6 +597,33 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn what_a_layout_remembers_names_windows_by_their_place() -> TestResult {
+        let text = "name = \"Work\"\n[[workspace]]\nnumber = 1\nlayout = \"tree\"\n\
+                    apps = [\"web\", \"cad\"]\nterminals = [\"~\", \"~\"]\n\
+                    order = [\"~\", \"web\", \"~\", \"cad\"]\n\
+                    groups = [{ tabs = [\"cad\", \"web\"] }]\n\
+                    memory = { tree = [\"columns\", 0.5, { window = 1 }, { window = 3 }] }\n";
+        let scene = Scene::parse(text)?;
+        assert_eq!(Scene::parse(&toml::to_string(&scene)?)?, scene);
+        let place = scene.workspaces.first().ok_or("none")?;
+        let slots = [("~", 0), ("web", 0), ("~", 1), ("cad", 0), ("~", 2)];
+        let slots = slots.map(|(what, nth)| place.slot_of(what, nth));
+        // The tabs share the tile of the first of them.
+        assert_eq!(slots, [Some(0), Some(1), Some(2), Some(1), None]);
+        assert_eq!(place.slot_at(3), Some(1));
+        let wrong = [
+            ("window = 3", "window = 5", "no window 5"),
+            ("layout = \"tree\"\n", "", "the layout it is of"),
+            ("\"~\", \"web\", \"~\"", "\"~\", \"~\", \"~\"", "more often"),
+        ];
+        for (from, to, why) in wrong {
+            let said = Scene::parse(&text.replace(from, to)).err().ok_or(to)?;
+            assert!(said.to_string().contains(why), "{said}");
+        }
+        Ok(())
+    }
 
     const PRINTING: &str = r#"
 name = "3D printing"

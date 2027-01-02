@@ -72,6 +72,26 @@ impl Desk {
     }
 }
 
+impl Desk {
+    /// The command `text` with window `id` focused.
+    fn tell(&mut self, id: u64, text: &str) -> Result<(), LayoutError> {
+        let mut input = self.input();
+        input.focused = self.tiles.iter().position(|tile| tile.id == id);
+        let change = TreeLayout.message(&input, text)?;
+        if let Some((order, memory)) = change.and_then(|change| change.order.zip(change.memory)) {
+            self.memory = memory.clone();
+            self.show(&order)?;
+            assert_eq!(self.memory, memory, "nothing to repair");
+        }
+        Ok(())
+    }
+
+    fn now(&mut self) -> Result<Vec<(u64, Rect)>, LayoutError> {
+        let rects = self.arrange()?;
+        Ok(self.tiles.iter().map(|tile| tile.id).zip(rects).collect())
+    }
+}
+
 const RIGHT: Edges = Edges {
     left: false,
     right: true,
@@ -359,6 +379,56 @@ fn at_the_edge_of_the_area_it_goes_beside_everything() -> TestResult {
             .sum();
         assert_eq!(covered, 600_000, "{to:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_turn_goes_round_by_quarters_and_each_part_keeps_its_share() -> TestResult {
+    let mut desk = three()?;
+    assert!(desk.pull(0, RIGHT, (100, 0)));
+    let start = desk.now()?;
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        desk.tell(1, "turn")?;
+        let now = desk.now()?;
+        seen.push(now.iter().find(|(id, _)| *id == 1).map(|(_, at)| *at));
+    }
+    let quarters = [
+        rect(0, 0, 1000, 360),
+        rect(400, 0, 600, 600),
+        rect(0, 240, 1000, 360),
+        rect(0, 0, 600, 600),
+    ];
+    assert_eq!(seen, quarters.map(Some));
+    assert_eq!(desk.now()?, start);
+    // Only the two that belong together turn.
+    desk.tell(3, "turn")?;
+    assert!(desk.now()?.contains(&(1, rect(0, 0, 600, 600))));
+    Ok(())
+}
+
+#[test]
+fn the_next_window_opens_on_the_chosen_side_and_only_that_one() -> TestResult {
+    for (side, order, place) in [
+        ("left", [1, 9, 2, 3], rect(500, 0, 250, 300)),
+        ("right", [1, 2, 9, 3], rect(750, 0, 250, 300)),
+        ("up", [1, 9, 2, 3], rect(500, 0, 500, 150)),
+        ("down", [1, 2, 9, 3], rect(500, 150, 500, 150)),
+    ] {
+        let mut desk = three()?;
+        desk.tell(2, &format!("side {side}"))?;
+        let before = TreeLayout.next_before(&desk.memory);
+        assert_eq!(before, Some(matches!(side, "left" | "up")));
+        desk.show(&order)?;
+        let now = desk.now()?;
+        assert!(now.contains(&(9, place)), "{side}: {now:?}");
+        assert_eq!(TreeLayout.next_before(&desk.memory), None, "used up");
+    }
+    let mut desk = three()?;
+    desk.tell(2, "side up")?;
+    desk.tell(2, "side up")?;
+    assert_eq!(TreeLayout.next_before(&desk.memory), None, "taken back");
+    assert!(desk.tell(2, "side there").is_err());
     Ok(())
 }
 

@@ -25,6 +25,12 @@
 //! - within 30 pixels of the edge of the area: it takes that half of everything;
 //! - on its own tile: it stays, which is how to change one's mind.
 //!
+//! # Turning, and choosing a side (Hyprland's `rotatesplit` and `preselect`)
+//! - `turn` turns the two parts that the focused window is one of by a quarter: what was left is
+//!   at the top, then at the right, and so on. Each part keeps its share.
+//! - `side left` (`right`, `up`, `down`) chooses where beside the focused window the next one
+//!   opens; the same again takes it back. It counts for one window, then the rule above again.
+//!
 //! # Differences from Hyprland
 //! - There the tile under the pointer is split (by default). Here the one with the keyboard: a
 //!   pointer that rests somewhere should not decide.
@@ -49,6 +55,15 @@ pub const TREE: LayoutId = super::id("tree");
 
 /// Where the tree is in [`Memory`].
 const KEY: &str = "tree";
+/// Where the side chosen for the next window is.
+const SIDE_KEY: &str = "side";
+/// The sides by name: which way the cut goes, and whether the new window is the first part.
+const SIDES: [(&str, (Axis, bool)); 4] = [
+    ("left", (Axis::Horizontal, true)),
+    ("right", (Axis::Horizontal, false)),
+    ("up", (Axis::Vertical, true)),
+    ("down", (Axis::Vertical, false)),
+];
 const COLUMNS: &str = "columns";
 const ROWS: &str = "rows";
 
@@ -153,6 +168,27 @@ impl Node {
                     || cut.second.insert(beside, new, before, axis, share)
             }
         }
+    }
+
+    /// Turns the cut that the leaf `id` is a part of by a quarter, clockwise. `false` if there is
+    /// none.
+    fn turn(&mut self, id: u64) -> bool {
+        let Self::Cut(cut) = self else {
+            return false;
+        };
+        let own = |node: &Self| *node == Self::Leaf(id);
+        if !own(&cut.first) && !own(&cut.second) {
+            return cut.first.turn(id) || cut.second.turn(id);
+        }
+        cut.axis = match cut.axis {
+            Axis::Horizontal => Axis::Vertical,
+            Axis::Vertical => {
+                std::mem::swap(&mut cut.first, &mut cut.second);
+                cut.share = 1.0 - cut.share;
+                Axis::Horizontal
+            }
+        };
+        true
     }
 
     fn even(&mut self) {
@@ -310,6 +346,8 @@ fn clean_share(share: f64) -> Option<f32> {
 /// What is remembered, made to fit the windows there are.
 struct Tree {
     root: Option<Node>,
+    /// The side chosen for the next window, one of [`SIDES`].
+    side: Option<&'static str>,
 }
 
 impl Tree {
@@ -327,7 +365,12 @@ impl Tree {
             ids.dedup();
             ids.len() == count
         });
-        Self { root }
+        let side = memory.0.get(SIDE_KEY).and_then(Value::as_text);
+        let side = SIDES.iter().find(|(name, _)| Some(*name) == side);
+        Self {
+            root,
+            side: side.map(|(name, _)| *name),
+        }
     }
 
     /// Makes the leaves the tiles of `input`, in their order:
@@ -346,17 +389,7 @@ impl Tree {
             return;
         }
         if had.len() == ids.len() {
-            let renamed: Vec<u64> = had
-                .iter()
-                .zip(&ids)
-                .map(|(old, new)| {
-                    if ids.contains(old) || had.contains(new) {
-                        *old
-                    } else {
-                        *new
-                    }
-                })
-                .collect();
+            let renamed = super::in_place_of_gone(&had, &ids);
             if let Some(root) = &mut self.root {
                 root.deal(&mut renamed.iter().copied());
             }
@@ -387,7 +420,15 @@ impl Tree {
         input: &Input<'_>,
         of: &impl Fn(u64) -> Needs,
     ) {
-        let Some((root, beside)) = self.root.as_mut().zip(before.or(next)) else {
+        let chosen = self.side.take().and_then(side_called);
+        // The host puts it on the right side of the one with the keyboard in the tiling order.
+        let chosen = match chosen {
+            Some((axis, true)) => next.map(|beside| (beside, axis, true)),
+            Some((axis, false)) => before.map(|beside| (beside, axis, false)),
+            None => None,
+        };
+        let beside = chosen.map(|(beside, ..)| beside).or(before).or(next);
+        let Some((root, beside)) = self.root.as_mut().zip(beside) else {
             self.root = Some(Node::Leaf(id));
             return;
         };
@@ -395,10 +436,10 @@ impl Tree {
         root.place(input.area, of, &mut places);
         let tile = places.iter().find(|(own, _)| *own == beside);
         let tile = tile.map_or(input.area, |(_, rect)| *rect);
-        let axis = if tile.width >= tile.height {
-            Axis::Horizontal
-        } else {
-            Axis::Vertical
+        let (axis, first) = match chosen {
+            Some((_, axis, first)) => (axis, first),
+            None if tile.width >= tile.height => (Axis::Horizontal, before.is_none()),
+            None => (Axis::Vertical, before.is_none()),
         };
         // The first cut is between the main window and the others, as in every other layout.
         let share = if matches!(root, Node::Leaf(_)) {
@@ -406,7 +447,13 @@ impl Tree {
         } else {
             0.5
         };
-        root.insert(beside, id, before.is_none(), axis, share);
+        // On the side that was chosen it is the one that was there that stays the main window.
+        let share = if first && chosen.is_some() {
+            1.0 - share
+        } else {
+            share
+        };
+        root.insert(beside, id, first, axis, share);
     }
 
     fn memory(&self) -> Memory {
@@ -415,9 +462,19 @@ impl Tree {
             let mut list = Vec::new();
             root.write(&mut list);
             memory.0.insert(KEY.to_owned(), Value::List(list));
+            if let Some(side) = self.side {
+                let side = Value::Text(side.to_owned());
+                memory.0.insert(SIDE_KEY.to_owned(), side);
+            }
         }
         memory
     }
+}
+
+/// The side that is called `name`: which way the cut goes, and whether it is the first.
+pub(super) fn side_called(name: &str) -> Option<(Axis, bool)> {
+    let side = SIDES.iter().find(|(own, _)| *own == name);
+    side.map(|(_, side)| *side)
 }
 
 /// What each window of `tiles` can take.
@@ -444,9 +501,14 @@ const SIDE: f64 = 0.3;
 /// The same for the edge of the area, in pixels (sway's).
 const BORDER: f64 = 30.0;
 
+/// How many pixels from an edge of `tile` belong to that edge.
+pub(super) fn near_edge(tile: Rect) -> f64 {
+    f64::from(tile.width.min(tile.height)) * SIDE
+}
+
 /// The edge of `rect` that `to` is nearest to, if that is nearer than `within`: which way the cut
 /// goes, and whether it is the first of the two sides.
-fn side_at(rect: Rect, to: (i32, i32), within: f64) -> Option<(Axis, bool)> {
+pub(super) fn side_at(rect: Rect, to: (i32, i32), within: f64) -> Option<(Axis, bool)> {
     let far = |start: i32, length: u32| f64::from(start) + f64::from(length);
     let (x, y) = (f64::from(to.0), f64::from(to.1));
     [
@@ -461,7 +523,7 @@ fn side_at(rect: Rect, to: (i32, i32), within: f64) -> Option<(Axis, bool)> {
     .map(|(_, side)| side)
 }
 
-fn holds(rect: Rect, at: (i32, i32)) -> bool {
+pub(super) fn holds(rect: Rect, at: (i32, i32)) -> bool {
     let within = |at: i32, start: i32, length: u32| {
         at >= start && i64::from(at) < i64::from(start).saturating_add(i64::from(length))
     };
@@ -491,7 +553,7 @@ impl Layout for TreeLayout {
     }
 
     /// `even` makes both parts of every cut equal; `main +0.05` moves the first cut, which is the
-    /// border of the main window.
+    /// border of the main window. `turn` and `side left`: see the [module docs](self).
     fn message(&self, input: &Input<'_>, text: &str) -> Result<Option<Change>, LayoutError> {
         let of = needs_of(input.tiles);
         let mut tree = Tree::remembered(input.memory);
@@ -512,13 +574,36 @@ impl Layout for TreeLayout {
                     cut.share = share;
                 }
             }
+            ["turn"] => {
+                let focused = input.focused.and_then(|at| input.tiles.get(at));
+                if let Some((root, tile)) = tree.root.as_mut().zip(focused) {
+                    root.turn(tile.id);
+                }
+            }
+            ["side", name] => {
+                let (name, _) = SIDES
+                    .iter()
+                    .find(|(own, _)| own == name)
+                    .ok_or_else(refused)?;
+                tree.side = (tree.side != Some(*name)).then_some(*name);
+            }
             _ => return Err(refused()),
         }
         let memory = tree.memory();
+        let mut order = Vec::new();
+        if let Some(root) = &tree.root {
+            root.leaves(&mut order);
+        }
         Ok((memory != before).then(|| Change {
+            order: Some(order),
             memory: Some(memory),
             ..Change::default()
         }))
+    }
+
+    fn next_before(&self, memory: &Memory) -> Option<bool> {
+        let (_, before) = side_called(Tree::remembered(memory).side?)?;
+        Some(before)
     }
 
     fn drop_at(&self, input: &Input<'_>, at: usize, to: (i32, i32)) -> Option<Change> {
@@ -533,7 +618,6 @@ impl Layout for TreeLayout {
         if target == dragged {
             return None;
         }
-        let shorter = f64::from(tile.width.min(tile.height));
         if let Some((axis, before)) = side_at(input.area, to, BORDER) {
             let rest = root.only(&|id| id != dragged)?;
             let own = Node::Leaf(dragged);
@@ -544,7 +628,7 @@ impl Layout for TreeLayout {
                 first,
                 second,
             }));
-        } else if let Some((axis, before)) = side_at(tile, to, shorter * SIDE) {
+        } else if let Some((axis, before)) = side_at(tile, to, near_edge(tile)) {
             root = root.only(&|id| id != dragged)?;
             root.insert(target, dragged, before, axis, 0.5);
         } else {

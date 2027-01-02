@@ -23,6 +23,11 @@
 //! path, so a release the compositor never sees still ends the cycle. A reload starts with no
 //! cycle.
 //!
+//! # The pointer comes along (`tiling.warp_pointer`, off by default)
+//! When a key picked another window, the pointer moves to the middle of it, unless it is over
+//! that window already. A program that holds the pointer keeps it. As `mouse_warping container`
+//! in sway (`cursor_warp_to_container`; no code copied).
+//!
 //! # Releases match presses
 //! A key whose press ran a shortcut never reached a client, so its release must not either
 //! ([`ChordKeys`]). Keys that are no shortcut go to the focused client untouched, press and
@@ -30,7 +35,7 @@
 
 use smithay::backend::input::KeyState;
 
-use super::{HeadlessWaylandServer, HeadlessWaylandState};
+use super::{HeadlessWaylandServer, HeadlessWaylandState, contains};
 use crate::actions::{ActionOutcome, CompositorAction, KeyModifiers, KeySymbol};
 use crate::wayland_headless::HeadlessError;
 use crate::window_keys::WindowAction;
@@ -124,6 +129,33 @@ impl HeadlessWaylandState {
             self.dismiss_all_popups();
         }
         outcome
+    }
+
+    /// A key has picked a window; see the module docs.
+    pub(super) fn bring_pointer_to_focus(&mut self) {
+        if !self.core.config().tiling.warp_pointer {
+            return;
+        }
+        let focused = self.core.focused_window_id();
+        let Some(rect) = focused
+            .and_then(|id| self.core.spot(id))
+            .map(|w| w.geometry)
+        else {
+            return;
+        };
+        let (x, y) = self.pointer_pos;
+        if contains(rect, x, y) {
+            return;
+        }
+        let middle = (
+            f64::from(rect.x) + f64::from(rect.width) / 2.0,
+            f64::from(rect.y) + f64::from(rect.height) / 2.0,
+        );
+        if let Some(to) = self.constrain(middle) {
+            self.pointer_pos = to;
+            self.redraw_hints.cursor = true;
+            self.send_pointer_position(None);
+        }
     }
 
     /// Ends the `Super+Tab` cycle, keeping the window reached or going back to the first.

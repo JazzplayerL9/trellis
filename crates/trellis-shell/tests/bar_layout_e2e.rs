@@ -18,6 +18,7 @@ use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
 use trellis_comp::scroll::{Scroll, ScrollStep};
 use trellis_comp::stay_awake::ThreadedSleepBlocker;
+use trellis_comp::{KeyModifiers, KeySymbol};
 use trellis_layout::Registry;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{StateSnapshot, TrellisConfig};
@@ -138,6 +139,7 @@ fn picture_span(text: &TextRenderer, width: u32) -> TestResult<(u32, u32)> {
         height,
         scale: 1,
         stay_awake: None,
+        night: None,
         tray: &[],
         notify: None,
         hover: None,
@@ -402,6 +404,28 @@ fn escape_and_a_click_elsewhere_close_the_list_and_change_nothing() -> TestResul
     std::thread::sleep(Duration::from_millis(200));
     assert!(!desk.menu_open()?);
     Ok(())
+}
+
+/// It would change the layout of a workspace the user did not open it on.
+#[test]
+fn the_list_closes_when_another_workspace_comes_into_view() -> TestResult {
+    let desk = Desk::start("leave", "", (1280, 800))?;
+    let tags = |desk: &Desk| -> TestResult<Option<u16>> {
+        let wm = desk.comp(|c| c.wm_state())?;
+        Ok(wm.outputs.first().map(|out| out.selected_tags))
+    };
+    desk.open_menu()?;
+    desk.comp(|c| c.simulate_key(KeyModifiers::SUPER, KeySymbol::Digit(3)))??;
+    assert_eq!(tags(&desk)?, Some(0b100));
+    desk.until_closed()?;
+    // It opens again there, and stays while the workspace does.
+    desk.choose("fair")?;
+    desk.until_layout("fair")?;
+    desk.open_menu()?;
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(desk.menu_open()?);
+    desk.tap(ESC)?;
+    desk.until_closed()
 }
 
 #[test]

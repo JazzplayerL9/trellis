@@ -6,7 +6,6 @@
 //! draft and a running reply; opening it again only has to draw. The Wayland protocol handlers
 //! are in `handlers.rs`.
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,6 +47,7 @@ use super::listen::{Event, Listener};
 use super::listening::{Held, Talk, Undumpable, listener};
 use super::model::{Ask, ChatModel, Phase};
 use super::offer::Clock;
+use super::outgoing::Outgoing;
 use super::presence::Presence;
 use super::quiet::Quiet;
 use super::render::{Hit, HitArea, View, render};
@@ -58,6 +58,7 @@ use super::settings::Settings;
 use super::voice::Speaker;
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::lock_screen::load_user_config_or_default;
+use crate::paste::{Paste, SECRET_NOTICE, TEXT_MIMES, paste};
 use crate::text::{TextRenderer, font_px};
 use crate::theme::LiveTheme;
 
@@ -73,17 +74,6 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(50);
 /// Shortest time between two frames that only show more of a reply: about 15 a second, plenty
 /// for reading along. What the user does is shown at once.
 const STREAM_FRAME: Duration = Duration::from_millis(66);
-
-/// The format by which password managers mark a copy (`KeePassXC`, `KWallet`).
-const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
-
-/// Text formats offered and accepted on the clipboard, best first.
-pub(crate) const TEXT_MIMES: [&str; 4] = [
-    "text/plain;charset=utf-8",
-    "text/plain",
-    "UTF8_STRING",
-    "TEXT",
-];
 
 /// Why the panel could not run.
 #[derive(Debug, Error)]
@@ -227,6 +217,8 @@ pub(super) struct App {
     pub(super) talk_since: Option<Instant>,
     /// Talking without the window.
     pub(super) quiet: Quiet,
+    /// Asks before a secret goes out.
+    pub(super) outgoing: Outgoing,
 }
 
 impl App {
@@ -337,6 +329,7 @@ impl App {
         self.hold.lift();
         self.cancel_talk();
         self.model.clear_notice();
+        self.outgoing.forget();
         // What Ctrl+Enter was offered for is out of sight: the offer goes with it.
         self.model.end_offer();
     }
@@ -675,7 +668,7 @@ impl App {
         }
         // Before the new question is there: the card belongs to the old one.
         if self.model.phase() == Phase::Idle && !self.model.editor.text().trim().is_empty() {
-            if !self.thread_is_told() {
+            if !self.thread_is_told() || self.holds_secret() {
                 return;
             }
             self.end_question();
@@ -848,6 +841,9 @@ impl App {
             return;
         }
         self.model.clear_notice();
+        if command != Command::Send {
+            self.outgoing.forget();
+        }
         if command != Command::Confirm {
             // Any other key calls off a share that waits for its second press.
             self.model.disarm();
@@ -941,6 +937,7 @@ impl App {
         }
         if let Some(hit) = super::render::hit_test(&self.areas, x * scale, y * scale) {
             self.model.clear_notice();
+            self.outgoing.forget();
             self.click(hit);
             return;
         }
@@ -1004,38 +1001,13 @@ impl App {
     }
 
     fn paste(&mut self) {
-        let Some(offer) = self
-            .data_device
-            .as_ref()
-            .and_then(|device| device.data().selection_offer())
-        else {
-            return;
-        };
-        if offer.with_mime_types(|offered| offered.iter().any(|o| o == PASSWORD_HINT)) {
-            // What is sent to an online provider cannot be taken back.
-            self.model
-                .set_notice("Not pasted: your password manager marked it as secret");
-            return;
-        }
-        let mime = offer.with_mime_types(|offered| {
-            TEXT_MIMES
-                .into_iter()
-                .find(|mime| offered.iter().any(|o| o == mime))
-        });
-        let Some(Ok(pipe)) = mime.map(|mime| offer.receive(mime.to_owned())) else {
-            return;
-        };
-        // The other side may be slow, or this very process: read on a thread.
         let sender = self.sender.clone();
-        let mut file = std::fs::File::from(std::os::fd::OwnedFd::from(pipe));
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let limit = u64::try_from(MAX_INPUT_BYTES).unwrap_or(u64::MAX);
-            if file.by_ref().take(limit).read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                let _ = sender.send(Incoming::Pasted(text));
-            }
-        });
+        let done = move |text| {
+            let _ = sender.send(Incoming::Pasted(text));
+        };
+        if paste(self.data_device.as_ref(), MAX_INPUT_BYTES, done) == Paste::Secret {
+            self.model.set_notice(SECRET_NOTICE);
+        }
     }
 
     /// Draws if something changed and the compositor is ready for a frame. Returns how long to
@@ -1292,6 +1264,7 @@ fn connect(
         held: Held::default(),
         hold: Hold::default(),
         talk_since: None,
+        outgoing: Outgoing::default(),
         quiet: Quiet::new(Presence::new(supervisor)),
     };
     // Seats, keyboard and output scale first, so the first frame is right and gets the focus.

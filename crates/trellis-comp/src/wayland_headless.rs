@@ -1,12 +1,33 @@
-//! Headless Smithay Wayland display server for isolated sandbox self-testing and off-screen
-//! verification.
+//! The Wayland and X11 server of Trellis, whatever shows its picture.
 //!
-//! Inspired by Niri's unified virtual-output pathway and Hyprland's `HEADLESS-0` fallback
-//! (see `docs/RESEARCH_COMPOSITOR.md`), this module boots a real Wayland display server
-//! inside a caller-specified `runtime_dir` (for example `/tmp/trellis-test-XXXX`) so real
-//! Wayland clients can connect, negotiate `ServerSide` decorations, map `xdg_toplevel` and
-//! `wlr-layer-shell` surfaces, and receive exact `dwl` tiled geometry from
-//! [`crate::CompositorCore`]—without ever touching the host user's live desktop session.
+//! [`HeadlessWaylandServer`] speaks to the programs, asks [`crate::CompositorCore`] where their
+//! windows go, and says what is on the screen. It draws nothing and has no screen itself, hence
+//! its name: the DRM backend and the window of `--nested` feed it with input and paint what it
+//! lists, and with `--headless` nobody does. So the tests run the same server as the desktop,
+//! in a `runtime_dir` of their own and without touching the user's session. (Niri has one path
+//! for real and virtual outputs, too; Hyprland falls back to an output `HEADLESS-0`. See
+//! `docs/RESEARCH_COMPOSITOR.md`.)
+//!
+//! # Which module has what
+//! - **Windows:** `size_limits`, `dialogs`, `content`, `stacking`, `tab_strip`, `fullscreen`,
+//!   `newcomer`, `show_desktop`, `x11_menus`, `popup_place`.
+//! - **Changing the layout:** `layout_txn` (all windows at once), `motion_state`,
+//!   `pointer_drag`, `window_keys`, `layout_folder`.
+//! - **Keyboard and pointer:** `keyboard_focus`, `activation`, `pointer_target`,
+//!   `pointer_constraint`, `client_cursor`.
+//! - **Pictures:** `buffer_ingest` and `shm_store` (what the programs draw), `scene` (all there is
+//!   to paint, in order), `base_frame`, `behind`, `frame_pacing`, `daylight_state`,
+//!   `night_light_state`, `screen_power`.
+//! - **Clipboard, capture and who may see what:** `selections`, `selection_policy`,
+//!   `clipboard_keeper`, `capture_protocol`, `private_windows`.
+//! - **Parts of Trellis that are programs of their own:** `layer_shell`, `bar_request`,
+//!   `chat_panel`, `clipboard_list`, `key_sheet`, `zone_editor`,
+//!   `power_menu`.
+//! - **Starting programs, and finding their windows again:** `app_windows`, `ai_windows`,
+//!   `command_terminal`, `terminal_apps`, `scene_windows`, `places`, `kept_title`,
+//!   `crash_guard`.
+//! - **Power:** `idle_inhibit`, `low_battery`, `power_press`.
+//! - **Waking up when there is something to do:** `wake_fds`.
 //!
 //! # Mapping toplevels at their initial commit
 //! An `xdg_toplevel` joins the layout at its initial commit, not at `get_toplevel`, so
@@ -121,11 +142,12 @@ use crate::screensaver_bus::ScreenSaverBus;
 use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
-use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets, SavedTab};
+use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets, WindowSpot};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
 mod activation;
 mod ai_windows;
+mod app_windows;
 mod base_frame;
 mod behind;
 mod buffer_ingest;
@@ -146,10 +168,12 @@ mod daylight_state;
 mod dialogs;
 mod frame_pacing;
 mod fullscreen;
+mod gestures;
 mod idle_inhibit;
 mod kept_title;
 mod key_sheet;
 mod keyboard_focus;
+mod keyboard_layout;
 mod layer_shell;
 mod layout_folder;
 mod layout_txn;
@@ -157,6 +181,8 @@ mod low_battery;
 mod motion_state;
 mod newcomer;
 mod night_light_state;
+mod overlay_child;
+mod places;
 mod pointer_constraint;
 mod pointer_drag;
 mod pointer_target;
@@ -178,6 +204,7 @@ mod terminal_apps;
 mod wake_fds;
 mod window_keys;
 mod x11_menus;
+mod zone_editor;
 
 pub use base_frame::BaseFrame;
 pub use capture_protocol::{
@@ -186,7 +213,7 @@ pub use capture_protocol::{
 };
 pub(crate) use content::x11_rect;
 pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
-pub(crate) use key_sheet::terminal_names;
+pub(crate) use key_sheet::{default_terminal, terminal_names};
 pub use keyboard_focus::KeyboardFocus;
 pub use layout_folder::user_layout_folder;
 pub use pointer_constraint::PointerMotion;
@@ -352,6 +379,8 @@ pub struct FloatingShmPlacement<'a> {
 struct TrackedToplevel {
     window_id: u64,
     surface: ToplevelSurface,
+    /// The process of its client, which never changes.
+    pid: Option<i32>,
     restored: bool,
     sizing: dialogs::Sizing,
     /// Set until it draws, if it came into the tiled layout.
@@ -360,33 +389,12 @@ struct TrackedToplevel {
     kept_title: Option<kept_title::KeptTitle>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PendingRestore {
-    slot_index: usize,
-    tag_mask: u16,
-    floating: bool,
-    /// Where it floated.
-    place: Option<Rect>,
-    /// Its share of its row or column.
-    share: f32,
-    /// Which tab of a group it was.
-    tab: Option<SavedTab>,
-    focused: bool,
-    has_focused_peer: bool,
-}
-
-#[derive(Debug, Clone)]
-struct PendingAppRestore {
-    app_id_lower: String,
-    restore: PendingRestore,
-    expires_at: Instant,
-}
-
 /// Smithay compositor state bridging real Wayland protocol handlers onto [`CompositorCore`].
 pub struct HeadlessWaylandState {
     /// Pure-Rust `dwl` tiling core.
     pub core: CompositorCore,
     display_handle: DisplayHandle,
+    widget_program: private_windows::WidgetProgram,
     compositor_state: CompositorState,
     shm_state: ShmState,
     dmabuf_state: DmabufState,
@@ -439,8 +447,6 @@ pub struct HeadlessWaylandState {
     frame_callbacks: frame_pacing::FrameCallbacks,
     /// What takes time while messages of programs are read.
     within: Within,
-    /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
-    placeholder_ids: Vec<u64>,
     /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
     toplevels: HashMap<ObjectId, TrackedToplevel>,
     /// `xdg_toplevel`s created but not yet initially committed, so not yet in the layout.
@@ -479,6 +485,7 @@ pub struct HeadlessWaylandState {
     window_keys: window_keys::WindowKeyState,
     /// The keyboard shortcuts in effect.
     shortcuts: key_sheet::Shortcuts,
+    keyboard_layout: keyboard_layout::KeyboardLayout,
     /// The lock we confirmed with `locked`; only it may end the session lock.
     confirmed_lock: Option<ConfirmedSessionLock>,
     /// Whether at least one lock surface has committed a frame during the active lock.
@@ -511,16 +518,15 @@ pub struct HeadlessWaylandState {
     dmabuf_buffers: HashMap<ObjectId, CommittedDmabuf>,
     /// Superseded `dmabuf` `WlBuffer`s released right after the next GLES frame finishes.
     retired_dmabuf_buffers: Vec<WlBuffer>,
-    /// Reload-restored client PIDs mapped to their saved tiling slot, tags, and focus flag.
-    pending_restores: HashMap<i32, PendingRestore>,
+    /// Where the windows from before a reload were.
+    places: places::Places,
     /// What the terminals that are still to open were called, by process.
     pending_titles: HashMap<i32, kept_title::KeptTitle>,
-    /// Reload-restored GUI apps matched by `app_id` (handles apps like Firefox/Brave that fork
-    /// through wrapper scripts and connect under a child PID).
-    pending_app_restores: Vec<PendingAppRestore>,
     /// Windows of applications the AI started; they never take the keyboard from the user.
     ai_windows: ai_windows::AiWindows,
     scene_windows: scene_windows::SceneWindows,
+    /// The shortcut of a program that was pressed and not carried out yet.
+    app_asked: Option<crate::app_keys::AppAsked>,
     /// Screen-capture sessions, frames and the published window list.
     capture: capture_protocol::CaptureProtocolState,
     /// Layout transactions: tiled geometry changes reach the screen together (see
@@ -545,6 +551,7 @@ pub struct HeadlessWaylandState {
     _cursor_shapes: CursorShapeManagerState,
     /// Clients that hold the pointer.
     constraints: pointer_constraint::Constraints,
+    gestures: gestures::Gestures,
     /// The pointer image the client under it chose.
     client_cursor: crate::cursor::CursorShape,
     /// Day or night (see the `daylight_state` submodule).
@@ -573,8 +580,10 @@ impl HeadlessWaylandState {
 
         Ok(Self {
             shortcuts: key_sheet::Shortcuts::of(&core),
+            keyboard_layout: keyboard_layout::KeyboardLayout::default(),
             core,
             display_handle: dh.clone(),
+            widget_program: private_windows::widget_program(),
             compositor_state,
             shm_state: ShmState::new::<Self>(dh, vec![]),
             dmabuf_state: DmabufState::new(),
@@ -609,7 +618,6 @@ impl HeadlessWaylandState {
             tab_strips: tab_strip::TabStrips::default(),
             frame_callbacks: frame_pacing::FrameCallbacks::default(),
             within: Within::default(),
-            placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
             unmapped_toplevels: HashMap::new(),
             fullscreen_on_map: std::collections::HashSet::new(),
@@ -640,11 +648,11 @@ impl HeadlessWaylandState {
             next_shm_revision: 0,
             dmabuf_buffers: HashMap::new(),
             retired_dmabuf_buffers: Vec::new(),
-            pending_restores: HashMap::new(),
+            places: places::Places::default(),
             pending_titles: HashMap::new(),
-            pending_app_restores: Vec::new(),
             ai_windows: ai_windows::AiWindows::default(),
             scene_windows: scene_windows::SceneWindows::default(),
+            app_asked: None,
             capture: capture_protocol::CaptureProtocolState::new(dh),
             layout_txn: LayoutTransactions::new(),
             saved_buffers: HashMap::new(),
@@ -656,6 +664,7 @@ impl HeadlessWaylandState {
             activation: activation::Activation::new(dh),
             _cursor_shapes: CursorShapeManagerState::new::<Self>(dh),
             constraints: pointer_constraint::Constraints::new(dh),
+            gestures: gestures::Gestures::new(dh),
             client_cursor: crate::cursor::CursorShape::default(),
             light: daylight_state::Light::default(),
         })
@@ -682,26 +691,6 @@ impl HeadlessWaylandState {
     fn elapsed_ms(&self) -> u32 {
         let wrapped = self.start_time.elapsed().as_millis() & u128::from(u32::MAX);
         u32::try_from(wrapped).unwrap_or_default()
-    }
-
-    /// Seeds starter welcome placeholder windows that are automatically unmapped the moment
-    /// the first real Wayland client (`foot`, etc.) maps a toplevel window.
-    pub fn seed_starter_placeholders(&mut self, specs: Vec<NewWindowSpec>) {
-        for spec in specs {
-            let id = self.core.map_window(spec);
-            self.placeholder_ids.push(id);
-        }
-        self.surface_dirty = true;
-    }
-
-    pub(crate) fn clear_placeholders_if_present(&mut self) {
-        if self.placeholder_ids.is_empty() {
-            return;
-        }
-        let ids = std::mem::take(&mut self.placeholder_ids);
-        for id in ids {
-            self.core.unmap_window(id);
-        }
     }
 
     /// The performance counters since they were last reported (see [`crate::perf_stats`]).
@@ -803,7 +792,7 @@ impl HeadlessWaylandState {
             let lock = self.lock_surfaces.last();
             lock.map(|ls| KeyboardFocus::Wayland(ls.wl_surface().clone()))
         } else {
-            let focused_id = self.core.export_wm_state().focused_window_id;
+            let focused_id = self.core.focused_window_id();
             for x11 in self.x11_windows.values() {
                 if !x11.override_redirect && x11.window_id.is_some() {
                     let active = x11.window_id == focused_id;
@@ -858,6 +847,7 @@ impl HeadlessWaylandState {
         self.ask_for_light();
         self.night_light.look_again();
         self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
+        self.follow_keyboard_settings();
         self.idle_tracker.lock_triggered = false;
         self.idle_tracker.last_input_activity = Instant::now();
         self.push_all_toplevel_configures();
@@ -1093,7 +1083,7 @@ impl HeadlessWaylandState {
         if self.core.config().input.focus_follows_mouse
             && !self.session_locked
             && let Some(win_id) = self.window_id_under_pointer()
-            && self.core.export_wm_state().focused_window_id != Some(win_id)
+            && self.core.focused_window_id() != Some(win_id)
         {
             self.core.focus_window(Some(win_id));
             self.sync_keyboard_focus();
@@ -1110,30 +1100,26 @@ impl HeadlessWaylandState {
     ///
     /// Same placement rule as Smithay's desktop renderer: window position + popup offset
     /// (relative to the parent's window geometry) - the popup's own geometry origin. Behind a
-    /// fullscreen window there are none.
-    fn visible_popups(&self) -> Vec<(WlSurface, Point<i32, Logical>)> {
+    /// fullscreen window there are none. Each comes with its window.
+    fn visible_popups(&self) -> Vec<(WlSurface, Point<i32, Logical>, WindowSpot)> {
         if self.session_locked || self.toplevels.is_empty() {
             return Vec::new();
         }
-        let wm = self.core.export_wm_state();
-        let active_tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let active_tags = self.core.shown_tags();
         let cover = self.fullscreen_cover();
         let mut out = Vec::new();
+        let stacked = self.stacked(self.core.spots().collect());
         for level in [0, 1] {
-            for summary in &wm.windows {
-                if self.stack_level(summary, cover) != Some(level)
-                    || (summary.tag_mask & active_tags) == 0
+            for &spot in &stacked {
+                if self.stack_level(spot, cover) != Some(level)
+                    || (spot.tag_mask & active_tags) == 0
                 {
                     continue;
                 }
-                let Some(tracked) = self.toplevels.values().find(|t| t.window_id == summary.id)
-                else {
+                let Some(tracked) = self.toplevels.values().find(|t| t.window_id == spot.id) else {
                     continue;
                 };
-                let client = self.client_rect(tracked.surface.wl_surface(), summary.geometry);
+                let client = self.client_rect(tracked.surface.wl_surface(), spot.geometry);
                 let win_loc = Point::<i32, Logical>::from((client.x, client.y));
                 for (popup, offset) in
                     PopupManager::popups_for_surface(tracked.surface.wl_surface())
@@ -1142,7 +1128,7 @@ impl HeadlessWaylandState {
                         continue;
                     }
                     let origin = win_loc + offset - popup.geometry().loc;
-                    out.push((popup.wl_surface().clone(), origin));
+                    out.push((popup.wl_surface().clone(), origin, spot));
                 }
             }
         }
@@ -1175,7 +1161,7 @@ impl HeadlessWaylandState {
         self.visible_popups()
             .into_iter()
             .rev()
-            .find_map(|(surface, origin)| {
+            .find_map(|(surface, origin, _)| {
                 let popup = self.popups.find_popup(&surface)?;
                 let geo = popup.geometry();
                 let x0 = f64::from(origin.x.saturating_add(geo.loc.x));
@@ -1305,10 +1291,7 @@ impl HeadlessWaylandState {
                 }) => {
                     let raised = self.core.raise_window(win_id);
                     let released = self.release_on_demand_layer();
-                    if released
-                        || raised
-                        || self.core.export_wm_state().focused_window_id != Some(win_id)
-                    {
+                    if released || raised || self.core.focused_window_id() != Some(win_id) {
                         self.core.focus_window(Some(win_id));
                         self.sync_keyboard_focus();
                         self.push_all_toplevel_configures();
@@ -1348,7 +1331,7 @@ impl HeadlessWaylandState {
         pointer.frame(self);
     }
 
-    /// Finds any visible window (real Wayland client OR starter placeholder) at `pointer_pos`.
+    /// Finds any visible window at `pointer_pos`.
     fn window_id_under_pointer(&self) -> Option<u64> {
         // Same hit test that delivers pointer events, so the window that gets focus on click
         // is always the one receiving the click. Popups/menus and override-redirect windows
@@ -1405,11 +1388,7 @@ impl HeadlessWaylandState {
         if let Some((popup, origin)) = self.popup_under_pointer() {
             return Some(PointerHit::other(popup, origin));
         }
-        let wm = self.core.export_wm_state();
-        let active_tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, trellis_proto::OutputState::window_tags);
+        let active_tags = self.core.shown_tags();
         let cover = self.fullscreen_cover();
 
         // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.
@@ -1457,13 +1436,13 @@ impl HeadlessWaylandState {
 
         // 3. Managed Wayland and XWayland windows (floating above tiled; or the fullscreen window
         // and what rose above it).
-        let stacked = self.stacked(&wm);
+        let stacked = self.stacked(self.core.spots().collect());
         for level in [1, 0] {
-            for summary in stacked.iter().rev() {
-                if self.stack_level(summary, cover) == Some(level)
-                    && (summary.tag_mask & active_tags) != 0
-                    && (contains(summary.geometry, px, py) || self.is_on_strip_of(summary))
-                    && let Some(hit) = self.hit_on_window(summary)
+            for &spot in stacked.iter().rev() {
+                if self.stack_level(spot, cover) == Some(level)
+                    && (spot.tag_mask & active_tags) != 0
+                    && (contains(spot.geometry, px, py) || self.is_on_strip_of(spot.id))
+                    && let Some(hit) = self.hit_on_window(spot)
                 {
                     return Some(hit);
                 }
@@ -1474,26 +1453,26 @@ impl HeadlessWaylandState {
             .map(|(surface, origin)| PointerHit::other(surface, origin))
     }
 
-    /// The hit on the window of `summary`, which the pointer is in. `None` for an X11 window that
+    /// The hit on the window at `spot`, which the pointer is in. `None` for an X11 window that
     /// has no surface yet.
-    fn hit_on_window(&self, summary: &trellis_proto::WindowSummary) -> Option<PointerHit> {
-        let tracked = self.toplevels.values().find(|t| t.window_id == summary.id);
+    fn hit_on_window(&self, spot: WindowSpot) -> Option<PointerHit> {
+        let tracked = self.toplevels.values().find(|t| t.window_id == spot.id);
         if let Some(tracked) = tracked {
             let offset = xdg_geometry_offset(&tracked.surface);
             let root = tracked.surface.wl_surface().clone();
-            let client = self.client_rect(&root, summary.geometry);
-            return Some(self.window_hit(summary.id, client, root, offset));
+            let client = self.client_rect(&root, spot.geometry);
+            return Some(self.window_hit(spot.id, client, root, offset));
         }
         let mut x11 = self.x11_windows.values();
-        let window = x11.find(|x| x.window_id == Some(summary.id))?;
+        let window = x11.find(|x| x.window_id == Some(spot.id))?;
         let root = window.surface.wl_surface()?;
-        let client = self.content_rect(summary.geometry);
-        Some(self.window_hit(summary.id, client, root, Point::from((0, 0))))
+        let client = self.content_rect(spot.geometry);
+        Some(self.window_hit(spot.id, client, root, Point::from((0, 0))))
     }
 
     /// Which windows to look at first: `1` for those above, `0` for those below, `None` for one
     /// hidden behind `cover`.
-    fn stack_level(&self, window: &trellis_proto::WindowSummary, cover: Option<u64>) -> Option<u8> {
+    fn stack_level(&self, window: WindowSpot, cover: Option<u64>) -> Option<u8> {
         if cover.is_none() {
             return Some(u8::from(window.floating));
         }
@@ -2121,7 +2100,6 @@ impl HeadlessWaylandState {
     /// final floating decision, like niri; it still maps before the first buffer (unlike
     /// `dwl`/sway) because the layout has to exist to size the first configure.
     fn map_toplevel_on_initial_commit(&mut self, surface: ToplevelSurface) {
-        self.clear_placeholders_if_present();
         let surf_id = surface.wl_surface().id();
         let (title, app_id) = read_toplevel_metadata(&surface);
         let pid = self
@@ -2137,12 +2115,7 @@ impl HeadlessWaylandState {
             .and_then(|kept| kept.instead_of(title.as_deref()))
             .map(str::to_owned)
             .or(title);
-        let pending_by_pid = pid.and_then(|pid| self.pending_restores.remove(&pid));
-        let pending_restore = pending_by_pid.or_else(|| {
-            app_id
-                .as_deref()
-                .and_then(|aid| self.take_pending_app_restore(aid))
-        });
+        let pending_restore = self.places.take(pid, app_id.as_deref().unwrap_or_default());
         let restored_now = pending_restore.is_some();
         let in_scene = (!restored_now)
             .then(|| self.scene_place_on_map(pid, app_id.as_deref().unwrap_or_default()))
@@ -2178,6 +2151,7 @@ impl HeadlessWaylandState {
             TrackedToplevel {
                 window_id,
                 surface,
+                pid,
                 restored: restored_now,
                 sizing,
                 newcomer: (!self.core.floats(window_id) && !restored_now && !wants_fullscreen)
@@ -2326,8 +2300,7 @@ impl HeadlessWaylandState {
         real_pid: Option<i32>,
         auto_focus: bool,
     ) -> (u64, bool) {
-        let by_pid = pid.and_then(|p| self.pending_restores.remove(&p));
-        let restore = by_pid.or_else(|| self.take_pending_app_restore(&spec.app_id));
+        let restore = self.places.take(pid, &spec.app_id);
         let restored = restore.is_some();
         let in_scene = (!restored)
             .then(|| self.scene_place_on_map(real_pid, &spec.app_id))
@@ -2354,9 +2327,9 @@ impl HeadlessWaylandState {
     }
 
     /// Puts a window back where it was before the reload.
-    fn restore_placement(&mut self, window_id: u64, restore: &PendingRestore) {
-        if let Some(place) = restore.place {
-            self.core.restore_floating_place(window_id, place);
+    fn restore_placement(&mut self, window_id: u64, restore: &places::Place) {
+        if let Some(rect) = restore.rect {
+            self.core.restore_floating_place(window_id, rect);
         }
         self.core.set_tile_share(window_id, restore.share);
         self.core.apply_restored_window_placement(
@@ -2365,28 +2338,17 @@ impl HeadlessWaylandState {
             restore.slot_index,
             restore.floating,
             restore.focused,
-            restore.has_focused_peer,
+            self.places.focus_comes_back,
         );
-        if restore.place.is_none() {
+        if restore.rect.is_none() {
             self.core.place_new_window(window_id);
         }
         if let Some(tab) = restore.tab {
             self.core.rejoin_group(window_id, tab);
         }
-    }
-
-    fn take_pending_app_restore(&mut self, app_id: &str) -> Option<PendingRestore> {
-        let now = Instant::now();
-        self.pending_app_restores.retain(|p| p.expires_at > now);
-        let needle = app_id.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return None;
+        if restore.fullscreen {
+            self.core.restore_fullscreen(window_id);
         }
-        let pos = self
-            .pending_app_restores
-            .iter()
-            .position(|p| p.app_id_lower == needle)?;
-        Some(self.pending_app_restores.remove(pos).restore)
     }
 
     fn sync_toplevel_metadata(&mut self, surface: &ToplevelSurface) {
@@ -2412,7 +2374,7 @@ impl HeadlessWaylandState {
                 .update_window_metadata(window_id, title, app_id.clone());
         if !already_restored
             && let Some(ref aid) = app_id
-            && let Some(restore) = self.take_pending_app_restore(aid)
+            && let Some(restore) = self.places.take(None, aid)
         {
             if let Some(tracked) = self.toplevels.get_mut(&surf_id) {
                 tracked.restored = true;
@@ -2497,7 +2459,9 @@ impl HeadlessWaylandState {
         // Before the buffers are ingested: a null buffer on a shown toplevel unmaps it, and
         // its last frame must still be there to become the closing snapshot.
         let unmapped_now = self.unmap_toplevel_on_null_buffer(surface);
+        let was_drawn = self.shm_buffers.contains_key(&surf_id);
         self.ingest_surface_tree_buffers(surface);
+        let is_drawn = self.shm_buffers.contains_key(&surf_id);
         self.popups.commit(surface);
         // The commit that unmapped a toplevel is not its next initial commit.
         if !unmapped_now && let Some(toplevel) = self.unmapped_toplevels.remove(&surf_id) {
@@ -2544,9 +2508,13 @@ impl HeadlessWaylandState {
                 s.size = Some(target_size);
                 changed
             });
-            if needs_configure {
+            // The bar was hidden by this commit; the next one without a buffer shows it again,
+            // and waits for an answer.
+            let hidden_now = was_drawn && !is_drawn;
+            if (needs_configure || !is_drawn) && !hidden_now {
                 ls.send_configure();
             }
+            self.surface_dirty |= hidden_now;
             self.recompute_layer_insets();
         }
 
@@ -2703,6 +2671,7 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
         self.output.enter(surface.wl_surface());
         layer_shell::record_layer_namespace(&surface, &namespace);
         clipboard_list::record_surface(&surface);
+        self.record_private_widget(&surface);
         debug!(%namespace, "registered wlr-layer-shell surface (awaiting initial commit)");
         self.layer_surfaces.push(surface);
     }
@@ -3118,6 +3087,8 @@ pub struct HeadlessWaylandServer {
     low_battery: low_battery::LowBatteryLink,
     /// The list of shortcuts, while it is open.
     key_sheet: key_sheet::KeySheetLink,
+    /// The editor for zones, while it is open.
+    zone_editor: Option<overlay_child::OverlayChild>,
     /// The clipboard list ([`clipboard_list`]).
     clipboard_list: clipboard_list::ClipboardListLink,
     power_press: power_press::ButtonLink,
@@ -3130,7 +3101,7 @@ pub struct HeadlessWaylandServer {
 struct DeferredLaunch {
     saved: SavedGuiApp,
     old_pid: Option<i32>,
-    restore: PendingRestore,
+    place: places::PlaceId,
     spawn: bool,
     deadline: Instant,
 }
@@ -3215,7 +3186,9 @@ impl HeadlessWaylandServer {
         let display: Display<HeadlessWaylandState> =
             Display::new().map_err(|err| HeadlessError::WaylandInit(err.to_string()))?;
         let dh = display.handle();
-        let state = HeadlessWaylandState::new(&dh, config, phys_width, phys_height, output_scale)?;
+        let mut state =
+            HeadlessWaylandState::new(&dh, config, phys_width, phys_height, output_scale)?;
+        state.follow_keyboard_settings();
         let (logical_w, logical_h) = state.output_size();
 
         info!(
@@ -3260,6 +3233,7 @@ impl HeadlessWaylandServer {
             power_menu: power_menu::PowerMenuLink::default(),
             low_battery: low_battery::LowBatteryLink::default(),
             key_sheet: key_sheet::KeySheetLink::default(),
+            zone_editor: None,
             clipboard_list: clipboard_list::ClipboardListLink::default(),
             power_press: power_press::ButtonLink::default(),
             locked_hint: None,
@@ -3473,6 +3447,9 @@ impl HeadlessWaylandServer {
         if action != CompositorAction::ToggleKeySheet {
             self.close_key_sheet();
         }
+        if action != CompositorAction::EditZones {
+            self.close_zone_editor();
+        }
         if !matches!(action, CompositorAction::ClipboardList { .. }) {
             self.close_clipboard_list();
         }
@@ -3494,6 +3471,9 @@ impl HeadlessWaylandServer {
                     self.state.release_on_demand_layer();
                 }
                 self.state.after_core_change();
+                if moves_focus {
+                    self.state.bring_pointer_to_focus();
+                }
             }
             ActionOutcome::CloseWindowRequested(target_id) => {
                 let _ = self.request_close(target_id);
@@ -3529,10 +3509,13 @@ impl HeadlessWaylandServer {
             }
             ActionOutcome::NightLightRequested(cmd) => self.state.apply_night_light(cmd),
             ActionOutcome::PowerMenuRequested => self.open_power_menu(),
+            ActionOutcome::ExitRequested => self.ask_to_log_out(),
             ActionOutcome::KeySheetRequested => self.toggle_key_sheet(),
+            ActionOutcome::ZoneEditorRequested => self.toggle_zone_editor(),
             ActionOutcome::SceneRequested(ref id) => {
                 self.state.scene_windows.asked = Some(id.clone());
             }
+            ActionOutcome::AppRequested(ref asked) => self.state.app_asked = Some(asked.clone()),
             ActionOutcome::ClipboardListRequested { older } => self.clipboard_list_tap(older),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("talk_to_ai") => self.talk_to_chat_panel(),
@@ -3541,7 +3524,6 @@ impl HeadlessWaylandServer {
             }
             ActionOutcome::PrivacyChanged(_)
             | ActionOutcome::ShellSignal(_)
-            | ActionOutcome::ExitRequested
             | ActionOutcome::ReloadRequested
             | ActionOutcome::NoOp => {}
         }
@@ -3681,6 +3663,7 @@ impl HeadlessWaylandServer {
             let floating = own.is_some_and(|placed| placed.floating);
             let place = core.floating_place(summary.id);
             let share = core.tile_share(summary.id);
+            let fullscreen = summary.fullscreen;
             let tab = core.saved_tab(summary.id);
             // A Trellis shpool session identifies a terminal regardless of its app_id.
             let owns_session =
@@ -3711,6 +3694,7 @@ impl HeadlessWaylandServer {
                         session,
                         floating,
                         place,
+                        fullscreen,
                         share,
                         tab,
                     });
@@ -3727,6 +3711,7 @@ impl HeadlessWaylandServer {
                     tag_mask: summary.tag_mask,
                     floating,
                     place,
+                    fullscreen,
                     share,
                     tab,
                     focused,
@@ -3783,7 +3768,7 @@ impl HeadlessWaylandServer {
             }
             let restore = i32::try_from(pid)
                 .ok()
-                .and_then(|p| self.state.pending_restores.get(&p).copied());
+                .and_then(|p| self.state.places.of_process(p));
             let title = i32::try_from(pid)
                 .ok()
                 .and_then(|p| self.state.pending_titles.get(&p))
@@ -3796,7 +3781,8 @@ impl HeadlessWaylandServer {
                 slot_index: restore.map_or(next_slot, |r| r.slot_index),
                 session: Some(session.clone()),
                 floating: restore.is_some_and(|r| r.floating),
-                place: restore.and_then(|r| r.place),
+                place: restore.and_then(|r| r.rect),
+                fullscreen: restore.is_some_and(|r| r.fullscreen),
                 share: restore.map_or(1.0, |r| r.share),
                 tab: restore.and_then(|r| r.tab),
             });
@@ -3832,15 +3818,7 @@ impl HeadlessWaylandServer {
             .values()
             .find(|t| t.window_id == window_id)
         {
-            let client = self
-                .state
-                .display_handle
-                .get_client(tracked.surface.wl_surface().id())
-                .ok()?;
-            return client
-                .get_credentials(&self.state.display_handle)
-                .ok()
-                .map(|creds| creds.pid);
+            return tracked.pid;
         }
         self.state
             .x11_windows
@@ -3881,10 +3859,9 @@ impl HeadlessWaylandServer {
             .core
             .expect_layout_memories(&ckpt.layout_memories);
         self.state.surface_dirty = true;
-        self.state.pending_restores.clear();
+        self.state.places.clear();
         self.state.pending_titles.clear();
-        self.state.pending_app_restores.clear();
-        let has_focused_peer =
+        self.state.places.focus_comes_back =
             ckpt.terminals.iter().any(|t| t.focused) || ckpt.apps.iter().any(|a| a.focused);
 
         if ckpt.terminals.is_empty() && ckpt.apps.is_empty() {
@@ -3904,19 +3881,17 @@ impl HeadlessWaylandServer {
                 if session.is_some() {
                     self.state.keep_title(pid_i32, saved.title.as_ref());
                 }
-                self.state.pending_restores.insert(
-                    pid_i32,
-                    PendingRestore {
-                        slot_index: saved.slot_index,
-                        tag_mask: saved.tag_mask,
-                        floating: saved.floating,
-                        place: saved.place,
-                        share: saved.share,
-                        tab: saved.tab,
-                        focused: saved.focused,
-                        has_focused_peer,
-                    },
-                );
+                let place = places::Place {
+                    slot_index: saved.slot_index,
+                    tag_mask: saved.tag_mask,
+                    floating: saved.floating,
+                    rect: saved.place,
+                    fullscreen: saved.fullscreen,
+                    share: saved.share,
+                    tab: saved.tab,
+                    focused: saved.focused,
+                };
+                self.state.places.keep_for_process(place, pid_i32);
             }
         }
 
@@ -3926,43 +3901,35 @@ impl HeadlessWaylandServer {
         let app_expires = Instant::now() + Duration::from_secs(30);
         let launch_deadline = Instant::now() + RELAUNCH_MAX_WAIT;
         for saved in &ckpt.apps {
-            let restore = PendingRestore {
+            let place = places::Place {
                 slot_index: saved.slot_index,
                 tag_mask: saved.tag_mask,
                 floating: saved.floating,
-                place: saved.place,
+                rect: saved.place,
+                fullscreen: saved.fullscreen,
                 share: saved.share,
                 tab: saved.tab,
                 focused: saved.focused,
-                has_focused_peer,
             };
             let app_key = saved.app_id.trim().to_ascii_lowercase();
             let is_single_instance = matches!(
                 app_key.as_str(),
                 "firefox" | "firefox-esr" | "brave-browser" | "chromium" | "google-chrome"
             );
-            let should_spawn =
-                !is_single_instance || spawned_single_instance.insert(app_key.clone());
+            let should_spawn = !is_single_instance || spawned_single_instance.insert(app_key);
             let mut relaunch = saved.clone();
             relaunch.argv = crate::persistence::normalize_relaunch_argv(relaunch.argv);
-            if let Some(old_pid) = saved.pid {
-                // If the old instance reconnects instead of dying, put it back in its slot.
-                self.state.pending_restores.insert(old_pid, restore);
-            }
+            // If the old instance reconnects instead of dying, its windows go back to their places.
+            let app_id = &saved.app_id;
+            let places = &mut self.state.places;
+            let place = places.keep_for_app(place, saved.pid, app_id, app_expires);
             self.deferred_launches.push(DeferredLaunch {
                 saved: relaunch,
                 old_pid: saved.pid,
-                restore,
+                place,
                 spawn: should_spawn,
                 deadline: launch_deadline,
             });
-            if !app_key.is_empty() {
-                self.state.pending_app_restores.push(PendingAppRestore {
-                    app_id_lower: app_key,
-                    restore,
-                    expires_at: app_expires,
-                });
-            }
         }
     }
 
@@ -4094,21 +4061,8 @@ impl HeadlessWaylandServer {
 
     /// Process IDs of clients that currently have a mapped toplevel.
     fn live_toplevel_client_pids(&self) -> std::collections::HashSet<i32> {
-        self.state
-            .toplevels
-            .values()
-            .filter_map(|t| {
-                let client = self
-                    .state
-                    .display_handle
-                    .get_client(t.surface.wl_surface().id())
-                    .ok()?;
-                client
-                    .get_credentials(&self.state.display_handle)
-                    .ok()
-                    .map(|c| c.pid)
-            })
-            .collect()
+        let windows = self.state.toplevels.values();
+        windows.filter_map(|window| window.pid).collect()
     }
 
     /// Spawns relaunches whose old instance has exited (or whose wait timed out).
@@ -4130,22 +4084,44 @@ impl HeadlessWaylandServer {
                 waiting.push(launch);
                 continue;
             }
-            // Resolved either way: the old PID's restore slot must not linger, or a reused PID
-            // could later be dropped into it.
-            if !survived && let Some(old) = launch.old_pid {
-                let _ = self.state.pending_restores.remove(&old);
+            // Resolved either way: the old PID must not keep a place, or a reused PID could
+            // later be dropped into it.
+            if !survived {
+                self.state.places.is_now(launch.place, None);
             }
             if survived || !launch.spawn {
                 continue;
             }
             if let Some(pid) = self.spawn_gui_app(&launch.saved) {
                 if let Ok(pid_i32) = i32::try_from(pid) {
-                    self.state.pending_restores.insert(pid_i32, launch.restore);
+                    self.state.places.is_now(launch.place, Some(pid_i32));
                 }
                 self.relaunched_apps.insert(pid, launch.saved);
             }
         }
         self.deferred_launches = waiting;
+    }
+
+    /// Tells the user what they should know and nobody has told them.
+    fn tell_news(&mut self) {
+        self.tell_what_did_not_come_back();
+        self.tell_unknown_layout();
+    }
+
+    /// After a reload: names the windows that are still missing when their time is up.
+    fn tell_what_did_not_come_back(&mut self) {
+        if self.spawns_frozen || !self.deferred_launches.is_empty() {
+            return;
+        }
+        let missing = self.state.places.take_missing(Instant::now());
+        if !missing.is_empty() {
+            let missing = places::describe_missing(&missing);
+            warn!(
+                windows = missing,
+                "windows that did not come back after the reload"
+            );
+            self.tell_session("Not back after the reload", &missing);
+        }
     }
 
     fn spawn_gui_app(&mut self, saved: &SavedGuiApp) -> Option<u32> {
@@ -4198,8 +4174,8 @@ impl HeadlessWaylandServer {
 
     /// Spawns the `Super+R` application launcher chosen by [`crate::launcher::plan_launcher`]:
     /// `[launcher] command` if set, else the themed `j4-dmenu-desktop` + `bemenu` menu, else
-    /// (either tool missing from `PATH`, logged once) the `foot` + `trellis-shell --launcher`
-    /// window. It gets the same Wayland/X11 environment as terminals, plus
+    /// (either tool missing from `PATH` or too old, logged once) `trellis-shell --launcher` in a
+    /// terminal. It gets the same Wayland/X11 environment as terminals, plus
     /// `BEMENU_BACKEND=wayland`, and is reaped like every spawned child.
     /// With entries for the user's scenes, if there are any.
     pub fn spawn_launcher(&mut self) {
@@ -4207,7 +4183,6 @@ impl HeadlessWaylandServer {
             return;
         }
         let runtime_dir = self.session_runtime_dir();
-        let path_var = std::env::var_os("PATH");
         let usage_log = crate::launcher::usage_log_path(
             std::env::var_os("XDG_STATE_HOME").as_deref(),
             std::env::var_os("HOME").as_deref(),
@@ -4220,14 +4195,18 @@ impl HeadlessWaylandServer {
             self.state.core.config(),
             usage_log.as_deref(),
             self.terminal_persistence,
-            |program| crate::launcher::program_on_path(program, path_var.as_deref()),
+            &crate::launcher::Tools {
+                terminal: trellis_proto::terminals::usual(),
+                on_path: &trellis_proto::programs::is_installed,
+                knows: &crate::launcher::has_option,
+            },
         );
         if let crate::launcher::LauncherKind::TerminalFallback { ref missing } = plan.kind
             && crate::launcher::first_fallback_warning()
         {
             warn!(
                 ?missing,
-                "Super+R: bemenu launcher unavailable; using the foot + trellis-shell --launcher fallback (install bemenu-wayland and j4-dmenu-desktop)"
+                "Super+R: bemenu launcher unavailable; using trellis-shell --launcher in a terminal (needs bemenu for Wayland and j4-dmenu-desktop 3.2)"
             );
         }
         let Some(program) = plan.argv.first() else {
@@ -4444,23 +4423,21 @@ impl HeadlessWaylandServer {
             return;
         }
         let runtime_dir = self.session_runtime_dir();
-        let mut cmd = Command::new("foot");
-        cmd.args([
-            "-a",
-            "trellis-safe-shell",
-            "-T",
-            "Trellis Safe Mode",
-            "-w",
-            "760x480",
-            "-e",
-            "trellis-safe-shell",
-        ])
-        .env("WAYLAND_DISPLAY", &self.socket_name)
-        .env("XDG_RUNTIME_DIR", runtime_dir)
-        .env("XDG_SESSION_TYPE", "wayland")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        let look = trellis_proto::terminals::Look {
+            app_id: Some("trellis-safe-shell"),
+            title: Some("Trellis Safe Mode"),
+            size: Some((760, 480)),
+        };
+        let terminal = trellis_proto::terminals::usual();
+        let mut cmd = Command::new(terminal.program());
+        cmd.args(terminal.run_args(look))
+            .arg("trellis-safe-shell")
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         if let Some(ref disp) = self.state.x11_display {
             cmd.env("DISPLAY", disp);
         }
@@ -4532,8 +4509,9 @@ impl HeadlessWaylandServer {
         let wanted_session = self
             .terminal_persistence
             .then(|| session.map_or_else(crate::persistence::new_session_name, str::to_owned));
-        for bin in key_sheet::terminal_programs() {
-            let supports = crate::persistence::terminal_supports_sessions(&bin);
+        for terminal in key_sheet::terminal_programs() {
+            let bin = terminal.program();
+            let supports = terminal.has_own_process();
             if session.is_some() && self.terminal_persistence && !supports {
                 // Reattaching an existing session needs a terminal that can host it; a plain
                 // terminal would neither show the shell nor track it (and orphan adoption would
@@ -4541,11 +4519,11 @@ impl HeadlessWaylandServer {
                 continue;
             }
             let session_name = wanted_session.clone().filter(|_| supports);
-            let mut cmd = self.terminal_command(&bin);
+            let mut cmd = self.terminal_command(bin);
             if let Some(ref name) = session_name {
                 let attach = self.attach_command();
                 cmd.args(crate::persistence::terminal_args_for_session(
-                    &bin, attach, name,
+                    &terminal, attach, name,
                 ));
             }
             if let Some(dir) = cwd {
@@ -4694,7 +4672,7 @@ impl HeadlessWaylandServer {
             // A child that exited without mapping must not leave its restore slot behind for
             // a reused PID to fall into.
             if let Ok(pid_i32) = i32::try_from(pid) {
-                let _ = self.state.pending_restores.remove(&pid_i32);
+                self.state.places.process_ended(pid_i32);
                 let _ = self.state.pending_titles.remove(&pid_i32);
             }
             let was_mapped = self.terminal_mapped.remove(&pid);
@@ -4707,6 +4685,7 @@ impl HeadlessWaylandServer {
             }
         }
         self.run_ready_deferred_launches();
+        self.tell_news();
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {
@@ -4753,7 +4732,7 @@ impl HeadlessWaylandServer {
         self.sync_chat_panel();
         self.sync_power_menu();
         self.tend_low_battery(Instant::now());
-        self.sync_key_sheet();
+        self.sync_overlays();
         self.sync_clipboard_list();
         self.take_layout_request();
         self.poll_stay_awake_trigger();

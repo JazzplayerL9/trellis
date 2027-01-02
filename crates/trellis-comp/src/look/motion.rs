@@ -16,6 +16,9 @@
 //!   drawn at rest, never at a stale place.
 //! - With a layout transaction pending after a tag switch (`hold`), the windows of the old
 //!   tag stay as they are until the new ones are ready, instead of leaving a blank desktop.
+//! - While fingers on the touchpad pull the next workspace in ([`Motions::pull`]), nothing is
+//!   timed: each window is where they have it. Once they let go, the rest of the way is an
+//!   animation like any other, from there.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -77,12 +80,19 @@ impl Pose {
         }
     }
 
-    /// Invisible and moved sideways: the far end of a tag switch.
-    fn slid(self, dx: f64) -> Self {
+    /// Moved sideways.
+    fn beside(self, dx: f64) -> Self {
         Self {
             x: self.x + dx,
-            alpha: 0.0,
             ..self
+        }
+    }
+
+    /// At the far end of a tag switch from the side `dir`.
+    fn slid(self, slide: Slide, dir: f64) -> Self {
+        Self {
+            alpha: slide.alpha,
+            ..self.beside(slide.dir * dir * slide.way)
         }
     }
 
@@ -122,6 +132,41 @@ impl Motion {
         let elapsed = now.saturating_duration_since(start).as_secs_f64();
         self.from
             .lerp(self.to, ease_out(elapsed / duration.as_secs_f64()))
+    }
+}
+
+/// How windows go and come in a tag switch.
+#[derive(Debug, Clone, Copy)]
+struct Slide {
+    /// The new ones come from the right (1) or from the left (-1).
+    dir: f64,
+    /// How far they go, in logical pixels.
+    way: f64,
+    /// How visible they are at the far end.
+    alpha: f64,
+}
+
+/// Another workspace that fingers pull in beside this one.
+#[derive(Debug)]
+struct Pull {
+    /// How far to the right everything is now, in logical pixels.
+    by: f64,
+    /// Where the other workspace is, seen from this one: a screen to the right or left.
+    beside: f64,
+    /// Its windows, from the back.
+    others: Vec<Shown>,
+    /// It moved since the last frame.
+    moved: bool,
+}
+
+impl Pull {
+    /// How far window `id` of this workspace is from its place. One that is on both stays.
+    fn shift(&self, id: u64) -> f64 {
+        if self.others.iter().any(|other| other.id == id) {
+            0.0
+        } else {
+            self.by
+        }
     }
 }
 
@@ -175,8 +220,10 @@ pub struct Motions<S> {
     now: Option<Instant>,
     /// Tags at the last observation; `None` until the first one after a [`Self::reset`].
     tags: Option<u16>,
-    /// A tag switch waiting for its layout: the sign is the direction.
-    switching: Option<f64>,
+    /// A tag switch waiting for its layout.
+    switching: Option<Slide>,
+    /// Fingers are moving the workspace.
+    pull: Option<Pull>,
     shown: HashMap<u64, Track>,
     leaving: Vec<Leaving>,
     closing: Vec<Closing<S>>,
@@ -193,6 +240,7 @@ impl<S> Default for Motions<S> {
             now: None,
             tags: None,
             switching: None,
+            pull: None,
             shown: HashMap::new(),
             leaving: Vec::new(),
             closing: Vec::new(),
@@ -224,6 +272,7 @@ impl<S> Motions<S> {
     pub fn reset(&mut self) -> Vec<S> {
         self.tags = None;
         self.switching = None;
+        self.pull = None;
         self.shown.clear();
         self.leaving.clear();
         self.closing.drain(..).map(|c| c.snapshot).collect()
@@ -242,17 +291,82 @@ impl<S> Motions<S> {
     pub fn pose(&self, id: u64, rect: Rect) -> Option<Pose> {
         let (duration, now) = (self.duration?, self.now?);
         let track = self.shown.get(&id).filter(|t| t.rect == rect)?;
-        track.motion.map(|m| m.pose(now, duration))
+        let moving = track.motion.map(|m| m.pose(now, duration));
+        let Some(pull) = &self.pull else {
+            return moving;
+        };
+        let place = moving.unwrap_or_else(|| Pose::rest(rect));
+        Some(place.beside(pull.shift(id)))
     }
 
-    /// Windows fading out although the layout no longer shows them: id, the rectangle they
-    /// had, and their pose.
+    /// Moves the windows `by` logical pixels to the right, as fingers do, and with them
+    /// `others`: those of the workspace that is `beside` pixels to the right of this one, from the
+    /// back. `None`: the same as before. Nothing without animations.
+    pub fn pull(&mut self, by: f64, beside: f64, others: Option<Vec<Shown>>) {
+        if !self.enabled() {
+            return;
+        }
+        let before = self.pull.take().map(|pull| pull.others);
+        self.pull = Some(Pull {
+            by,
+            beside,
+            others: others.or(before).unwrap_or_default(),
+            moved: true,
+        });
+    }
+
+    /// Where the workspace that is being pulled in is, as in [`Self::pull`].
+    #[must_use]
+    pub fn pulled_from(&self) -> Option<f64> {
+        self.pull.as_ref().map(|pull| pull.beside)
+    }
+
+    /// The fingers let go: everything goes back to its place from where they had it. Nothing if
+    /// the tags have changed meanwhile, which [`Self::observe`] sees first.
+    pub fn let_go(&mut self, now: Instant) {
+        let (Some(duration), Some(pull)) = (self.duration, self.pull.take()) else {
+            return;
+        };
+        for (id, track) in &mut self.shown {
+            let rest = Pose::rest(track.rect);
+            let place = track.motion.map_or(rest, |m| m.pose(now, duration));
+            track.motion = Some(Motion {
+                from: place.beside(pull.shift(*id)),
+                to: rest,
+                start: Some(now),
+            });
+        }
+        for other in &pull.others {
+            if !self.shown.contains_key(&other.id) {
+                let away = Pose::rest(other.rect).beside(pull.beside);
+                self.leaving.retain(|l| l.id != other.id);
+                self.leaving.push(Leaving {
+                    id: other.id,
+                    rect: other.rect,
+                    motion: Motion {
+                        from: away.beside(pull.by),
+                        to: away,
+                        start: Some(now),
+                    },
+                });
+            }
+        }
+    }
+
+    /// Windows drawn although the layout does not show them, on their way out or pulled in: id, the
+    /// rectangle they had, and their pose.
     pub fn leaving(&self) -> impl Iterator<Item = (u64, Rect, Pose)> {
         let clock = self.duration.zip(self.now);
-        self.leaving.iter().filter_map(move |l| {
+        let leaving = self.leaving.iter().filter_map(move |l| {
             let (duration, now) = clock?;
             Some((l.id, l.rect, l.motion.pose(now, duration)))
-        })
+        });
+        let pulled = self.pull.iter().flat_map(|pull| {
+            let by = pull.beside + pull.by;
+            let others = pull.others.iter().filter(|o| !self.is_shown(o.id));
+            others.map(move |o| (o.id, o.rect, Pose::rest(o.rect).beside(by)))
+        });
+        leaving.chain(pulled)
     }
 
     /// Closed windows fading out: their snapshot, the rectangle they had, and their pose.
@@ -357,10 +471,19 @@ impl<S> Motions<S> {
         if old_tags != tags {
             // Tag 1 is the lowest bit: a higher lowest tag comes in from the right.
             let forward = tags.trailing_zeros() >= old_tags.trailing_zeros();
-            self.switching = Some(if forward { 1.0 } else { -1.0 });
+            let (way, alpha) = self
+                .pulled_from()
+                .map_or((TAG_SLIDE_PX, 0.0), |beside| (beside.abs(), 1.0));
+            self.let_go(now);
+            self.switching = Some(Slide {
+                dir: if forward { 1.0 } else { -1.0 },
+                way,
+                alpha,
+            });
             freed.extend(self.closing.drain(..).map(|c| c.snapshot));
         }
-        let was_active = self.active();
+        let was_active = self.active()
+            || (self.pull.as_mut()).is_some_and(|pull| std::mem::take(&mut pull.moved));
         self.retire_missing(now, duration, visible);
         self.track_visible(now, duration, visible);
         self.tabs.retain(|id| !self.shown.contains_key(id));
@@ -394,7 +517,7 @@ impl<S> Motions<S> {
             let from = track.motion.map_or(rest, |m| m.pose(now, duration));
             let (to, start) = self.switching.map_or_else(
                 || (rest.popped(), Some(now)),
-                |dir| (rest.slid(-dir * TAG_SLIDE_PX), None),
+                |slide| (rest.slid(slide, -1.0), None),
             );
             self.leaving.retain(|l| l.id != id);
             self.leaving.push(Leaving {
@@ -432,7 +555,7 @@ impl<S> Motions<S> {
                     .map(|i| self.leaving.remove(i).motion.pose(now, duration));
                 let (fresh, start) = self.switching.map_or_else(
                     || (rest.popped(), Some(now)),
-                    |dir| (rest.slid(dir * TAG_SLIDE_PX), None),
+                    |slide| (rest.slid(slide, 1.0), None),
                 );
                 Some(Motion {
                     from: returning.unwrap_or(fresh),

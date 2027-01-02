@@ -85,6 +85,13 @@ impl CompositorCore {
         Some(self.work_area_for(out.geometry, out.insets))
     }
 
+    /// The part of the focused screen that windows are laid out in.
+    #[must_use]
+    pub fn focused_work_area(&self) -> Option<Rect> {
+        let out = self.outputs.get(self.focused_output.as_ref()?)?;
+        Some(self.work_area_for(out.geometry, out.insets))
+    }
+
     /// Whether window `id` is a tile among others on screen that could take its place. The
     /// floating layout has none, and the layouts that show one window at a time neither.
     fn is_shown_tile(&self, id: u64) -> bool {
@@ -137,8 +144,8 @@ impl CompositorCore {
         if !self.is_shown_tile(id) {
             return None;
         }
-        if self.layout_remembers(id) {
-            return self.grip_own(id, edges, at);
+        if let Some(own) = self.grip_own(id, edges, at) {
+            return Some(own);
         }
         let out = self.outputs.get(&self.windows.get(&id)?.output)?;
         let info = self.layout_info(out.layout)?;
@@ -163,6 +170,9 @@ impl CompositorCore {
 
     /// [`Self::grip_tile`] for a layout that remembers where its borders are.
     fn grip_own(&mut self, id: u64, edges: Edges, at: (f64, f64)) -> Option<TileGrip> {
+        if !self.layout_remembers(id) {
+            return None;
+        }
         let none = trellis_layout::Edges::default();
         let wanted = trellis_layout::Edges {
             left: edges.left(),

@@ -61,7 +61,7 @@ impl SupervisorBroker {
             Err(ActionError::new(
                 code,
                 format!(
-                    "This conversation has read from the web, or may have, so {what} The user can \
+                    "This conversation has read from the web or a log, or may have, so {what} The user can \
                      do it, or start a new conversation in the chat panel."
                 ),
             ))

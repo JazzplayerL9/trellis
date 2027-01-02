@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use trellis_proto::confirm::QUESTION_ENV;
-use trellis_test_support::{install_executable, without_time};
+use trellis_test_support::{NOTES, install_executable, notes_folder, without_time};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -33,6 +33,7 @@ impl Sandbox {
         for sub in ["home", "config/trellis", "state", "run", "bin"] {
             std::fs::create_dir_all(dir.join(sub))?;
         }
+        notes_folder(&dir)?;
         Ok(Self { dir })
     }
 
@@ -46,7 +47,8 @@ impl Sandbox {
     }
 
     /// A fake CLI at `bin/NAME` that records its arguments, working directory, environment and
-    /// stdin in `NAME.args`, `NAME.cwd`, `NAME.env` and `NAME.stdin`, then prints `output` and exits with `code`.
+    /// stdin in the notes `NAME.args`, `NAME.cwd`, `NAME.env` and `NAME.stdin` (in a workshop chat, whose
+    /// shield closes the folder for them, beside its conversations), then prints `output` and exits with `code`.
     fn fake(
         &self,
         name: &str,
@@ -54,9 +56,9 @@ impl Sandbox {
         code: i32,
     ) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let path = self.path(&format!("bin/{name}"));
-        let log = self.path(name);
+        let log = self.path(NOTES).join(name);
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\nfor a; do case $a in */ai-mcp-*.json) cat \"$a\";; esac; done > '{log}.mcp'\npwd > '{log}.cwd'\nenv > '{log}.env'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
+            "#!/bin/sh\nlog='{log}'\n(: > \"$log.args\") 2>/dev/null || log=$HOME/.claude/projects/$(pwd | sed 's/[^A-Za-z0-9]/-/g')/{name}\nprintf '%s\\n' \"$@\" > \"$log.args\"\nfor a; do case $a in */ai-mcp-*.json) cat \"$a\";; esac; done > \"$log.mcp\"\npwd > \"$log.cwd\"\nenv > \"$log.env\"\ncat > \"$log.stdin\"\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
             log = log.display()
         );
         install_executable(&path, script.as_bytes())?;
@@ -64,11 +66,23 @@ impl Sandbox {
     }
 
     fn ran(&self, name: &str) -> bool {
-        self.path(&format!("{name}.args")).exists()
+        self.note(&format!("{name}.args")).is_some()
     }
 
     fn read(&self, rel: &str) -> Result<String, Box<dyn std::error::Error>> {
-        Ok(std::fs::read_to_string(self.path(rel))?)
+        let note = self.note(rel).ok_or_else(|| format!("no note {rel}"))?;
+        Ok(std::fs::read_to_string(note)?)
+    }
+
+    /// The newest note of this name.
+    fn note(&self, rel: &str) -> Option<PathBuf> {
+        let folders = std::fs::read_dir(self.path("home/.claude/projects"));
+        let folders = folders.into_iter().flatten().flatten().map(|f| f.path());
+        folders
+            .chain([self.path(NOTES)])
+            .map(|folder| folder.join(rel))
+            .filter(|note| note.exists())
+            .max_by_key(|note| note.metadata().and_then(|about| about.modified()).ok())
     }
 
     fn trellis_ai(&self, args: &[&str]) -> Result<Output, Box<dyn std::error::Error>> {
@@ -762,7 +776,7 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
         "not the normal conversation: {args}"
     );
     assert!(!args.contains("trellis-desktop-mcp") && !args.contains("mcp__trellis__"));
-    assert!(args.contains("trellis-workbench-mcp") && args.contains(&folder));
+    assert!(args.contains(r#""args":["relay","#), "{args}");
     let tools: Vec<&str> = args
         .lines()
         .find(|line| line.starts_with("mcp__"))
@@ -798,7 +812,9 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
     let memory = sb.trellis_ai(&["memory", "list"])?;
     assert!(!text(&memory.stdout).contains("tea"));
 
-    std::fs::remove_file(sb.path("claude.args"))?;
+    while let Some(note) = sb.note("claude.args") {
+        std::fs::remove_file(note)?;
+    }
     let all = sb.path("home/Projects").display().to_string();
     for refused in [
         vec!["--provider", "gemini", "--workshop", &folder, "x"],
@@ -830,16 +846,72 @@ fn a_workshop_chat_can_ask_the_user_if_the_panel_shows_it() -> TestResult {
         let args = sb.read("claude.args")?;
         assert!(!args.contains(TOKEN));
         assert!(!sb.read("claude.env")?.contains(QUESTION_ENV));
-        // In a file with the token, else as an argument.
-        let server = args + &sb.read("claude.mcp")?;
-        assert!(server.contains("trellis-workbench-mcp"), "{server}");
-        assert!(!server.contains("trellis-desktop-mcp"), "{server}");
-        let given = format!(r#""env":{{"{QUESTION_ENV}":"{TOKEN}"}}"#);
-        assert_eq!(server.contains(&given), token == Some(TOKEN), "{server}");
-        assert!(!server.contains("--not-a-token"));
+        // It only gets the way to the server, which gets the token from Trellis.
+        assert_eq!(sb.read("claude.mcp")?, "");
+        assert!(args.contains(r#""args":["relay","#), "{args}");
+        assert!(!args.contains("trellis-desktop-mcp"), "{args}");
         let left = std::fs::read_dir(sb.path("run/trellis")).map_or(0, Iterator::count);
         assert_eq!(left, 0, "the file is gone");
     }
+    Ok(())
+}
+
+/// Claude Code is shielded in a workshop chat as well, and the user's own server, which it reaches
+/// through the relay, is not.
+#[test]
+fn the_server_of_a_workshop_chat_is_outside_the_shield() -> TestResult {
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    let sb = Sandbox::new("workshop-outside")?;
+    // The server is looked for next to `trellis-ai`.
+    let trellis_ai = sb.path("bin/trellis-ai");
+    std::fs::copy(env!("CARGO_BIN_EXE_trellis-ai"), &trellis_ai)?;
+    install_executable(
+        &sb.path("bin/trellis-workbench-mcp"),
+        format!(
+            "#!/bin/sh\nread -r asked\nprintf '%s %s %s\\n' \"$asked\" \"${QUESTION_ENV}\" \
+             \"$(cat \"$HOME/.ssh/id\")\"\n"
+        )
+        .as_bytes(),
+    )?;
+    std::fs::create_dir_all(sb.path("home/.ssh"))?;
+    std::fs::write(sb.path("home/.ssh/id"), "own-key")?;
+    let claude = sb.path("bin/claude");
+    install_executable(
+        &claude,
+        br#"#!/bin/sh
+cat >/dev/null
+for a; do case $a in *mcpServers*) config=$a;; esac; done
+relay=$(printf %s "$config" | sed 's/.*"command":"\([^"]*\)".*/\1/')
+socket=$(printf %s "$config" | sed 's/.*"relay","\([^"]*\)".*/\1/')
+said=$(echo hello | "$relay" relay "$socket" 2>&1)
+mine=$(cat "$HOME/.ssh/id" 2>/dev/null)
+echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"server: $said, me: <$mine>\",\"session_id\":\"c-1\"}"
+"#,
+    )?;
+    let project = sb.path("home/Projects/lamp");
+    std::fs::create_dir_all(&project)?;
+    let out = Command::new(&trellis_ai)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", sb.path("home"))
+        .env("XDG_CONFIG_HOME", sb.path("config"))
+        .env("XDG_STATE_HOME", sb.path("state"))
+        .env("XDG_RUNTIME_DIR", sb.path("run"))
+        .env(QUESTION_ENV, TOKEN)
+        .args(["ask", "--supervisor-socket"])
+        .arg(sb.supervisor())
+        .arg("--claude")
+        .arg(&claude)
+        .arg("--workshop")
+        .arg(&project)
+        .arg("hi")
+        .stdin(Stdio::null())
+        .output()?;
+    let said = text(&out.stdout);
+    let expected = format!("server: hello {TOKEN} own-key, me: <>");
+    assert!(said.contains(&expected), "{said} {}", text(&out.stderr));
+    let left = std::fs::read_dir(sb.path("run/trellis")).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "the socket is gone");
     Ok(())
 }
 
@@ -886,7 +958,7 @@ fn claude_with_a_new_tool(
     rest: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let path = sb.path("bin/claude");
-    let runs = sb.path("claude.runs");
+    let runs = sb.path("notes/claude.runs");
     let heed = if heeds {
         "case \"$*\" in *,NewThing*) tools='';; esac"
     } else {

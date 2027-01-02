@@ -131,8 +131,7 @@ impl DrmRuntime {
         }
     }
 
-    /// Input the compositor does not deliver to clients (touch, tablets, gestures, opening the
-    /// lid) still counts as activity and wakes the displays.
+    /// Input the compositor does not deliver to clients (touch, tablets, opening the lid) still counts as activity and wakes the displays.
     pub(super) fn note_other_input(&mut self, event: &InputEvent<LibinputInputBackend>) {
         let wakes = match event {
             InputEvent::SwitchToggle { event } => {
@@ -145,12 +144,7 @@ impl DrmRuntime {
             | InputEvent::TabletToolAxis { .. }
             | InputEvent::TabletToolProximity { .. }
             | InputEvent::TabletToolTip { .. }
-            | InputEvent::TabletToolButton { .. }
-            | InputEvent::GestureSwipeBegin { .. }
-            | InputEvent::GestureSwipeUpdate { .. }
-            | InputEvent::GesturePinchBegin { .. }
-            | InputEvent::GesturePinchUpdate { .. }
-            | InputEvent::GestureHoldBegin { .. } => true,
+            | InputEvent::TabletToolButton { .. } => true,
             _ => false,
         };
         if wakes {

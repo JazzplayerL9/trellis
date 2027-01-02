@@ -152,16 +152,22 @@ impl AsFd for ClockTimer {
     }
 }
 
+/// The night light's status file beside the stay-awake status file at `awake`.
+#[must_use]
+pub fn night_status_beside(awake: &Path) -> PathBuf {
+    awake.with_file_name(trellis_proto::night_light::STATUS_FILE)
+}
+
 /// What [`FileWatch`] saw.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Changes {
-    /// The status file was written, replaced or removed.
+    /// A status file was written, replaced or removed: the one for stay awake, or the night light's.
     pub status: bool,
     /// The brightness of a screen was set.
     pub brightness: bool,
 }
 
-/// Watches the stay-awake status file and the screen backlights.
+/// Watches the status files of stay awake and the night light, and the screen backlights.
 #[derive(Debug)]
 pub struct FileWatch {
     /// `None` if the user's inotify instances are used up.
@@ -267,7 +273,8 @@ impl FileWatch {
                     self.status_watch = None;
                     changes.status = true;
                 } else if let (Some(path), Some(name)) = (&self.status, event.file_name()) {
-                    changes.status |= is_file_name(path, name);
+                    changes.status |=
+                        is_file_name(path, name) || is_file_name(&night_status_beside(path), name);
                 }
             } else {
                 changes.brightness |= self.backlight_watches.contains(&event.wd());
@@ -370,6 +377,8 @@ mod tests {
 
         std::fs::write(run.join("other.json"), "x")?;
         assert_eq!(watch.take_changes(), NOTHING, "a neighbour");
+        std::fs::write(run.join("night.json"), "x")?;
+        assert_eq!(watch.take_changes(), STATUS, "the night light");
         std::fs::write(run.join(".tmp"), "x")?;
         std::fs::rename(run.join(".tmp"), &status)?;
         assert_eq!(watch.take_changes(), STATUS, "replaced");

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fails when the package recipe forgets a program the workspace builds, or names one it does not.
+# Fails when the list of packaged programs forgets a program the workspace builds, or names one it does not.
 # Run by verify.sh; offline and under a second.
 set -eu
 
@@ -12,10 +12,10 @@ for package in json.load(sys.stdin)["packages"]:
         if target["kind"] == ["bin"]:
             print(target["name"])
 ' | sort)
-packaged=$(sed -n '/^_programs=(/,/^)/s/^    //p' packaging/arch/PKGBUILD | sort)
+packaged=$(sort packaging/programs.txt)
 
 if [ "$built" != "$packaged" ]; then
-    printf 'built by the workspace:\n%s\n\nin packaging/arch/PKGBUILD:\n%s\n' "$built" "$packaged"
-    echo 'check-package: _programs in packaging/arch/PKGBUILD is out of date' >&2
+    printf 'built by the workspace:\n%s\n\nin packaging/programs.txt:\n%s\n' "$built" "$packaged"
+    echo 'check-package: packaging/programs.txt is out of date' >&2
     exit 1
 fi

@@ -16,13 +16,19 @@ use trellis_proto::{
 use trellis_watch::record::Record;
 
 use crate::actions::ActionDesk;
+use crate::devices::DeviceReader;
+use crate::services::ServiceReader;
+use crate::stalls::StallLog;
 use crate::web::WebDesk;
 
 mod confirm;
 mod documents;
 mod web;
 
+mod ending;
 pub mod presence;
+mod report;
+mod scenes;
 
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
 const BROADCAST_CAPACITY: usize = 256;
@@ -91,6 +97,14 @@ fn lock_notice_during_sleep(guard: &BrokerInner, update: PrivacyState) -> Privac
     update
 }
 
+/// The answer to whoever is not served during Privacy Blackout.
+fn blacked_out() -> IpcResponse {
+    IpcResponse::Error {
+        code: "privacy_blackout".to_owned(),
+        message: "request blocked: Privacy Blackout Mode is active".to_owned(),
+    }
+}
+
 /// The answer to [`IpcRequest::GetConfigSchema`].
 fn config_schema() -> IpcResponse {
     match serde_json::to_string(&TrellisConfig::json_schema()) {
@@ -123,6 +137,10 @@ pub struct SupervisorBroker {
     actions: ActionDesk,
     web: WebDesk,
     record: Arc<Mutex<Record>>,
+    stalls: Arc<Mutex<StallLog>>,
+    services: ServiceReader,
+    /// Tells what the computer is made of.
+    devices: DeviceReader,
 }
 
 impl SupervisorBroker {
@@ -163,7 +181,24 @@ impl SupervisorBroker {
             actions: ActionDesk::default(),
             web: WebDesk::installed(),
             record: Arc::new(Mutex::new(Record::new(None))),
+            stalls: Arc::default(),
+            services: ServiceReader::default(),
+            devices: DeviceReader::default(),
         }
+    }
+
+    /// Asks `services` about services instead of `systemd`.
+    #[must_use]
+    pub fn with_services(mut self, services: ServiceReader) -> Self {
+        self.services = services;
+        self
+    }
+
+    /// Reads the devices with `devices` instead of this computer's.
+    #[must_use]
+    pub fn with_devices(mut self, devices: DeviceReader) -> Self {
+        self.devices = devices;
+        self
     }
 
     /// Looks things up with `web` instead of the installed programs.
@@ -431,10 +466,7 @@ impl SupervisorBroker {
     /// Blackout policy.
     pub async fn handle_request(&self, role: ClientRole, request: IpcRequest) -> IpcResponse {
         if role.blocked_in_privacy_mode() && self.is_privacy_active().await {
-            return IpcResponse::Error {
-                code: "privacy_blackout".to_owned(),
-                message: "request blocked: Privacy Blackout Mode is active".to_owned(),
-            };
+            return blacked_out();
         }
 
         match request {
@@ -458,10 +490,7 @@ impl SupervisorBroker {
                 // engages after the entry check must not leak state to a blocked role.
                 let guard = self.inner.read().await;
                 if role.blocked_in_privacy_mode() && guard.privacy.active {
-                    return IpcResponse::Error {
-                        code: "privacy_blackout".to_owned(),
-                        message: "request blocked: Privacy Blackout Mode is active".to_owned(),
-                    };
+                    return blacked_out();
                 }
                 let snapshot = Self::snapshot_from(&guard).for_role(role);
                 drop(guard);
@@ -478,29 +507,7 @@ impl SupervisorBroker {
                 }
             }
             IpcRequest::PublishWmState(wm) => self.publish_wm_state(role, wm).await,
-            IpcRequest::SetPrivacyState(new_privacy) => {
-                if !role.may_control_privacy() {
-                    let _ = self
-                        .record_health(
-                            "privacy",
-                            HealthSeverity::Warning,
-                            format!("blocked unauthorized privacy toggle attempt from `{role:?}`"),
-                        )
-                        .await;
-                    return denied("only the compositor may change Privacy Blackout state");
-                }
-                // Phase check, sleep-lock transition and privacy write all happen under ONE write
-                // guard, so a PrepareForSleep landing in between can never be overwritten by a
-                // stale compositor update.
-                let mut guard = self.inner.write().await;
-                let new_privacy = lock_notice_during_sleep(&guard, new_privacy);
-                if let Err(resp) = self.reconcile_sleep_lock_locked(&mut guard, &new_privacy) {
-                    return resp;
-                }
-                self.apply_and_broadcast_privacy_locked(&mut guard, new_privacy);
-                drop(guard);
-                IpcResponse::Ok
-            }
+            IpcRequest::SetPrivacyState(privacy) => self.set_privacy(role, privacy).await,
             IpcRequest::AnswerAction { id, outcome } if role == ClientRole::Compositor => {
                 self.actions.answer(id, outcome);
                 IpcResponse::Ok
@@ -521,6 +528,22 @@ impl SupervisorBroker {
             IpcRequest::OpenDocument { question, what } => {
                 IpcResponse::Action(self.open_document(role, &question, what).await)
             }
+            IpcRequest::StartScene { question, scene } => {
+                IpcResponse::Action(self.start_scene(role, &question, scene).await)
+            }
+            IpcRequest::ReportSystem {
+                question,
+                about,
+                service,
+            } => {
+                let outcome = self.system_report(role, &question, about, service).await;
+                IpcResponse::Action(outcome)
+            }
+            IpcRequest::EndProgram {
+                question,
+                process,
+                name,
+            } => IpcResponse::Action(self.end_program(role, &question, process, name).await),
             IpcRequest::WebLookup { question } => {
                 IpcResponse::Action(self.web_lookup(role, &question).await)
             }
@@ -534,6 +557,30 @@ impl SupervisorBroker {
             // The server itself takes this one: it ends with the connection.
             IpcRequest::PublishChatPresence(_) => denied("only the chat may say what it does"),
         }
+    }
+
+    async fn set_privacy(&self, role: ClientRole, new_privacy: PrivacyState) -> IpcResponse {
+        if !role.may_control_privacy() {
+            let _ = self
+                .record_health(
+                    "privacy",
+                    HealthSeverity::Warning,
+                    format!("blocked unauthorized privacy toggle attempt from `{role:?}`"),
+                )
+                .await;
+            return denied("only the compositor may change Privacy Blackout state");
+        }
+        // Phase check, sleep-lock transition and privacy write all happen under ONE write
+        // guard, so a PrepareForSleep landing in between can never be overwritten by a
+        // stale compositor update.
+        let mut guard = self.inner.write().await;
+        let new_privacy = lock_notice_during_sleep(&guard, new_privacy);
+        if let Err(resp) = self.reconcile_sleep_lock_locked(&mut guard, &new_privacy) {
+            return resp;
+        }
+        self.apply_and_broadcast_privacy_locked(&mut guard, new_privacy);
+        drop(guard);
+        IpcResponse::Ok
     }
 
     async fn publish_wm_state(&self, role: ClientRole, wm: WmState) -> IpcResponse {
@@ -618,6 +665,7 @@ impl SupervisorBroker {
                 summary: step.admitted().to_owned(),
                 undo: None,
                 document: None,
+                scene: None,
             });
         }
         let mut report = self.actions.forward(action.clone()).await?;
@@ -638,6 +686,9 @@ impl SupervisorBroker {
         if let Some(what) = OpenRequest::from_action(&action) {
             // Without a question the user cannot be asked, but may have agreed before.
             return self.open_document(role, "", what).await;
+        }
+        if let DesktopAction::StartScene { scene } = action {
+            return self.start_scene(role, "", scene).await;
         }
         self.may_act(role).await?;
         self.admit(Some(&action)).await?;
@@ -707,8 +758,8 @@ impl SupervisorBroker {
 
     /// Keeps the [`SleepLockMachine`] consistent with a compositor privacy update.
     ///
-    /// Nothing in production sends [`SleepLockEvent::UnlockSucceeded`] yet (there is no
-    /// PAM/`fprintd` unlock path), so after a suspend/resume the machine stays `Locked` and
+    /// `trellis-lock` checks the password or the finger and tells the compositor, not this
+    /// machine, so after a suspend/resume it stays `Locked` and
     /// the `ScreenLock` blackout stays engaged (fail-closed). The only way out is an explicit
     /// `SetPrivacyState { active: false }` from the (role-verified) compositor, e.g. the user
     /// toggling the privacy hotkey. When that happens while `Locked`, the machine is unlocked

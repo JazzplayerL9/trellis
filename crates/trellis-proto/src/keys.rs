@@ -14,6 +14,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::desktop_apps::is_app_id;
 use crate::scene::is_scene_id;
 use crate::{LayoutId, ProtoError};
 
@@ -21,6 +22,8 @@ use crate::{LayoutId, ProtoError};
 pub const MAX_LAYOUT_KEYS: usize = 64;
 /// The most shortcuts for scenes.
 const MAX_SCENE_KEYS: usize = 32;
+/// The most shortcuts for programs.
+const MAX_APP_KEYS: usize = 64;
 
 /// The key of a [`Chord`], without the modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -204,6 +207,55 @@ impl JsonSchema for Chord {
     }
 }
 
+/// The shortcut of a program: `"Super+Alt+B"`, or `{ keys = "Super+Alt+B", new = true }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "WrittenAppKey", into = "WrittenAppKey")]
+#[schemars(with = "WrittenAppKey")]
+pub struct AppKey {
+    /// What is pressed.
+    pub keys: Chord,
+    /// Start the program at every press, also when it has a window.
+    pub new: bool,
+}
+
+/// An [`AppKey`] as it stands in the settings.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(
+    untagged,
+    expecting = "a shortcut such as \"Super+Alt+B\", or { keys = \"Super+Alt+B\", new = true }"
+)]
+enum WrittenAppKey {
+    Keys(Chord),
+    Table(AppKeyTable),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AppKeyTable {
+    keys: Chord,
+    #[serde(default)]
+    new: bool,
+}
+
+impl From<WrittenAppKey> for AppKey {
+    fn from(written: WrittenAppKey) -> Self {
+        match written {
+            WrittenAppKey::Keys(keys) => Self { keys, new: false },
+            WrittenAppKey::Table(AppKeyTable { keys, new }) => Self { keys, new },
+        }
+    }
+}
+
+impl From<AppKey> for WrittenAppKey {
+    fn from(AppKey { keys, new }: AppKey) -> Self {
+        if new {
+            Self::Table(AppKeyTable { keys, new })
+        } else {
+            Self::Keys(keys)
+        }
+    }
+}
+
 /// The user's own shortcuts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -215,6 +267,10 @@ pub struct KeysConfig {
     /// A shortcut that starts a scene, by the name of its file without `.toml`:
     /// `3d-printing = "Super+Alt+P"`.
     pub scenes: BTreeMap<String, Chord>,
+    /// A shortcut that goes to a program's window, or starts it if it has none, by the name of
+    /// its desktop file without `.desktop`: `brave-browser = "Super+Alt+B"`. Terminals always
+    /// open a new window; with `{ keys = "Super+Alt+E", new = true }` any program does.
+    pub apps: BTreeMap<String, AppKey>,
 }
 
 impl KeysConfig {
@@ -222,7 +278,7 @@ impl KeysConfig {
     ///
     /// # Errors
     /// Returns [`ProtoError::Validation`] if two of them have the same shortcut, there are
-    /// too many, or a scene cannot have that name.
+    /// too many, or a scene or a program cannot have that name.
     pub fn validate(&self) -> Result<(), ProtoError> {
         if self.layouts.len() > MAX_LAYOUT_KEYS {
             return Err(ProtoError::Validation {
@@ -242,12 +298,26 @@ impl KeysConfig {
                 reason: format!("{id:?} is no name of a scene's file"),
             });
         }
+        if self.apps.len() > MAX_APP_KEYS {
+            return Err(ProtoError::Validation {
+                field: "keys.apps".to_owned(),
+                reason: format!("at most {MAX_APP_KEYS} shortcuts"),
+            });
+        }
+        if let Some(id) = self.apps.keys().find(|id| !is_app_id(id)) {
+            return Err(ProtoError::Validation {
+                field: "keys.apps".to_owned(),
+                reason: format!("{id:?} is no name of a program's desktop file"),
+            });
+        }
         let layouts = self.layouts.iter();
         let layouts = layouts.map(|(id, chord)| ("layouts", id.to_string(), chord));
         let scenes = self.scenes.iter();
         let scenes = scenes.map(|(id, chord)| ("scenes", id.clone(), chord));
         let mut taken: BTreeMap<Chord, String> = BTreeMap::new();
-        for (table, id, chord) in layouts.chain(scenes) {
+        let apps = self.apps.iter();
+        let apps = apps.map(|(id, app)| ("apps", id.clone(), &app.keys));
+        for (table, id, chord) in layouts.chain(scenes).chain(apps) {
             if let Some(other) = taken.insert(*chord, id.clone()) {
                 return Err(ProtoError::Validation {
                     field: format!("keys.{table}.{id}"),
@@ -336,6 +406,52 @@ mod tests {
                 ),
                 "{bad}"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_program_gets_a_shortcut_with_or_without_a_new_window_each_time() -> Result<(), ProtoError>
+    {
+        let text = "[keys.layouts]\nfair = \"Super+Alt+F\"\n[keys.apps]\n\
+                    brave-browser = \"Super+Alt+B\"\n\
+                    \"org.kde.dolphin\" = { keys = \"Super+Alt+E\", new = true }\n\
+                    gimp = { keys = \"Super+Alt+G\" }\n";
+        let keys = TrellisConfig::parse_and_validate(text)?.keys;
+        let read: Vec<(&str, String, bool)> = keys
+            .apps
+            .iter()
+            .map(|(id, app)| (id.as_str(), app.keys.to_string(), app.new))
+            .collect();
+        let want = [
+            ("brave-browser", "Super+Alt+B".to_owned(), false),
+            ("gimp", "Super+Alt+G".to_owned(), false),
+            ("org.kde.dolphin", "Super+Alt+E".to_owned(), true),
+        ];
+        assert_eq!(read, want);
+        let written = toml::to_string(&keys).unwrap_or_default();
+        assert!(written.contains("gimp = \"Super+Alt+G\""), "{written}");
+        assert_eq!(toml::from_str::<KeysConfig>(&written).ok(), Some(keys));
+
+        for (bad, at) in [
+            (text.replace("Alt+B", "Alt+F"), "keys.apps.brave-browser"),
+            (text.replace("gimp", "\"../gimp\""), "keys.apps"),
+        ] {
+            assert!(
+                matches!(
+                    TrellisConfig::parse_and_validate(&bad),
+                    Err(ProtoError::Validation { ref field, .. }) if field == at
+                ),
+                "{bad}"
+            );
+        }
+        for bad in ["new = true", "new = 1", "knew = true"] {
+            let bad = if bad == "new = true" {
+                "[keys.apps]\nx = { new = true }\n".to_owned()
+            } else {
+                text.replace("new = true", bad)
+            };
+            assert!(TrellisConfig::parse_and_validate(&bad).is_err(), "{bad}");
         }
         Ok(())
     }

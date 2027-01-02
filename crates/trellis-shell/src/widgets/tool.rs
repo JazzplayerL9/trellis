@@ -246,7 +246,7 @@ impl Tools {
         let script = self.host.compile(script).map_err(|e| sentence(&e))?;
         let mut sampler = Sampler::default();
         if script.reads_system() {
-            sampler.sample(false);
+            sampler.sample(None);
         }
         // The picture goes to the AI, which is not to learn what the user runs.
         let readings = sampler.readings().clone().with_example_programs();

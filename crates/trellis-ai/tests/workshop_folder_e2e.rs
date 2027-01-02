@@ -41,9 +41,12 @@ impl Home {
             std::fs::create_dir_all(dir.join(sub))?;
         }
         let claude = dir.join("claude");
-        let ran = dir.join("ran").display().to_string();
-        let script =
-            format!("#!/bin/sh\ncat > /dev/null\necho x >> '{ran}'\ncat <<'EOF'\n{DONE}\nEOF\n");
+        // Beside its conversations, where the shield lets Claude write.
+        let script = format!(
+            "#!/bin/sh\ncat > /dev/null\n\
+             echo x >> \"$HOME/.claude/projects/$(pwd | sed 's/[^A-Za-z0-9]/-/g')/ran\"\n\
+             cat <<'EOF'\n{DONE}\nEOF\n"
+        );
         trellis_test_support::install_executable(&claude, script.as_bytes())?;
         let socket = dir.join("run/supervisor.sock");
         Ok(Self {
@@ -59,7 +62,12 @@ impl Home {
 
     /// How often Claude was asked.
     fn runs(&self) -> usize {
-        std::fs::read_to_string(self.dir.join("ran")).map_or(0, |ran| ran.lines().count())
+        let folders = std::fs::read_dir(self.dir.join("home/.claude/projects"));
+        let folders = folders.into_iter().flatten().flatten();
+        folders
+            .filter_map(|folder| std::fs::read_to_string(folder.path().join("ran")).ok())
+            .map(|ran| ran.lines().count())
+            .sum()
     }
 
     fn command(&self, args: &[&str]) -> tokio::process::Command {

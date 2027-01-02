@@ -389,3 +389,27 @@ fn a_bar_nobody_sees_rests_and_is_right_at_once_when_it_is_seen() -> TestResult 
     assert!(back < Duration::from_millis(300), "{back:?}");
     Ok(())
 }
+
+#[test]
+fn the_bar_goes_and_comes_back_with_the_settings() -> TestResult {
+    let desk = Desk::start("enabled", |cfg| cfg.bar.clock_format = "%H".to_owned())?;
+    let drawn = |d: &Desk| d.comp(|c| c.state().latest_layer_shm_buffer().map(|b| b.height));
+    let free = |d: &Desk| d.comp(|c| c.state().core.focused_work_area().map(|r| (r.y, r.height)));
+    assert_eq!((drawn(&desk)?, free(&desk)?), (Some(28), Some((28, 772))));
+    for (bar, height, area) in [
+        ("enabled = false", None, (0, 800)),
+        ("enabled = true", Some(28), (28, 772)),
+        ("edge = \"bottom\"\nheight_px = 40", Some(40), (0, 760)),
+        ("enabled = false\nedge = \"bottom\"", None, (0, 800)),
+        ("height_px = 32", Some(32), (32, 768)),
+    ] {
+        let toml = format!("[bar]\nclock_format = \"%H\"\n{bar}\n");
+        desk.rt.block_on(desk.broker.apply_config_toml(&toml))?;
+        let config = trellis_proto::TrellisConfig::parse_and_validate(&toml)?;
+        desk.comp(|c| c.state_mut().apply_config(config))??;
+        desk.within(PROMPT, bar, |d| {
+            Ok(drawn(d)? == height && free(d)? == Some(area))
+        })?;
+    }
+    Ok(())
+}

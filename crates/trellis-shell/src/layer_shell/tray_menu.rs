@@ -9,7 +9,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerSurface,
 };
 use smithay_client_toolkit::shm::slot::SlotPool;
-use trellis_proto::StateSnapshot;
+use trellis_proto::{StateSnapshot, WmState};
 use wayland_client::protocol::{wl_shm, wl_surface};
 
 use super::{LayerBarState, MAX_BUFFER_SCALE, TextSource};
@@ -37,6 +37,8 @@ pub(super) enum MenuOwner {
 pub(super) struct MenuSurface {
     owner: MenuOwner,
     anchor_x: i32,
+    /// What the outputs showed when it was opened.
+    view: Vec<(String, u16)>,
     layer: LayerSurface,
     pool: Option<SlotPool>,
     ui: MenuUi,
@@ -50,6 +52,14 @@ pub(super) struct MenuSurface {
     place: Option<MenuPlacement>,
     /// Scroll distance (logical px) not yet turned into whole rows.
     scroll_rest: f64,
+}
+
+/// The workspaces each output shows.
+fn view_of(wm: &WmState) -> Vec<(String, u16)> {
+    wm.outputs
+        .iter()
+        .map(|out| (out.name.clone(), out.selected_tags))
+        .collect()
 }
 
 /// Scroll distance (logical px) per menu row: a wheel notch moves one or two rows.
@@ -138,6 +148,10 @@ impl LayerBarState {
     /// Creates the overlay surface for `snap` (replacing any open menu).
     pub(super) fn open_menu_surface(&mut self, snap: &MenuSnapshot, owner: MenuOwner) {
         self.menu = None;
+        let view = self
+            .snapshot()
+            .map(|snapshot| view_of(&snapshot.wm))
+            .unwrap_or_default();
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
@@ -154,6 +168,7 @@ impl LayerBarState {
         self.menu = Some(MenuSurface {
             owner,
             anchor_x: snap.anchor_x,
+            view,
             layer,
             pool: None,
             ui: MenuUi::new(snap),
@@ -164,6 +179,18 @@ impl LayerBarState {
             place: None,
             scroll_rest: 0.0,
         });
+    }
+
+    /// Closes the open menu once another workspace is in view: what it offers was about the one
+    /// before. The compositor does the same with the menus of programs when the focus moves.
+    pub(super) fn leave_menu_with_its_workspace(&mut self) {
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let now = view_of(&snapshot.wm);
+        if self.menu.as_ref().is_some_and(|menu| menu.view != now) {
+            self.close_menu(true);
+        }
     }
 
     /// Shows `extras` beside the rows of the open menu.

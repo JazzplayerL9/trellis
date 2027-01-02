@@ -30,12 +30,10 @@ use tracing::info;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
 
-use crate::actions::{ActionOutcome, EvdevKeyTracker};
+use crate::actions::EvdevKeyTracker;
 use crate::gles_composite::{ShmTextureCache, composite_frame_gles, upload_base_texture};
-use crate::rules::WindowKind;
 use crate::scroll::Scroll;
 use crate::wayland_headless::{BaseFrame, HeadlessError, HeadlessWaylandServer};
-use crate::workspace::NewWindowSpec;
 
 /// Errors produced when initializing or running the nested `winit` compositor window.
 #[derive(Debug, Error)]
@@ -72,28 +70,6 @@ impl NestedModKey {
     }
 }
 
-/// What to show until a client connects: where to connect, and the main keys.
-fn starter_windows(wayland_display: &str, mod_label: &str) -> Vec<NewWindowSpec> {
-    vec![
-        NewWindowSpec {
-            app_id: "trellis-nested".to_owned(),
-            title: format!("WAYLAND_DISPLAY={wayland_display}"),
-            initial_size: (640, 480),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-        NewWindowSpec {
-            app_id: "trellis-hints".to_owned(),
-            title: format!(
-                "{mod_label}+ENTER FOOT  {mod_label}+M/T/F  {mod_label}+SHIFT+P PRIVACY  {mod_label}+SHIFT+E EXIT"
-            ),
-            initial_size: (640, 480),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-    ]
-}
-
 /// Launches an interactive nested `winit` Trellis compositor window bound to
 /// `runtime_dir/wayland_display`.
 ///
@@ -128,6 +104,7 @@ pub fn run_nested_winit(
         init_h,
     )?;
 
+    server.follow_system_keyboard();
     if let Some(dir) = crate::wayland_headless::user_layout_folder() {
         server.enable_layout_folder(dir);
     }
@@ -140,10 +117,7 @@ pub fn run_nested_winit(
     server.enable_dmabuf(main_device, &dmabuf_formats);
     let mut xwayland = server.start_xwayland(false, Duration::from_millis(600));
 
-    // Seed two starter placeholders until real Wayland clients (`foot`, etc.) connect.
     let mod_label = mod_key.label();
-    let hints = starter_windows(wayland_display, mod_label);
-    server.state_mut().seed_starter_placeholders(hints);
 
     info!(
         socket = %server.socket_path().display(),
@@ -189,14 +163,7 @@ pub fn run_nested_winit(
                 server.state_mut().drag_loses_input();
             }
             WinitEvent::Input(input) => {
-                handle_nested_input(
-                    input,
-                    mod_key,
-                    &mut keys,
-                    &mut server,
-                    &mut should_exit,
-                    &mut dirty,
-                );
+                handle_nested_input(input, mod_key, &mut keys, &mut server, &mut dirty);
             }
             WinitEvent::Focus(true) => {}
         });
@@ -222,7 +189,6 @@ fn handle_nested_input(
     mod_key: NestedModKey,
     keys: &mut EvdevKeyTracker,
     server: &mut HeadlessWaylandServer,
-    should_exit: &mut bool,
     dirty: &mut bool,
 ) {
     match input {
@@ -231,15 +197,12 @@ fn handle_nested_input(
             let evdev = xkb_keycode.saturating_sub(8);
             let key_state = event.state();
             let pressed = key_state == KeyState::Pressed;
-            if let Some((raw_mods, sym)) = keys.handle_evdev(evdev, pressed) {
+            if let Some((raw_mods, sym)) = keys.handle_evdev(server.us_key_of(evdev), pressed) {
                 let effective_mods = match mod_key {
                     NestedModKey::Alt => raw_mods.map_alt_to_super(),
                     NestedModKey::Super => raw_mods,
                 };
-                if let Ok(Some(outcome)) = server.key_chord(effective_mods, sym, xkb_keycode) {
-                    if outcome == ActionOutcome::ExitRequested {
-                        *should_exit = true;
-                    }
+                if let Ok(Some(_)) = server.key_chord(effective_mods, sym, xkb_keycode) {
                     *dirty = true;
                     return;
                 }

@@ -204,6 +204,16 @@ pub(super) fn paint(
     };
     regions.awake = Some(place.place(&cup, true));
 
+    regions.night = frame.night.map(|mark| {
+        let (icon, color) = (Icon::Night(mark), mark.color(&theme));
+        let parts = if labels {
+            with_label(icon, mark.label().to_owned(), color)
+        } else {
+            vec![Part::Icon(icon, color)]
+        };
+        place.place(&parts, true)
+    });
+
     let tools = if labels {
         with_label(Icon::Tools, "Tools".to_owned(), theme.muted)
     } else {

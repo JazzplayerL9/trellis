@@ -39,6 +39,8 @@ pub mod state;
 
 use trellis_proto::PowerProfile;
 
+use crate::night_light::NightMark;
+
 /// Height of every icon's box, in icon units.
 pub const GRID: f64 = 16.0;
 
@@ -127,6 +129,8 @@ pub enum Icon {
     Profile(PowerProfile),
     /// Stay awake.
     Awake(AwakeIcon),
+    /// The night light.
+    Night(NightMark),
     /// AI provider.
     Ai(AiIcon),
     /// The tools drawer: four tiles.

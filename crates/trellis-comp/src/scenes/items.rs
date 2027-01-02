@@ -26,7 +26,7 @@ use super::{SceneServer, Told, place_for, short};
 use crate::open_document;
 use crate::tags::TagMask;
 use crate::wayland_headless::HeadlessWaylandServer;
-use crate::wayland_headless::scene_windows::Wanted;
+use crate::wayland_headless::scene_windows::{Wanted, item_id};
 
 impl SceneServer {
     /// Opens `item` of `scene` on `place`, unless it is open.
@@ -42,9 +42,8 @@ impl SceneServer {
         let text = item.text();
         let name = called(item);
         if !told.may.open_items {
-            told.problems.push(format!(
-                "{name} is opened only if the user starts the scene"
-            ));
+            // For the AI, which is not told what there is.
+            told.left_out = true;
             return;
         }
         let (app, argument) = match self.application_for(scene, item) {
@@ -57,8 +56,7 @@ impl SceneServer {
         let state = server.state_mut();
         let here = place_for(state, place, tags, (text, 0), told.may);
         let what = Wanted {
-            // Not an application's id, which has no spaces.
-            id: format!("{} {argument}", app.id),
+            id: item_id(&app.id, &argument),
             names: app.window_names(),
             argv: app.argv.clone(),
         };
@@ -67,12 +65,7 @@ impl SceneServer {
                 state.core.set_tile_share(window, here.share());
             }
             if told.may.move_windows {
-                state
-                    .core
-                    .settle_in_scene(window, here.tags, here.master, &[]);
-                if let Some(tab) = here.tab {
-                    state.gather_scene_tab(window, tab);
-                }
+                state.settle_at(window, here, &[]);
             }
             told.there.push(format!("{name} on {}", place.number));
         } else if state.scene_windows_to_come(&what.id, tags) > 0 {
@@ -94,7 +87,7 @@ impl SceneServer {
         let cannot = |id: &str| format!("cannot be opened with {}", short(id));
         if let Some(page) = &item.page {
             let app = if let Some(id) = &item.with {
-                find_app_for_page(&self.app_dirs, id, page).ok_or_else(|| cannot(id))?
+                find_app_for_page(self.starter.dirs(), id, page).ok_or_else(|| cannot(id))?
             } else {
                 let app = self.handlers.for_page(page);
                 app.ok_or("has no program: there is no default browser")?
@@ -108,7 +101,9 @@ impl SceneServer {
         }
         let argument = path.to_string_lossy().into_owned();
         let app = match &item.with {
-            Some(id) => find_app_for_file(&self.app_dirs, id, &path).ok_or_else(|| cannot(id))?,
+            Some(id) => {
+                find_app_for_file(self.starter.dirs(), id, &path).ok_or_else(|| cannot(id))?
+            }
             None if meta.is_dir() => {
                 let app = self.handlers.for_file(&["inode/directory"], &path);
                 app.ok_or("has no program: there is no default file manager")?

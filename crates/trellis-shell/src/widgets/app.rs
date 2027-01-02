@@ -81,6 +81,8 @@ use crate::theme::LiveTheme;
 /// Namespace of the widgets' layer surfaces.
 pub const WIDGET_NAMESPACE: &str = trellis_proto::conjure::WIDGET_NAMESPACE;
 
+use trellis_proto::conjure::PRIVATE_WIDGET_NAMESPACE;
+
 /// How long the supervisor may be gone before the widgets hide: without it nobody would say
 /// that a blackout began.
 pub const SUPERVISOR_GRACE: Duration = Duration::from_secs(3);
@@ -124,6 +126,8 @@ enum Incoming {
 /// One widget's surface.
 pub(super) struct Surface {
     id: i64,
+    /// Left out of pictures of the screen ([`Item::reads_programs`]).
+    private: bool,
     pub(super) layer: LayerSurface,
     pub(super) configured: bool,
     pool: Option<SlotPool>,
@@ -390,7 +394,7 @@ impl App {
         self.surfaces.retain(|s| {
             desk.items()
                 .iter()
-                .any(|i| i.widget.id == s.id && desk.is_shown(i))
+                .any(|i| i.widget.id == s.id && i.reads_programs() == s.private && desk.is_shown(i))
         });
         let gone = |id: i64| !self.surfaces.iter().any(|s| s.id == id);
         if self.pointer.over.is_some_and(|(id, _)| gone(id)) {
@@ -550,8 +554,9 @@ impl App {
             return Ok(());
         };
         let (id, on_top) = (item.widget.id, item.widget.on_top);
+        let private = item.reads_programs();
         let Some(position) = self.surfaces.iter().position(|s| s.id == id) else {
-            self.create(id, on_top, &card, &output);
+            self.create(id, (on_top, private), &card, &output);
             return Ok(());
         };
         let version = self.look_version;
@@ -606,7 +611,7 @@ impl App {
         Ok(())
     }
 
-    fn create(&mut self, id: i64, on_top: bool, card: &Card, output: &Output) {
+    fn create(&mut self, id: i64, (on_top, private): (bool, bool), card: &Card, output: &Output) {
         let scene = card.compose(&self.look);
         let size = logical(scene.size, self.look.scale);
         let store = self.desk.store();
@@ -625,7 +630,11 @@ impl App {
             &self.qh,
             self.compositor.create_surface(&self.qh),
             layer_of(on_top),
-            Some(WIDGET_NAMESPACE),
+            Some(if private {
+                PRIVATE_WIDGET_NAMESPACE
+            } else {
+                WIDGET_NAMESPACE
+            }),
             Some(&output.handle),
         );
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
@@ -635,6 +644,7 @@ impl App {
         layer.commit();
         self.surfaces.push(Surface {
             id,
+            private,
             layer,
             configured: false,
             pool: None,

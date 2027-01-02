@@ -270,6 +270,17 @@ fn checked(
     Ok(placement)
 }
 
+/// Whether the order in `change`, if it has one, has each of `tiles` once.
+fn complete(change: &Change, tiles: &[Tile]) -> bool {
+    let sorted = |mut ids: Vec<u64>| {
+        ids.sort_unstable();
+        ids
+    };
+    change.order.as_ref().is_none_or(|order| {
+        sorted(order.clone()) == sorted(tiles.iter().map(|tile| tile.id).collect())
+    })
+}
+
 /// Whether a host may keep what the change remembers.
 fn usable(change: &Change) -> bool {
     change.memory.as_ref().is_none_or(Memory::fits)
@@ -370,15 +381,14 @@ impl Registry {
         let (layout, info) = self.get(id).zip(self.info(id))?;
         let prepared = Prepared::new(request);
         let change = layout.drop_at(&prepared.input(info, request), at, to)?;
-        let complete = change.order.as_ref().is_none_or(|order| {
-            let sorted = |mut ids: Vec<u64>| {
-                ids.sort_unstable();
-                ids
-            };
-            let tiles = request.tiles.iter().map(|tile| tile.id).collect();
-            sorted(order.clone()) == sorted(tiles)
-        });
-        (complete && usable(&change)).then_some(change)
+        (complete(&change, request.tiles) && usable(&change)).then_some(change)
+    }
+
+    /// Whether the next window opens before or behind the focused tile in the tiling order, if
+    /// the user has chosen that in layout `id` ([`Layout::next_before`]).
+    #[must_use]
+    pub fn next_before(&self, id: LayoutId, memory: &Memory) -> Option<bool> {
+        self.get(id)?.next_before(memory)
     }
 
     /// What layout `id` would change on the command `text` ([`Layout::message`]).
@@ -397,7 +407,7 @@ impl Registry {
             .ok_or(LayoutError::Unknown(id))?;
         let prepared = Prepared::new(request);
         let change = layout.message(&prepared.input(info, request), text)?;
-        Ok(change.filter(usable))
+        Ok(change.filter(|change| complete(change, request.tiles) && usable(change)))
     }
 
     /// Arranges the tiles of `request` with layout `id`, by the rules in the

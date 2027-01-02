@@ -12,10 +12,7 @@ Thank you for your interest in Trellis Desktop! Whether you are a Linux/Wayland 
 
 ## Pre-PR Verification Checklist
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+./scripts/verify.sh          # formatting, clippy, tests, docs, dependencies and licences
 ```
 If you have `cargo-mutants` or nightly `miri` installed:
 ```bash

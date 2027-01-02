@@ -60,18 +60,20 @@
 //! unavailable, so the chain may try the next provider; see [`crate::chain`].
 
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use trellis_proto::claude_cli::{ISOLATION_ENV, ToolCheck, UnexpectedTools, config_dir};
 
 use crate::mcp_config::{McpConfig, ServerEntry};
 use crate::mcp_server::SERVER_NAME;
+use crate::outside::Outside;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
     system_prompt, with_tone,
 };
 use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
+use crate::shields::AiShield;
 use crate::watch::Watch;
 use crate::workshop::WorkshopServer;
 
@@ -116,6 +118,8 @@ pub struct ClaudeProvider {
     pub desktop: DesktopServer,
     /// The server it attaches instead, in a workshop chat.
     pub workshop: Option<WorkshopServer>,
+    /// `trellis-ai`, which passes on what Claude Code says to that server.
+    pub relay: PathBuf,
     /// Model alias or id, or `None` for Claude Code's default.
     pub model: Option<String>,
     /// Tools the user puts up with although Trellis did not ask for them (`accept_tools`).
@@ -132,6 +136,7 @@ impl ClaudeProvider {
             claude,
             desktop,
             workshop: None,
+            relay: PathBuf::new(),
             model: None,
             accept_tools: Vec::new(),
             tone: None,
@@ -150,11 +155,24 @@ impl ClaudeProvider {
             .collect()
     }
 
-    /// The one server of this chat.
-    fn server(&self) -> ServerEntry {
-        self.workshop
-            .as_ref()
-            .map_or_else(|| self.desktop.entry(), WorkshopServer::entry)
+    /// What keeps Claude Code from the user's other files. In a workshop chat its server is
+    /// `outside`.
+    fn shield(&self, cwd: &Path, temporary: PathBuf, outside: Option<&Outside>) -> AiShield {
+        let desktop = outside.is_none().then_some(&self.desktop);
+        let shield = AiShield::claude(&self.claude, cwd, temporary, desktop);
+        match outside {
+            Some(outside) => shield.with_relay(&self.relay, outside.socket()),
+            None => shield,
+        }
+    }
+
+    /// The server as Claude Code starts it, and the one behind it if that is not shielded.
+    fn servers(&self) -> std::io::Result<(ServerEntry, Option<Outside>)> {
+        let Some(workshop) = &self.workshop else {
+            return Ok((self.desktop.entry(), None));
+        };
+        let outside = Outside::new(workshop.entry())?;
+        Ok((outside.entry(self.relay.clone()), Some(outside)))
     }
 
     /// What the model is told.
@@ -251,17 +269,21 @@ impl Provider for ClaudeProvider {
         watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
-        let mcp = McpConfig::new(&self.server()).map_err(|e| {
-            ProviderError::Failed(format!("writing the MCP server's configuration: {e}"))
-        })?;
+        let failed =
+            |e| ProviderError::Failed(format!("writing the MCP server's configuration: {e}"));
         ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
             let ask = |denied: &[String], on_event: &mut dyn FnMut(&BrainEvent)| {
+                let (server, outside) = self.servers().map_err(failed)?;
+                let mcp = McpConfig::new(&server).map_err(failed)?;
+                let temporary = store.temporary(self.kind());
                 let run = ProcessRun {
                     program: &self.claude,
                     args: self.args(resume, denied, mcp.value()),
                     cwd: store.dir(),
                     env: &ISOLATION_ENV,
                     stdin: prompt.as_bytes(),
+                    shield: Some(self.shield(store.dir(), temporary, outside.as_ref())),
+                    outside,
                 };
                 self.run_once(&run, watch, on_event)
             };
@@ -372,7 +394,7 @@ mod tests {
     use trellis_proto::ActionGroup;
 
     fn args_of(provider: &ClaudeProvider, resume: Option<&str>) -> Vec<String> {
-        let config = McpConfig::new(&provider.server());
+        let config = McpConfig::new(&provider.desktop.entry());
         let mcp = config.as_ref().map(McpConfig::value).unwrap_or_default();
         provider
             .args(resume, &[], mcp)

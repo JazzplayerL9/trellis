@@ -11,6 +11,8 @@
 use trellis_proto::PowerProfile;
 use vello_cpu::kurbo::{Affine, Arc, BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
 
+use crate::night_light::NightMark;
+
 use super::{AiIcon, AwakeIcon, BellIcon, GRID, Icon, PowerMark, VolumeLevel};
 
 /// Stroke width of the family, in grid units.
@@ -65,7 +67,7 @@ impl Icon {
                 ..
             } => 22.0,
             Self::Battery { .. } => 31.0,
-            Self::Profile(_) | Self::Ai(_) | Self::Tools | Self::Bell(_) => GRID,
+            Self::Profile(_) | Self::Ai(_) | Self::Tools | Self::Bell(_) | Self::Night(_) => GRID,
         }
     }
 
@@ -82,6 +84,7 @@ impl Icon {
             Self::Battery { pct, mark } => battery(pct, mark),
             Self::Profile(profile) => power_profile(profile),
             Self::Awake(state) => cup(state),
+            Self::Night(mark) => moon(mark),
             Self::Ai(state) => ai(state),
             Self::Tools => tiles(),
             Self::Bell(state) => bell(state),
@@ -338,6 +341,22 @@ fn bell(state: BellIcon) -> Vec<Layer> {
         BellIcon::Quiet => {}
         BellIcon::Unread => out.push(filled(body)),
         BellIcon::Off => out.extend(struck_through()),
+    }
+    out
+}
+
+/// A crescent: filled (the screen is warm), hollow (it will be) or struck through.
+fn moon(mark: NightMark) -> Vec<Layer> {
+    let body = svg("M13.5 9.5a5.75 5.75 0 1 1-7-7a4.75 4.75 0 0 0 7 7z");
+    let mut out = vec![stroked(body.clone(), 1.0)];
+    match mark {
+        NightMark::Warm => out.push(filled(body)),
+        NightMark::Waiting => {}
+        NightMark::Paused => {
+            out.push(filled(body));
+            out.extend(struck_through());
+        }
+        NightMark::Off => out.extend(struck_through()),
     }
     out
 }

@@ -82,6 +82,9 @@ pub struct SavedTerminal {
     /// Where it floated last.
     #[serde(default)]
     pub place: Option<Rect>,
+    /// Whether it covered the screen.
+    #[serde(default)]
+    pub fullscreen: bool,
     /// Its share of the row or column it is tiled in.
     #[serde(default = "equal_share")]
     pub share: f32,
@@ -114,6 +117,9 @@ pub struct SavedGuiApp {
     /// Where it floated last.
     #[serde(default)]
     pub place: Option<Rect>,
+    /// Whether it covered the screen.
+    #[serde(default)]
+    pub fullscreen: bool,
     /// Its share of the row or column it is tiled in.
     #[serde(default = "equal_share")]
     pub share: f32,
@@ -645,6 +651,7 @@ mod tests {
                     width: 640,
                     height: 480,
                 }),
+                fullscreen: true,
                 share: 1.5,
                 tab: None,
             }],
@@ -656,6 +663,7 @@ mod tests {
                 tag_mask: 0b0000_0001,
                 floating: false,
                 place: None,
+                fullscreen: false,
                 share: 1.0,
                 tab: None,
                 focused: false,
@@ -775,6 +783,7 @@ mod tests {
                 session: None,
                 floating: false,
                 place: None,
+                fullscreen: false,
                 share: 1.0,
                 tab: None,
             }],
@@ -795,6 +804,7 @@ mod tests {
                 tag_mask: 0b1,
                 floating: false,
                 place: None,
+                fullscreen: false,
                 share: 1.0,
                 tab: None,
                 focused: false,

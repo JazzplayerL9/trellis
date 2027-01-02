@@ -102,7 +102,7 @@ impl HeadlessWaylandState {
         if self.session_locked {
             return false;
         }
-        let Some(focused_id) = self.core.export_wm_state().focused_window_id else {
+        let Some(focused_id) = self.core.focused_window_id() else {
             return false;
         };
         self.x11_windows

@@ -70,7 +70,7 @@ if [ "$check" = 0 ]; then
     fetch "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$name.bin" \
         "$model" "$sum"
     echo "Ready: $model"
-    command -v whisper-cli >/dev/null || echo "Still missing: sudo pacman -S whisper-cpp"
+    command -v whisper-cli >/dev/null || echo "Still missing: whisper-cli, from the package whisper-cpp or https://github.com/ggml-org/whisper.cpp"
     if [ "$name" != base.en-q5_1 ] || [ "$folder" != "$HOME/.local/share/trellis/whisper" ]; then
         echo "To use it, set this under [ai.voice] in trellis.toml:"
         echo "model = \"$model\""

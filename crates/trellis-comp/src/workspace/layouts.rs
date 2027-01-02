@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tracing::warn;
-use trellis_layout::{Edges, Fill, Gaps, Info, Memory, Params, Registry, Request, Tile};
+use trellis_layout::{
+    Edges, Fill, Gaps, Info, LayoutError, Memory, Params, Registry, Request, Tile,
+};
 use trellis_proto::config::{MasterFill, TilingConfig};
 use trellis_proto::layout_request::{LayoutChange, LayoutRequest};
 use trellis_proto::{LayoutId, Rect};
@@ -71,6 +73,8 @@ pub(super) struct LayoutHost {
     expected: BTreeMap<MemoryPlace, Expected>,
     /// What one remembered when the drag of a border began.
     held: Memory,
+    /// The last window that opened on a side the user had chosen.
+    pub(super) beside: Option<u64>,
     /// Layout names already complained about, so the log has each once.
     reported: BTreeSet<LayoutId>,
 }
@@ -84,6 +88,7 @@ impl Default for LayoutHost {
             memory: BTreeMap::new(),
             expected: BTreeMap::new(),
             held: Memory::default(),
+            beside: None,
             reported: BTreeSet::new(),
         }
     }
@@ -236,9 +241,13 @@ impl CompositorCore {
     fn remember(&mut self, place: MemoryPlace, memory: Memory) {
         let windows = &self.windows;
         self.layouts.memory.insert(place, memory);
-        self.layouts
-            .memory
-            .retain(|_, memory| memory.is_about(|id| windows.contains_key(&id)));
+        let registry = &self.layouts.registry;
+        self.layouts.memory.retain(|(_, _, layout), memory| {
+            // One without windows, of a script, is about the workspace, for as long as there is
+            // such a layout.
+            (!memory.is_about(|_| true) && registry.info(*layout).is_some())
+                || memory.is_about(|id| windows.contains_key(&id))
+        });
     }
 
     /// Whether the layout that the workspace of window `id` has in view remembers where its
@@ -317,14 +326,64 @@ impl CompositorCore {
         self.apply_memory(place, &memory, change.and_then(|change| change.memory))
     }
 
-    /// Gives the layout of window `id`'s workspace a command of its own. `None` if that layout
-    /// remembers nothing and so has none, else whether anything changed.
+    /// Gives the layout of window `id`'s workspace a command of its own. `None` if it
+    /// leaves that command to the window manager, else whether anything changed.
     pub(super) fn tell_layout(&mut self, id: u64, text: &str) -> Option<bool> {
         let (place, asked, memory, _) = self.remembered_for(id)?;
         let request = asked.request(&memory);
         let change = self.layouts.registry.message(place.2, &request, text);
-        let new = change.ok().flatten().and_then(|change| change.memory);
-        Some(self.apply_memory(place, &memory, new))
+        let change = match change {
+            Ok(Some(change)) => change,
+            Ok(None) => return Some(false),
+            Err(LayoutError::NotMine(_)) => return None,
+            Err(error) => {
+                warn!(layout = %place.2, %error, "a layout did not take a command");
+                return Some(false);
+            }
+        };
+        if let Some(order) = change.order {
+            self.reorder(&order);
+        }
+        Some(self.apply_memory(place, &memory, change.memory))
+    }
+
+    /// [`Self::tell_layout`] for the focused window.
+    pub(super) fn tell_layout_of_focused(&mut self, text: &str) -> bool {
+        let focused = self.focused_window_id();
+        focused
+            .and_then(|id| self.tell_layout(id, text))
+            .unwrap_or(false)
+    }
+
+    /// Whether the next window opens before or behind tile `id`, if the user has chosen that.
+    pub(super) fn next_before(&self, id: u64) -> Option<bool> {
+        let (place, _, memory, _) = self.remembered_for(id)?;
+        self.layouts.registry.next_before(place.2, &memory)
+    }
+
+    /// The place the next window gets, if the user has chosen on which side of the focused tile
+    /// it opens.
+    #[must_use]
+    pub fn chosen_place(&self) -> Option<Rect> {
+        let (place, mut asked, memory, at) = self.remembered_for(self.focused_window_id()?)?;
+        let registry = &self.layouts.registry;
+        let before = registry.next_before(place.2, &memory)?;
+        let slot = at.saturating_add(usize::from(!before));
+        asked.tiles.insert(slot, Tile::new(u64::MAX));
+        asked.focused = Some(slot);
+        let arranged = registry.arrange(place.2, &asked.request(&memory));
+        arranged.rects.get(slot).copied()
+    }
+
+    /// Puts the tiles `order` in this order. Windows of other workspaces stay where they are.
+    pub(super) fn reorder(&mut self, order: &[u64]) {
+        let tiles: BTreeSet<u64> = order.iter().copied().collect();
+        let mut order = order.iter().copied();
+        for own in &mut self.window_order {
+            if tiles.contains(own) {
+                *own = order.next().unwrap_or(*own);
+            }
+        }
     }
 
     /// Whether a tile dragged over tile `id` stays where it is until it is let go of, because the
@@ -371,14 +430,8 @@ impl CompositorCore {
         let Some((place, asked, memory)) = self.dropped(id, to) else {
             return false;
         };
-        let mut order = asked.tiles.iter().map(|tile| tile.id);
-        let tiles: BTreeSet<u64> = order.clone().collect();
-        // Windows of other workspaces stay where they are in the order.
-        for own in &mut self.window_order {
-            if tiles.contains(own) {
-                *own = order.next().unwrap_or(*own);
-            }
-        }
+        let order: Vec<u64> = asked.tiles.iter().map(|tile| tile.id).collect();
+        self.reorder(&order);
         self.layouts.expected.remove(&place);
         self.remember(place, memory);
         self.relayout_all();
@@ -540,6 +593,8 @@ impl CompositorCore {
                 .is_some_and(|layout| self.set_layout_on(output, layout)),
             LayoutChange::Next => self.step_layout_on(output, true),
             LayoutChange::Previous => self.step_layout_on(output, false),
+            // The frontend opens it.
+            LayoutChange::EditZones => false,
         }
     }
 
@@ -868,6 +923,62 @@ mod tests {
         let _ = open(&mut core, "four");
         assert!(core.step_layout(true));
         assert_eq!(layout_of(&core).as_str(), "dwindle");
+        Ok(())
+    }
+
+    #[test]
+    fn the_next_window_opens_where_the_outline_is() -> Result<(), ProtoError> {
+        use crate::window_keys::WindowAction as W;
+        for more in ["", "new_window = \"master\""] {
+            let mut core = core(&format!("[tiling]\n{more}"))?;
+            let next = |core: &mut CompositorCore, side| {
+                let _ = core.execute_window_action(W::NextOn(side));
+                core.chosen_place()
+            };
+            let one = open(&mut core, "one");
+            assert_eq!(next(&mut core, Direction::Left), None, "only in a tree");
+            core.set_layout(LayoutId::literal("tree"));
+            let two = open(&mut core, "two");
+            core.focus_window(Some(one));
+            assert!(core.toggle_group(), "one waits for tabs");
+            for side in [Direction::Up, Direction::Left, Direction::Down] {
+                let others = [one, two].map(|id| geometry(&core, id));
+                let place = next(&mut core, side);
+                assert!(place.is_some(), "{side:?}");
+                let now = [one, two].map(|id| geometry(&core, id));
+                assert_eq!(now, others, "nothing moves before");
+                let new = open(&mut core, "new");
+                let _ = core.join_opener(new, Some(one));
+                assert_eq!(geometry(&core, new), place, "{side:?} {more}");
+                assert_eq!(core.chosen_place(), None, "for one window");
+                core.unmap_window(new);
+                core.focus_window(Some(one));
+            }
+            assert!(next(&mut core, Direction::Right).is_some());
+            assert_eq!(next(&mut core, Direction::Right), None, "taken back");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_tile_and_its_neighbour_turn_and_other_layouts_do_not() -> Result<(), ProtoError> {
+        let turn = crate::window_keys::WindowAction::Turn;
+        let mut core = core("[tiling]\ninner_gap_px = 0\nouter_gap_px = 0\nmfact = 0.5")?;
+        let ids = [open(&mut core, "one"), open(&mut core, "two")];
+        let all = |core: &CompositorCore| ids.map(|id| geometry(core, id));
+        let side_by_side = all(&core);
+        let _ = core.execute_window_action(turn);
+        assert_eq!(all(&core), side_by_side);
+        core.set_layout(LayoutId::literal("tree"));
+        let mut seen = vec![all(&core)];
+        for _ in 0..4 {
+            let _ = core.execute_window_action(turn);
+            seen.push(all(&core));
+        }
+        let [first, second] = side_by_side;
+        assert_eq!(seen.get(2), Some(&[second, first]), "half a turn");
+        assert_eq!(seen.first(), seen.last());
+        assert_ne!(seen.first(), seen.get(1));
         Ok(())
     }
 

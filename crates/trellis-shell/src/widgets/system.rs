@@ -4,17 +4,18 @@
 //! some widget uses `state.system`, at most once a second however many do.
 //!
 //! # Sources
-//! `proc_stat(5)`, `proc_meminfo(5)`, `proc_loadavg(5)`, `proc_uptime(5)`; memory in use is
-//! `MemTotal - MemAvailable`, what `free(1)` and GNOME System Monitor report. The temperature
+//! [`trellis_machine`] for the figures and programs, `proc_loadavg(5)`. The temperature
 //! comes from the processor's hwmon driver (`coretemp`, `k10temp`, `zenpower`, `cpu_thermal`:
 //! kernel `Documentation/hwmon`), the first being the package sensor. The disk is the one the
 //! system is on, and its free room what an ordinary user may fill (`statvfs(3)`, as `df(1)`).
 
 use std::path::{Path, PathBuf};
 
-use super::processes::Processes;
+use trellis_machine::figures::{self, Processor};
+use trellis_machine::processes::{Program, Watch};
+use trellis_proto::private_windows::is_private_process;
 use trellis_rhai_host::SystemReadings;
-use trellis_rhai_host::api::state::MAX_HISTORY;
+use trellis_rhai_host::api::state::{BusyProgram, MAX_BUSY_PROGRAMS, MAX_HISTORY};
 
 /// hwmon drivers of processors.
 const CPU_SENSORS: [&str; 4] = ["coretemp", "k10temp", "zenpower", "cpu_thermal"];
@@ -23,10 +24,10 @@ const CPU_SENSORS: [&str; 4] = ["coretemp", "k10temp", "zenpower", "cpu_thermal"
 #[derive(Debug)]
 pub struct Sampler {
     root: PathBuf,
-    /// Busy and total processor time at the last sample, in ticks.
-    cpu: (u64, u64),
+    /// Processor time at the last sample.
+    cpu: Processor,
     sensor: Option<PathBuf>,
-    processes: Processes,
+    processes: Watch,
     readings: SystemReadings,
 }
 
@@ -42,9 +43,9 @@ impl Sampler {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
-            cpu: (0, 0),
+            cpu: Processor::default(),
             sensor: find_sensor(&root.join("sys/class/hwmon")),
-            processes: Processes::default(),
+            processes: Watch::default(),
             readings: SystemReadings::default(),
         }
     }
@@ -56,31 +57,35 @@ impl Sampler {
     }
 
     /// Takes a sample. The first one gives the processor's average since boot, so there is
-    /// always a number. With `programs` also the busiest programs, which means reading about
-    /// every process; those take two samples.
-    pub fn sample(&mut self, programs: bool) {
+    /// always a number. With `private` also the busiest programs, except private ones, of
+    /// which it names more ([`is_private_process`]). That means reading about every process, and
+    /// takes two samples.
+    pub fn sample(&mut self, private: Option<&Vec<String>>) {
         let read = |path: &str| std::fs::read_to_string(self.root.join(path)).unwrap_or_default();
         let first_number = |text: &str| text.split_whitespace().next()?.parse::<f64>().ok();
+        let proc = self.root.join("proc");
         let r = &mut self.readings;
 
-        if let Some((busy, total)) = cpu_times(&read("proc/stat")) {
-            let (was_busy, was_total) = self.cpu;
-            let passed = total.saturating_sub(was_total);
+        if let Some(now) = figures::processor(&proc) {
+            let passed = now.total.saturating_sub(self.cpu.total);
             if passed > 0 {
-                r.cpu_pct = Some(percent(busy.saturating_sub(was_busy), passed));
+                r.cpu_pct = Some(percent(now.busy.saturating_sub(self.cpu.busy), passed));
             }
-            self.cpu = (busy, total);
-            r.busy_programs = if programs {
-                self.processes.busiest(&self.root.join("proc"), passed)
+            self.cpu = now;
+            r.busy_programs = if let Some(private) = private {
+                let busiest = self.processes.busiest(&proc, MAX_BUSY_PROGRAMS, |name| {
+                    !is_private_process(name, private)
+                });
+                busiest.map(|all| all.into_iter().map(|p| shown(p, passed)).collect())
             } else {
                 self.processes.forget();
                 None
             };
         }
-        let memory = memory_kib(&read("proc/meminfo"));
-        r.memory_pct = memory.map(|(used, total)| percent(used, total));
-        r.memory_used_gb = memory.map(|(used, _)| gib(used));
-        r.memory_total_gb = memory.map(|(_, total)| gib(total));
+        let memory = figures::memory(&proc);
+        r.memory_pct = memory.map(|m| percent(m.used, m.total));
+        r.memory_used_gb = memory.map(|m| gib(m.used));
+        r.memory_total_gb = memory.map(|m| gib(m.total));
         let disk = rustix::fs::statvfs(&self.root).ok();
         let disk = disk.filter(|disk| disk.f_blocks > 0);
         let blocks =
@@ -92,10 +97,7 @@ impl Sampler {
             percent(used, used.saturating_add(disk.f_bavail))
         });
         r.load = first_number(&read("proc/loadavg"));
-        // Uptimes are far below 2^53.
-        #[allow(clippy::cast_possible_truncation)]
-        let uptime = first_number(&read("proc/uptime")).map(|secs| secs as i64);
-        r.uptime_secs = uptime;
+        r.uptime_secs = figures::uptime(&proc).and_then(|secs| i64::try_from(secs).ok());
         r.temperature_c = self
             .sensor
             .as_ref()
@@ -117,56 +119,33 @@ impl Sampler {
     }
 }
 
+/// `program`, while the whole machine had `passed` ticks.
+fn shown(program: Program, passed: u64) -> BusyProgram {
+    BusyProgram {
+        name: program.name,
+        cpu_pct: percent(program.ticks, passed),
+        memory_gb: gib(program.memory / 1024),
+    }
+}
+
 // Counters stay far below 2^52, where the conversion is exact.
 #[allow(clippy::cast_precision_loss)]
 fn ratio(part: u64, whole: u64) -> f64 {
     part as f64 / whole.max(1) as f64
 }
 
-pub(super) fn percent(part: u64, whole: u64) -> f64 {
+fn percent(part: u64, whole: u64) -> f64 {
     tenth((ratio(part, whole) * 100.0).clamp(0.0, 100.0))
 }
 
 /// `kib` KiB in GiB.
-pub(super) fn gib(kib: u64) -> f64 {
+fn gib(kib: u64) -> f64 {
     tenth(ratio(kib, 1024 * 1024))
 }
 
 /// `value` to one decimal, so readings that barely move do not cause redraws.
 fn tenth(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
-}
-
-/// Busy and total ticks from `/proc/stat`'s first line. Waiting for I/O counts as idle, and
-/// guest time is already part of user time.
-fn cpu_times(stat: &str) -> Option<(u64, u64)> {
-    let fields: Vec<u64> = stat
-        .lines()
-        .next()?
-        .strip_prefix("cpu ")?
-        .split_whitespace()
-        .take(8)
-        .map_while(|n| n.parse().ok())
-        .collect();
-    let total: u64 = fields.iter().fold(0, |sum, n| sum.saturating_add(*n));
-    let idle = fields.get(3)?.saturating_add(*fields.get(4)?);
-    Some((total.saturating_sub(idle), total))
-}
-
-/// Used and total memory in KiB.
-fn memory_kib(meminfo: &str) -> Option<(u64, u64)> {
-    let field = |name: &str| {
-        meminfo.lines().find_map(|line| {
-            line.strip_prefix(name)?
-                .split_whitespace()
-                .next()?
-                .parse()
-                .ok()
-        })
-    };
-    let total: u64 = field("MemTotal:")?;
-    let available: u64 = field("MemAvailable:")?;
-    Some((total.saturating_sub(available), total))
 }
 
 fn find_sensor(hwmon: &Path) -> Option<PathBuf> {
@@ -213,7 +192,7 @@ mod tests {
         write("sys/class/hwmon/hwmon3/name", "coretemp\n")?;
         write("sys/class/hwmon/hwmon3/temp1_input", "61250\n")?;
         let mut sampler = Sampler::new(&root);
-        sampler.sample(false);
+        sampler.sample(None);
         let r = sampler.readings().clone();
         assert_eq!(r.cpu_pct, Some(20.0), "average since boot");
         assert_eq!(r.memory_pct, Some(25.0));
@@ -228,7 +207,7 @@ mod tests {
         assert_eq!(r.busy_programs, None, "nobody asked");
 
         write("proc/stat", "cpu  150 0 100 750 100 0 0 0 50 0\n")?;
-        sampler.sample(false);
+        sampler.sample(None);
         assert_eq!(
             sampler.readings().cpu_pct,
             Some(50.0),
@@ -236,13 +215,13 @@ mod tests {
         );
         assert_eq!(sampler.readings().cpu_history, [20.0, 50.0]);
         for _ in 0..100 {
-            sampler.sample(false);
+            sampler.sample(None);
         }
         assert_eq!(sampler.readings().memory_history.len(), MAX_HISTORY);
         std::fs::remove_dir_all(&root)?;
 
         let mut nothing = Sampler::new(&root);
-        nothing.sample(false);
+        nothing.sample(None);
         assert_eq!(nothing.readings(), &SystemReadings::default());
         Ok(())
     }

@@ -16,6 +16,7 @@ use crate::ai_actions::AiActionsConfig;
 pub use crate::clipboard_config::ClipboardConfig;
 use crate::daylight::DaylightConfig;
 use crate::error::ProtoError;
+use crate::keyboard::KeyboardLayouts;
 pub use crate::launcher_config::{
     DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
     MAX_LAUNCHER_ARGS, MAX_LAUNCHER_LINES,
@@ -493,7 +494,7 @@ pub enum BarEdge {
     Bottom,
 }
 
-/// Built-in status bar module identifiers that can be toggled and reordered in TOML.
+/// Built-in status bar module identifiers that can be switched off in TOML. Their order has no effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BarModule {
@@ -716,10 +717,10 @@ pub struct TilingConfig {
     pub inner_gap_px: u16,
     /// Outer gap between tiled windows and output edges in logical pixels (`0..=128`).
     pub outer_gap_px: u16,
-    /// Focus activation policy. Not used yet: see [`InputConfig::focus_follows_mouse`].
+    /// Only its default is accepted: [`InputConfig::focus_follows_mouse`] is the switch.
     pub focus_policy: FocusPolicy,
-    /// Whether keyboard focus navigation warps the pointer to the target window center. Not used
-    /// yet.
+    /// Whether the pointer moves to the middle of a window that was chosen with a key, unless
+    /// it is over that window already.
     pub warp_pointer: bool,
     /// Whether GUI applications launched from a terminal temporarily swallow that terminal tile.
     pub enable_window_swallowing: bool,
@@ -774,6 +775,14 @@ impl TilingConfig {
     /// # Errors
     /// Returns [`ProtoError::Validation`] if any tiling parameter falls outside safe bounds.
     pub fn validate(&self) -> Result<(), ProtoError> {
+        if self.focus_policy != FocusPolicy::FocusFollowsMouse {
+            return Err(ProtoError::Validation {
+                field: "tiling.focus_policy".to_owned(),
+                reason: "to focus windows by click only, set `focus_follows_mouse = false` under \
+                         `[input]` and take this line out"
+                    .to_owned(),
+            });
+        }
         if !self.mfact.is_finite() || self.mfact < MIN_MFACT || self.mfact > MAX_MFACT {
             return Err(ProtoError::Validation {
                 field: "tiling.mfact".to_owned(),
@@ -856,9 +865,12 @@ pub enum TouchpadClickMethod {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
-    /// XKB layout string (e.g., `"us"` or `"us,de"`). Not used yet: the compositor takes the
-    /// layout from the `XKB_DEFAULT_*` environment variables.
+    /// Keyboard layouts, each with its variant in brackets: `"us"`, `"us(dvorak), de"`; four at
+    /// most. Empty: the system's (see [`crate::keyboard`]).
     pub xkb_layout: String,
+    /// XKB options, such as `"ctrl:nocaps"` or, to switch between layouts,
+    /// `"grp:alt_shift_toggle"`. Empty: the system's.
+    pub xkb_options: String,
     /// Key repeat rate in keys per second (`1..=200`).
     pub repeat_rate: u16,
     /// Key repeat initial delay in milliseconds (`100..=2000`).
@@ -869,7 +881,7 @@ pub struct InputConfig {
     pub touchpad_natural_scroll: bool,
     /// Clickpad click method (`"default"`, `"button_areas"`, or `"clickfinger"`).
     pub touchpad_click_method: TouchpadClickMethod,
-    /// Enable 3-finger horizontal touchpad swipe for tag navigation. Not used yet.
+    /// Three fingers sideways on the touchpad go to the workspace before or after this one.
     pub three_finger_tag_swipe: bool,
     /// Automatically focus windows when the pointer enters them (sloppy focus-follows-mouse).
     pub focus_follows_mouse: bool,
@@ -884,7 +896,8 @@ pub struct InputConfig {
 impl Default for InputConfig {
     fn default() -> Self {
         Self {
-            xkb_layout: "us".to_owned(),
+            xkb_layout: String::new(),
+            xkb_options: String::new(),
             repeat_rate: 25,
             repeat_delay_ms: 400,
             touchpad_tap_to_click: true,
@@ -902,14 +915,15 @@ impl InputConfig {
     /// Validates keyboard layout presence and repeat bounds.
     ///
     /// # Errors
-    /// Returns [`ProtoError::Validation`] if `xkb_layout` is empty or repeat timings are invalid.
+    /// Returns [`ProtoError::Validation`] if a layout or option cannot be one, or repeat timings
+    /// are invalid.
     pub fn validate(&self) -> Result<(), ProtoError> {
-        if self.xkb_layout.trim().is_empty() {
-            return Err(ProtoError::Validation {
-                field: "input.xkb_layout".to_owned(),
-                reason: "xkb_layout cannot be empty".to_owned(),
-            });
-        }
+        KeyboardLayouts::parse(&self.xkb_layout, &self.xkb_options).map_err(|why| {
+            ProtoError::Validation {
+                field: "input.xkb_layout or input.xkb_options".to_owned(),
+                reason: why,
+            }
+        })?;
         if self.repeat_rate == 0 || self.repeat_rate > 200 {
             return Err(ProtoError::Validation {
                 field: "input.repeat_rate".to_owned(),
@@ -980,7 +994,7 @@ pub struct PrivacyConfig {
     pub fingerprint_finger: Option<String>,
     /// Stay-awake level the compositor starts a login with (`"off"`, the default; `"idle"`
     /// or `"on"`: no idle lock; `"sleep"`: also block suspend and lid-close
-    /// sleep). Applied at login only: a live edit does not override `trellis-awake` or the
+    /// sleep; `"screen"`: also keep the screen on). Applied at login only: a live edit does not override `trellis-awake` or the
     /// keybinding, and an in-session reload keeps the level that was on.
     pub stay_awake_default: crate::stay_awake::StayAwakeLevel,
 }
@@ -1356,8 +1370,12 @@ pub enum AiProvider {
 }
 
 impl AiProvider {
-    /// Every provider, in the default fallback order.
+    /// Every provider.
     pub const ALL: [Self; 3] = [Self::Claude, Self::Gemini, Self::Local];
+
+    /// Who is asked, in order, if the user names nobody: one company, then this computer. A
+    /// second company would get questions meant for the first without the user having chosen it.
+    pub const DEFAULT_ORDER: [Self; 2] = [Self::Claude, Self::Local];
 
     /// The name used in config files and on the command line (`claude`, `gemini`, `local`).
     #[must_use]
@@ -1418,7 +1436,8 @@ pub const MAX_AI_IDLE_MINUTES: u16 = 24 * 60;
 /// `providers` is the fallback chain: `trellis-ai ask` tries them in order and moves on only
 /// while one is *unavailable* (not installed, not running, signed out or out of quota) before
 /// it has said anything, so the user never gets two answers. `trellis-ai ask --provider NAME`
-/// overrides the chain for one ask.
+/// overrides the chain for one ask. Nobody outside the list is ever asked, and a second company
+/// is in it only if the user wrote it there ([`AiProvider::DEFAULT_ORDER`]).
 ///
 /// ```toml
 /// [ai]
@@ -1460,7 +1479,7 @@ pub struct AiConfig {
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
-            providers: AiProvider::ALL.to_vec(),
+            providers: AiProvider::DEFAULT_ORDER.to_vec(),
             idle_minutes: 30,
             claude: ClaudeAiConfig::default(),
             gemini: AiModelConfig::default(),
@@ -2128,7 +2147,7 @@ mod tests {
         assert!(c.validate().is_ok());
 
         let mut c = TrellisConfig::default();
-        c.input.xkb_layout = " ".to_owned();
+        c.input.xkb_layout = "us(".to_owned();
         assert!(c.validate().is_err());
 
         let mut c = TrellisConfig::default();
@@ -2499,7 +2518,8 @@ mod tests {
         let cfg = TrellisConfig::parse_and_validate("")?;
         assert_eq!(
             cfg.ai.providers,
-            [AiProvider::Claude, AiProvider::Gemini, AiProvider::Local]
+            [AiProvider::Claude, AiProvider::Local],
+            "no second company unasked"
         );
         assert_eq!(cfg.ai.local.endpoint, "http://127.0.0.1:8080");
         assert_eq!(cfg.ai.local.max_tool_rounds, 8);
@@ -2547,6 +2567,18 @@ mod tests {
             Err(ProtoError::TomlParse(_))
         ));
         Ok(())
+    }
+
+    #[test]
+    fn a_focus_policy_that_would_do_nothing_is_refused() {
+        let refused =
+            TrellisConfig::parse_and_validate("[tiling]\nfocus_policy = \"click_to_focus\"\n");
+        assert!(
+            matches!(refused, Err(ProtoError::Validation { reason, .. }) if reason.contains("focus_follows_mouse"))
+        );
+        let kept =
+            TrellisConfig::parse_and_validate("[tiling]\nfocus_policy = \"focus_follows_mouse\"\n");
+        assert!(kept.is_ok(), "files written before still work");
     }
 
     #[test]

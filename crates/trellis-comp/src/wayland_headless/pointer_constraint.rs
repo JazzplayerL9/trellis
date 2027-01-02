@@ -182,13 +182,7 @@ impl HeadlessWaylandState {
         let hit = self.hit_under_pointer()?;
         let (surface, origin) = hit.surface.filter(|(surface, _)| *surface == focus)?;
         let id = hit.window?;
-        let frame = self
-            .core
-            .export_wm_state()
-            .windows
-            .iter()
-            .find(|w| w.id == id)
-            .map(|w| w.geometry)?;
+        let frame = self.core.spot(id)?.geometry;
         let client = self.client_rect(&surface, frame);
         let offset = origin.to_i32_round::<i32>();
         let bounds = Rect {

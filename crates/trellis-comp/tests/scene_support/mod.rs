@@ -34,6 +34,9 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
 };
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_pinch_v1, zwp_pointer_gestures_v1,
+};
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
 };
@@ -95,6 +98,9 @@ pub struct Client {
     /// `locked`, `unlocked`, `confined`, `unconfined`, as they came; repetitions left out,
     /// because Smithay tells a client that loses the pointer that it is `unlocked` in any case.
     pub held: Vec<&'static str>,
+    pub gestures: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
+    /// What came of a pinch, in order.
+    pub pinches: Vec<String>,
     /// Every relative motion: `[x, y, x unaccelerated, y unaccelerated]`, and its time.
     pub motions: Vec<([f64; 4], u64)>,
     /// The serial of the last `wl_pointer.enter`.
@@ -222,6 +228,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "zwp_pointer_constraints_v1" => {
                     state.constraints = Some(registry.bind(name, 1, qh, ()));
                 }
+                "zwp_pointer_gestures_v1" => {
+                    state.gestures = Some(registry.bind(name, 1, qh, ()));
+                }
                 "zwp_relative_pointer_manager_v1" => {
                     state.relative = Some(registry.bind(name, 1, qh, ()));
                 }
@@ -252,6 +261,7 @@ ignore_events!(
     wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
     zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
     wl_seat::WlSeat,
     wl_surface::WlSurface,
     wl_shm::WlShm,
@@ -329,6 +339,25 @@ impl Dispatch<zwp_relative_pointer_v1::ZwpRelativePointerV1, ()> for Client {
             let time = (u64::from(utime_hi) << 32) | u64::from(utime_lo);
             state.motions.push(([dx, dy, dx_unaccel, dy_unaccel], time));
         }
+    }
+}
+
+impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_pinch_v1::Event;
+        state.pinches.push(match event {
+            Event::Begin { fingers, .. } => format!("begin {fingers}"),
+            Event::Update { scale, .. } => format!("scale {scale}"),
+            Event::End { cancelled, .. } => format!("end {cancelled}"),
+            _ => "?".to_owned(),
+        });
     }
 }
 

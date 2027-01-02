@@ -122,6 +122,32 @@ fn render_decision(entry: &ConfirmLogEntry) -> String {
                 .join(" "),
             offer.document.path
         ),
+        (event, Some(Proposal::SystemReport(report))) => format!(
+            "system_report  approved by the user{}: {:?}",
+            if *event == ConfirmEvent::ApprovedForChat {
+                ", for the rest of the chat"
+            } else {
+                ", once"
+            },
+            report.kind
+        ),
+        (_, Some(Proposal::EndProgram(offer))) => format!(
+            "end_program  approved by the user, {}: {} ({}), {}",
+            if offer.force { "by force" } else { "once" },
+            offer.name,
+            offer.process,
+            offer.file.as_deref().unwrap_or("?")
+        ),
+        (_, Some(Proposal::StartScene(offer))) => format!(
+            "start_scene  approved by the user{}: {} ({})",
+            if offer.standing {
+                ", and later without asking if it started"
+            } else {
+                ", once"
+            },
+            offer.plan.scene,
+            offer.plan.places.join("; ")
+        ),
         (ConfirmEvent::Failed(code), None) => format!("approved, but failed: {}", code.describe()),
         (event, None) => format!("{event:?}"),
     };

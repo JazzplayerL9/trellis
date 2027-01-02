@@ -384,7 +384,7 @@ impl DocumentOffer {
         }
         if self.after_web {
             warnings.push(
-                "The AI has read text from the web in this conversation, so it asks each time",
+                "The AI has read text from the web or a log in this conversation, so it asks each time",
             );
         }
         if document.how == OpenAs::Shell {

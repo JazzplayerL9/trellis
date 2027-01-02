@@ -173,6 +173,20 @@ impl Desktop {
         Consent::new(self.dir.join("state/trellis/consent")).give()
     }
 
+    /// What tells the scene `id` as it is now from any other.
+    fn scene_stamp(&self, config: &TrellisConfig, id: &str) -> Result<String, AnyError> {
+        let apps = vec![self.dir.join("data/applications")];
+        let scenes = SceneServer::isolated(self.dir.join("scenes"), apps, self.dir.join("home"));
+        Ok(scenes.plan_for_ai(&config.ai.actions, id)?.stamp)
+    }
+
+    /// The user has said yes to the scene `id` as it is now.
+    fn agree_to_scene(&self, config: &TrellisConfig, id: &str) -> TestResult {
+        let stamp = self.scene_stamp(config, id)?;
+        Consent::new(self.dir.join("state/trellis/consent")).allow_scene(&stamp)?;
+        Ok(())
+    }
+
     fn undo(&self) -> std::io::Result<Output> {
         let socket = self.socket.display().to_string();
         self.trellis_ai(&["undo", "--supervisor-socket", &socket])
@@ -692,7 +706,7 @@ fn hostile_calls_change_nothing() -> TestResult {
 }
 
 #[test]
-fn a_scene_starts_by_its_name_and_a_wrong_name_lists_them() -> TestResult {
+fn a_scene_starts_by_its_name() -> TestResult {
     let desktop = Desktop::start("scene", &TrellisConfig::default())?;
     let launched = install_app(&desktop.dir, "term")?;
     let _windows = Windows::open(&desktop, &["browser", "term"])?;
@@ -704,15 +718,42 @@ fn a_scene_starts_by_its_name_and_a_wrong_name_lists_them() -> TestResult {
     std::fs::create_dir_all(desktop.dir.join("scenes"))?;
     let scene = "name = \"Work\"\nshow = 3\n[[workspace]]\nnumber = 3\napps = [\"term\"]\n";
     std::fs::write(desktop.dir.join("scenes/work.toml"), scene)?;
-    let wrong = mcp.refusal("start_scene", &json!({ "scene": "job" }))?;
-    assert!(wrong.contains("There are: work."), "{wrong}");
+    // Nobody can be asked here.
+    mcp.refusal("start_scene", &json!({ "scene": "work" }))?;
+    assert_eq!(desktop.window("term")?.tag_mask, 0b1);
+    desktop.agree_to_scene(&TrellisConfig::default(), "work")?;
     let told = mcp.call("start_scene", &json!({ "scene": "work" }))??;
     assert!(told.contains("Already there"), "{told}");
     assert_eq!(desktop.window("term")?.tag_mask, 0b100);
     assert_eq!(desktop.window("browser")?.tag_mask, 0b1);
     assert_eq!(desktop.selected_tags()?, 0b100);
     assert!(!launched.exists(), "it was open already");
+    // The yes was to what the program was then.
+    let entry = desktop.dir.join("data/applications/term.desktop");
+    let other = std::fs::read_to_string(&entry)?.replace(" %U", " --other %U");
+    let config = TrellisConfig::default();
+    let before = desktop.scene_stamp(&config, "work")?;
+    std::fs::write(&entry, other)?;
+    assert_ne!(desktop.scene_stamp(&config, "work")?, before);
 
+    let log = String::from_utf8(desktop.trellis_ai(&["log"])?.stdout)?;
+    assert!(log.contains("start_scene"), "{log}");
+    Ok(())
+}
+
+#[test]
+fn a_wrong_name_of_a_scene_lists_them() -> TestResult {
+    let desktop = Desktop::start("scenename", &TrellisConfig::default())?;
+    let _windows = Windows::open(&desktop, &["browser", "term"])?;
+    let mut mcp = Mcp::start(&desktop, Some("launch"))?;
+    connected(&mut mcp)?;
+    std::fs::create_dir_all(desktop.dir.join("scenes"))?;
+    std::fs::write(
+        desktop.dir.join("scenes/work.toml"),
+        "name = \"Work\"\nshow = 3\n",
+    )?;
+    let wrong = mcp.refusal("start_scene", &json!({ "scene": "job" }))?;
+    assert!(wrong.contains("There are: work."), "{wrong}");
     let log = String::from_utf8(desktop.trellis_ai(&["log"])?.stdout)?;
     assert!(log.contains("start_scene") && !log.contains("job"), "{log}");
     Ok(())
@@ -731,6 +772,7 @@ fn a_scene_goes_only_as_far_as_the_user_allows() -> TestResult {
     let scene = "name = \"Work\"\nshow = 3\n[[workspace]]\nnumber = 3\napps = [\"term\"]\n";
     std::fs::write(desktop.dir.join("scenes/work.toml"), scene)?;
     std::fs::write(desktop.dir.join("scenes/broken.toml"), "secret line")?;
+    desktop.agree_to_scene(&config, "work")?;
     let told = mcp.call("start_scene", &json!({ "scene": "work" }))??;
     assert!(told.contains("not moved"), "{told}");
     assert_eq!(desktop.window("term")?.tag_mask, 0b1);

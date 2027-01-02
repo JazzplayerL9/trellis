@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use trellis_proto::ai_conversation::{Kept, LAST_USED_FILE};
 use trellis_proto::ai_events::{AiEvent, ParsedLine, parse_line};
-use trellis_test_support::install_executable;
+use trellis_test_support::{NOTES, install_executable, notes_folder};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -25,7 +25,9 @@ impl Sandbox {
         for sub in ["home", "config/trellis", "state", "run"] {
             std::fs::create_dir_all(dir.join(sub))?;
         }
-        let at = dir.display();
+        notes_folder(&dir)?;
+        let at = dir.join(NOTES);
+        let at = at.display();
         // A new session gets the number of the question as its id; "slow" waits for `go`, but not
         // for ever: nobody may be left to say it.
         let script = format!(
@@ -87,7 +89,7 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
         let out = self.ask(args)?;
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{args:?}: {said}");
-        let all = std::fs::read_to_string(self.0.join("resumed"))?;
+        let all = std::fs::read_to_string(self.0.join("notes/resumed"))?;
         Ok(all.lines().last().unwrap_or_default().to_owned())
     }
 
@@ -98,7 +100,7 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
             std::fs::read(format!("/proc/{pid}/cmdline"))
                 .is_ok_and(|line| String::from_utf8_lossy(&line).contains(&program))
         };
-        let pids = std::fs::read_to_string(self.0.join("pids")).unwrap_or_default();
+        let pids = std::fs::read_to_string(self.0.join("notes/pids")).unwrap_or_default();
         pids.lines().filter(ours).map(str::to_owned).collect()
     }
 
@@ -204,7 +206,7 @@ fn an_answer_under_way_keeps_its_conversation() -> TestResult {
     assert_eq!(sb.went_on(&[])?, "new");
     let mut slow = sb.start(&["--events"], "slow")?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !sb.0.join("started").exists() {
+    while !sb.0.join("notes/started").exists() {
         assert!(Instant::now() < deadline, "it never started");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -217,14 +219,14 @@ fn an_answer_under_way_keeps_its_conversation() -> TestResult {
     }
     assert_eq!(sb.went_on(&[])?, "c-1", "in use is not idle");
     sb.age(2 * HOUR)?;
-    std::fs::write(sb.0.join("go"), "")?;
+    std::fs::write(sb.0.join("notes/go"), "")?;
     assert!(slow.wait()?.success());
     assert_eq!(sb.went_on(&[])?, "c-1", "its end counts, not its beginning");
     // Stopped a moment later, without a chance to clean up, it does not stand in the way.
-    std::fs::remove_file(sb.0.join("go"))?;
-    std::fs::remove_file(sb.0.join("started"))?;
+    std::fs::remove_file(sb.0.join("notes/go"))?;
+    std::fs::remove_file(sb.0.join("notes/started"))?;
     let mut slow = sb.start(&["--events"], "slow")?;
-    while !sb.0.join("started").exists() {
+    while !sb.0.join("notes/started").exists() {
         assert!(Instant::now() < deadline + Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(10));
     }

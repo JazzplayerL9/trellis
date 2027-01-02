@@ -2,17 +2,19 @@
 //! and acted on once. The bar's next commit wakes the compositor to look for it.
 //!
 //! [`take`] is shared with the chat ([`super::chat_panel`]). The other request here is another
-//! layout for one output ([`trellis_proto::layout_request`]): it can say nothing else, the names
-//! in it are checked, and it is thrown away while the session is locked.
+//! layout for one output, or the editor for its zones ([`trellis_proto::layout_request`]): it can
+//! say nothing else, the names in it are checked, and it is thrown away while the session is locked.
 //!
 //! Who can send one: any program of this user that reaches the runtime directory, as with
 //! `trellis-awake`. It is no AI action and no MCP tool, and the sandbox hides the directory.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::warn;
-use trellis_proto::layout_request::{LayoutRequest, MAX_LAYOUT_REQUEST_BYTES, layout_request_path};
+use trellis_proto::layout_request::{
+    LayoutChange, LayoutRequest, MAX_LAYOUT_REQUEST_BYTES, layout_request_path,
+};
 use trellis_proto::runtime_paths::verify_private_dir;
 
 use super::HeadlessWaylandServer;
@@ -60,6 +62,14 @@ impl HeadlessWaylandServer {
             warn!("ignoring a request for a layout that is not one");
             return;
         };
+        if request.change == LayoutChange::EditZones {
+            if !self.zone_editor_open() {
+                self.toggle_zone_editor();
+            }
+            return;
+        }
+        // It may be one that was written a moment ago.
+        self.read_layout_folder(Instant::now());
         if self.state.core.change_layout(&request) {
             self.state.after_core_change();
         }

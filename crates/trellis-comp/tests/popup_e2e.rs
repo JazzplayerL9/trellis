@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use smithay::backend::input::ButtonState;
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
+use trellis_comp::touch_gesture::{TouchGesture, What};
 use trellis_comp::wayland_headless::NodeKind;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{Rect, TrellisConfig};
@@ -295,6 +296,42 @@ fn popup_shadow_rect(
     Ok(shadow.map(|s| s.rect))
 }
 
+/// The open menu of the window at `(x, y)` moves with it: here with three fingers, by a quarter of the
+/// screen, and back.
+fn menu_goes_along(srv: &Arc<Mutex<HeadlessWaylandServer>>, (x, y): (i32, i32)) -> TestResult {
+    let with = |act: &dyn Fn(&mut HeadlessWaylandServer) -> TestResult| -> TestResult {
+        act(&mut *srv.lock().map_err(|_| "server mutex poisoned")?)
+    };
+    let animated = |on| {
+        with(&|s| {
+            let mut config = still(TrellisConfig::default());
+            config.theme.animations = on;
+            s.state_mut().apply_config(config)?;
+            // The next pass takes it up.
+            Ok(s.pump_once()?)
+        })
+    };
+    animated(true)?;
+    for (time, what) in [
+        (0, What::SwipeBegin(3)),
+        (10, What::SwipeUpdate(-116.0, 0.0)),
+    ] {
+        with(&|s| {
+            s.handle_touch_gesture(TouchGesture { time, what })?;
+            Ok(())
+        })?;
+    }
+    assert_eq!(popup_shadow_rect(srv)?, Some(menu_rect((x - 320, y))));
+    with(&|s| {
+        let what = What::SwipeEnd(true);
+        s.handle_touch_gesture(TouchGesture { time: 20, what })?;
+        Ok(())
+    })?;
+    animated(false)?;
+    assert_eq!(popup_shadow_rect(srv)?, Some(menu_rect((x, y))));
+    Ok(())
+}
+
 #[test]
 fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -> TestResult {
     let dir = runtime_dir();
@@ -376,6 +413,8 @@ fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -
         );
 
         assert_eq!(popup_shadow_rect(&srv)?, Some(menu_rect((win_x, win_y))));
+
+        menu_goes_along(&srv, (win_x, win_y))?;
 
         // Click outside the menu (inside the window) -> popup_done.
         {

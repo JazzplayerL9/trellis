@@ -65,6 +65,7 @@ pub mod handoff;
 pub mod harden;
 pub mod policy;
 pub mod seccomp;
+pub mod shield;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

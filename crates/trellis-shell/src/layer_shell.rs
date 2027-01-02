@@ -41,7 +41,7 @@ use smithay_client_toolkit::seat::pointer::{
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
-    Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+    KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
     LayerSurfaceConfigure,
 };
 use smithay_client_toolkit::shm::slot::SlotPool;
@@ -54,6 +54,8 @@ use thiserror::Error;
 use trellis_proto::config::{BarEdge, BarModule, BarStyle};
 use trellis_proto::desktop_apps::{application_dirs, find_app};
 use trellis_proto::stay_awake::AwakeStatus;
+
+use crate::night_light::NightMark;
 use trellis_proto::{AiProviderMode, BatteryStatus, PowerProfile, StateSnapshot, VoiceState};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
@@ -72,6 +74,7 @@ use crate::tray::{ItemStatus, TrayButton, TrayCommand, TrayHandle, TrayItemView,
 mod awake_menu;
 mod layout_menu;
 pub(crate) mod layout_picture;
+mod place;
 mod popups;
 mod presence;
 mod requests;
@@ -128,6 +131,8 @@ pub struct BarHitRegions {
     pub ai: Option<(u32, u32)>,
     /// Horizontal span of the stay-awake cup: click for the next level, right click for the menu.
     pub awake: Option<(u32, u32)>,
+    /// The night light's moon: a click switches it.
+    pub night: Option<(u32, u32)>,
     /// The picture of the active layout: click for the list of layouts, scroll for the next.
     pub layout: Option<(u32, u32)>,
     /// Tray icons, left to right.
@@ -224,6 +229,7 @@ struct LayerBarState {
     /// or the entered output's scale); the buffer is `width·scale × height·scale`.
     scale: u32,
     configured: bool,
+    place: place::Place,
     closed: bool,
     frames_committed: u64,
     /// Whether anybody can see the bar.
@@ -282,7 +288,7 @@ impl LayerBarState {
     }
 
     fn draw(&mut self) {
-        if !self.configured || self.width == 0 || self.height == 0 {
+        if !self.take_place() || self.width == 0 || self.height == 0 {
             return;
         }
         let scale = self.scale.clamp(1, MAX_BUFFER_SCALE);
@@ -301,12 +307,12 @@ impl LayerBarState {
             return;
         }
 
-        let (snapshot, stay_awake) = self.shared.lock().map_or_else(
-            |_| (StateSnapshot::default(), None),
+        let (snapshot, stay_awake, night) = self.shared.lock().map_or_else(
+            |_| (StateSnapshot::default(), None, None),
             |g| {
                 let mut snapshot = g.snapshot.clone();
                 g.caps.limit(&mut snapshot.config.bar);
-                (snapshot, g.stay_awake.clone())
+                (snapshot, g.stay_awake.clone(), g.night)
             },
         );
         self.cup.heard(stay_awake.as_ref());
@@ -333,6 +339,7 @@ impl LayerBarState {
                 height: buf_h,
                 scale,
                 stay_awake: stay_awake.as_ref(),
+                night,
                 tray: &self.tray_items,
                 notify,
                 hover: self.hover.highlight_x(),
@@ -394,6 +401,8 @@ pub struct BarFrame<'a> {
     pub scale: u32,
     /// The compositor's stay-awake status (`None`: it reports none).
     pub stay_awake: Option<&'a AwakeStatus>,
+    /// What the night light does (`None`: the compositor does not say, or has no screen to colour).
+    pub night: Option<NightMark>,
     /// Tray items to draw (`Passive` ones are skipped); empty for no tray.
     pub tray: &'a [TrayItemView],
     /// Notification bell (`None`: this shell is not the notification daemon).
@@ -558,6 +567,7 @@ pub fn render_bar_bgra(
         tools: to_logical(regions.tools),
         ai: to_logical(regions.ai),
         awake: to_logical(regions.awake),
+        night: to_logical(regions.night),
         layout: to_logical(layout),
         tray: regions
             .tray
@@ -704,6 +714,13 @@ fn paint_right_segments(
     let x0 = p.right_label(right, crate::stay_awake::label(frame.stay_awake), col);
     regions.awake = Some((x0.saturating_sub(slop), x1.saturating_add(slop)));
     right = x0.saturating_sub(gap);
+
+    if let Some(mark) = frame.night {
+        let x1 = right;
+        let x0 = p.right_label(right, mark.label(), mark.color(&theme));
+        regions.night = Some((x0.saturating_sub(slop), x1.saturating_add(slop)));
+        right = x0.saturating_sub(gap);
+    }
 
     // Clickable `Tools` pill opening the Rhai `UiNode` slide-out drawer.
     let x0 = p.right_pill(right, "Tools", theme.panel_surface(), theme.accent);
@@ -1116,6 +1133,7 @@ impl PointerHandler for LayerBarState {
                         self.dismiss_tooltip();
                     }
                     let taken = cup
+                        || self.night_press(ev.position.0, button)
                         || self.layout_press(ev.position.0, button)
                         || self.bell_press(ev.position.0, button)
                         || self.tray_press(ev.position.0, button);
@@ -1341,24 +1359,16 @@ impl LayerShellClient {
         let shm =
             Shm::bind(&globals, &qh).map_err(|e| LayerShellError::MissingGlobal(e.to_string()))?;
 
-        let (edge, bar_height) = shared.lock().map_or((BarEdge::Top, 28_u32), |g| {
-            (
-                g.snapshot.config.bar.edge,
-                u32::from(g.snapshot.config.bar.height_px),
-            )
-        });
+        let place = shared.lock().map_or_else(
+            |_| place::Place::default(),
+            |g| place::Place::of(&g.snapshot.config.bar),
+        );
 
         let surface = compositor.create_surface(&qh);
         let layer =
             layer_shell.create_layer_surface(&qh, surface, Layer::Top, Some("trellis-bar"), None);
-        let anchor = match edge {
-            BarEdge::Top => Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
-            BarEdge::Bottom => Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        };
-        layer.set_anchor(anchor);
+        place.ask(&layer);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer.set_size(0, bar_height);
-        layer.set_exclusive_zone(i32::try_from(bar_height).unwrap_or(28));
         layer.commit();
 
         let pool = SlotPool::new(1920 * 64 * 4, &shm)
@@ -1377,7 +1387,8 @@ impl LayerShellClient {
             text: text.map_or(TextSource::System, TextSource::Fixed),
             hit_regions: BarHitRegions::default(),
             width: 0,
-            height: bar_height,
+            height: place.height,
+            place,
             scale: 1,
             configured: false,
             closed: false,
@@ -1615,6 +1626,7 @@ mod tests {
                 height: h,
                 scale,
                 stay_awake,
+                night: None,
                 tray,
                 notify: None,
                 hover: None,
@@ -1932,6 +1944,7 @@ mod tests {
                 height: 0,
                 scale: 0,
                 stay_awake: None,
+                night: None,
                 tray: &[],
                 notify: None,
                 hover: None,
@@ -1948,6 +1961,7 @@ mod tests {
                 height: 64,
                 scale: u32::MAX,
                 stay_awake: Some(&AwakeStatus::default()),
+                night: None,
                 tray: &[],
                 notify: None,
                 hover: None,

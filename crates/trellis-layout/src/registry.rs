@@ -6,7 +6,7 @@ use std::sync::Arc;
 use trellis_proto::LayoutId;
 
 use crate::layouts;
-use crate::types::{Change, Edges, Info, Input, LayoutError, Placement};
+use crate::types::{Change, Edges, Info, Input, LayoutError, Memory, Placement};
 
 /// A tiling layout: a function from windows and an area to rectangles.
 ///
@@ -48,10 +48,18 @@ pub trait Layout: Send + Sync {
         None
     }
 
+    /// The user has chosen where beside the focused tile the next window opens: before it in the
+    /// tiling order, or behind it. `None`: nothing was chosen, and the host decides. The host puts
+    /// the window there; the layout does the rest when it arranges.
+    fn next_before(&self, _memory: &Memory) -> Option<bool> {
+        None
+    }
+
     /// A command only this layout knows, like Hyprland's `layoutmsg`.
     ///
     /// # Errors
-    /// [`LayoutError::Refused`] with words for the user if the command means nothing here.
+    /// [`LayoutError::Refused`] with words for the user if the command means nothing here,
+    /// [`LayoutError::NotMine`] if the window manager should do what it does in most layouts.
     fn message(&self, _input: &Input<'_>, _text: &str) -> Result<Option<Change>, LayoutError> {
         Ok(None)
     }

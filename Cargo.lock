@@ -3904,6 +3904,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -4015,6 +4016,7 @@ dependencies = [
  "trellis-comp",
  "trellis-mcp",
  "trellis-proto",
+ "trellis-sandbox",
  "trellis-shot",
  "trellis-speak",
  "trellis-supervisor",
@@ -4078,10 +4080,12 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "sha2",
  "smithay",
  "thiserror 2.0.21",
  "tokio",
  "toml",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "trellis-clip",
@@ -4128,6 +4132,8 @@ name = "trellis-layout-script"
 version = "0.1.0"
 dependencies = [
  "rhai",
+ "serde",
+ "toml",
  "trellis-layout",
  "trellis-proto",
 ]
@@ -4147,6 +4153,14 @@ dependencies = [
  "trellis-draw",
  "trellis-proto",
  "xkbcommon",
+]
+
+[[package]]
+name = "trellis-machine"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "trellis-test-support",
 ]
 
 [[package]]
@@ -4278,6 +4292,7 @@ dependencies = [
  "trellis-layout",
  "trellis-layout-script",
  "trellis-lock",
+ "trellis-machine",
  "trellis-notify",
  "trellis-proto",
  "trellis-rhai-host",
@@ -4339,6 +4354,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trellis-client",
+ "trellis-machine",
  "trellis-proto",
  "trellis-sandbox",
  "trellis-test-support",

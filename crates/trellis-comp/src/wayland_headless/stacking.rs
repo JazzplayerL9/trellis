@@ -9,25 +9,25 @@
 //! main window brings its dialogs along.
 
 use smithay::reexports::wayland_server::Resource as _;
-use trellis_proto::{WindowSummary, WmState};
 
 use super::HeadlessWaylandState;
+use crate::workspace::WindowSpot;
 
 /// How many dialogs of dialogs are followed; also ends a circle of parents.
 const MAX_DEPTH: usize = 8;
 
 impl HeadlessWaylandState {
-    /// The windows of `wm` from bottom to top.
-    pub(super) fn stacked<'a>(&self, wm: &'a WmState) -> Vec<&'a WindowSummary> {
-        let mut windows: Vec<&WindowSummary> = wm.windows.iter().collect();
+    /// `windows`, in the order of the layout, from bottom to top.
+    pub(super) fn stacked<W: Copy + Into<WindowSpot>>(&self, mut windows: Vec<W>) -> Vec<W> {
         // Stable: tiles of one kind keep the order of the layout.
-        windows.sort_by_cached_key(|window| {
-            if window.floating {
-                let (highest, depth) = self.place_in_family(window.id);
-                (true, highest, depth, self.core.stack_position(window.id))
+        windows.sort_by_cached_key(|&window| {
+            let WindowSpot { id, floating, .. } = window.into();
+            if floating {
+                let (highest, depth) = self.place_in_family(id);
+                (true, highest, depth, self.core.stack_position(id))
             } else {
-                let is_x11 = !self.toplevels.values().any(|t| t.window_id == window.id);
-                let top = self.core.is_top_tile(window.id);
+                let is_x11 = !self.toplevels.values().any(|t| t.window_id == id);
+                let top = self.core.is_top_tile(id);
                 (false, usize::from(top), usize::from(is_x11), 0)
             }
         });

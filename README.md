@@ -10,7 +10,7 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 
 > **State: an experiment that is used every day, on one laptop** (Arch Linux).
 > The tiling desktop, bar, launcher, lock screen and in-place upgrades work there. The AI
-> features are days old. Expect rough edges, and keep another desktop installed.
+> features are new. Expect rough edges, and keep another desktop installed.
 > [What works](#what-works-and-what-is-experimental) says which is which.
 
 [Install](#install) · [First steps](#first-steps) · [Key bindings](#key-bindings) ·
@@ -21,8 +21,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 
 ## What you can do with it
 
-- **Tile windows without a mouse.** Nine tags (workspaces), master-stack, one-window
-  and floating layouts, scratchpads, window rules. The model is
+- **Tile windows without a mouse.** Nine tags (workspaces), 21 layouts and your own as small
+  scripts or fixed zones, windows that share a tile as tabs, scratchpads, window rules. The model is
   [`dwl`](https://codeberg.org/dwl/dwl), with rounded corners, shadows and short animations added.
 - **Ask about your screen.** `Super+Space` opens a chat panel. "Which window has the error?",
   "Put the browser on tag 2 and turn it down a bit." `trellis-ai log` shows what the AI did and
@@ -40,8 +40,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 - **Go private.** `Super+Shift+P` starts Privacy Blackout: the AI is cut off and screen capture
   is refused until you press it again.
 - **The everyday parts:** launcher, notifications, volume and brightness display, system tray,
-  lock screen with fingerprint, idle lock, stay-awake, startup programs, X11 apps, and a
-  wallpaper that changes at sunset.
+  lock screen with fingerprint, idle lock, stay-awake, a list of what was copied, night light, a
+  low battery warning, startup programs, X11 apps, and a wallpaper that changes at sunset.
 
 **A scene opens all programs of a job, each on its workspace.** Here from the launcher:
 
@@ -113,8 +113,23 @@ The lock screen:
 
 ## Install
 
-There are no releases or distribution packages yet; you build from source. You need Rust 1.95 or
-newer. The build downloads crates and ONNX Runtime (for the built-in voice).
+There is no release yet, so for now you build from source. From the first one on, the
+[releases page](https://github.com/JazzplayerL9/trellis/releases) has a package for each of these,
+which brings the programs it needs along:
+
+| System | Install the downloaded file with |
+| :-- | :-- |
+| Ubuntu 24.04 and 26.04 | `sudo apt install ./trellis-desktop_*.deb` |
+| RHEL 10 and its rebuilds | `sudo dnf install epel-release`, then `sudo dnf install ./trellis-desktop-*.rpm` |
+| Arch Linux | `sudo pacman -U trellis-desktop-*.pkg.tar.zst` |
+
+They are built and installed on clean systems by [a workflow](./.github/workflows/release.yml), but
+Trellis has only been run as a desktop on Arch Linux. RHEL has neither `foot` nor `bemenu`: there
+the terminal is `kitty`, and `Super+R` is a plain list in it.
+
+### From source
+
+You need Rust 1.95 or newer. The build downloads crates and ONNX Runtime (for the built-in voice).
 
 On Arch Linux:
 
@@ -127,7 +142,7 @@ cargo build --release --locked --workspace
 ```
 
 On other distributions, [the CI file](./.github/workflows/ci.yml) lists the Ubuntu packages the
-build needs. Trellis has only been run as a desktop on Arch Linux.
+build needs.
 
 **Look at it first.** This opens Trellis in a window on your current desktop, with `Alt` in
 place of `Super`:
@@ -141,7 +156,7 @@ place of `Super`:
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
     trellis-clip trellis-night trellis-scene trellis-pieces \
-    trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
+    trellis-lock trellis-shot trellis-ai trellis-conjure trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
     trellis-workbench-mcp trellis-printer-link trellis-settings \
     trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
     sudo install -Dm755 "target/release/$bin" "/usr/bin/$bin"
@@ -153,14 +168,15 @@ sudo install -Dm644 -t /usr/share/xdg-desktop-portal systemd/trellis-portals.con
 sudo install -Dm644 systemd/trellis-lock.pam /etc/pam.d/trellis-lock
 sudo install -Dm644 -t /usr/share/wayland-sessions systemd/trellis.desktop
 sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
-    systemd/trellis-supervisor.service systemd/trellis-shell.service
+    systemd/trellis-supervisor.service systemd/trellis-shell.service \
+    systemd/trellis-conjure.service
 ```
 
 **Optional programs**, and what is missing without them:
 
 | Program | For |
 | :-- | :-- |
-| `foot` | The default terminal. The launcher fallback and safe mode need it. |
+| `foot` | The default terminal. Without it `kitty`, `alacritty`, `konsole` or `wezterm` is used; set `TERMINAL` to choose. |
 | `bemenu-wayland`, `j4-dmenu-desktop` | The `Super+R` launcher; without them it is a plain list in a terminal. |
 | `shpool` (AUR) | Programs in terminals survive `trellis-reload`. |
 | `xorg-xwayland` | X11 apps. |
@@ -168,6 +184,11 @@ sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
 | `upower`, `power-profiles-daemon` | Battery and power profile in the bar. |
 | `curl` | Opening a web page for the AI whose address you typed. |
 | `fprintd` | Unlocking with a fingerprint. |
+| `whisper-cpp` | Talking to the AI. Run `trellis-voice-setup` once for the model. |
+| A polkit agent of KDE, GNOME, LXQt or MATE | Programs that ask for the administrator's password. |
+| `libnotify` | Messages from Trellis itself, such as the end of a widget's timer. |
+| `xdg-desktop-portal-gtk` | File dialogs, links and dark mode for browsers and sandboxed programs. |
+| `bubblewrap`, `socat` | The sandbox of the Workshop's worker, which does not run without it. |
 | `claude`, `agy`, or a llama.cpp server | The AI: Claude Code, Google's Antigravity CLI, or a model of your own. |
 
 ## First steps
@@ -196,7 +217,7 @@ enabled = true                             # speak replies; choose the voice in 
 
 ## Key bindings
 
-`Super+S` shows them on screen, as they are in effect. They are fixed for now. Letters are positions on a US keyboard.
+`Super+S` shows them on screen, as they are in effect. [Programs](./docs/CONFIGURATION.md#shortcuts-for-programs), [layouts](./docs/CONFIGURATION.md#shortcuts-for-layouts) and [scenes](./docs/CONFIGURATION.md#scenes) can have shortcuts of your own; the others cannot be changed yet. Letters are positions on a US keyboard.
 
 | Keys | Action |
 | :-- | :-- |
@@ -216,13 +237,16 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Ctrl+Shift+←/→/↑/↓` | Take the window out of its group on that side; or put it into the tile there |
 | `Super+Ctrl+←/→/↑/↓` | Move the border beside the window the way the arrow points; the window on its other side takes or gives the room |
 | `Super+Ctrl+E` | Make all tiles the same size again; once more for the size of the master area from the settings |
+| `Super+Ctrl+T` | In the tree layout: turn the tile and the one beside it by a quarter |
+| `Super+Alt+←/→/↑/↓` | In the tree layout: the next window opens on that side of this one; an outline shows where. Once more takes it back |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
-| `Super+]` / `Super+[` | The next / previous layout of this workspace (20 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
+| `Super+]` / `Super+[` | The next / previous layout of this workspace (21 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super+Shift+Space` | Float this window, or put it back into the tiling |
-| `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto; in the tree layout, put it on that side of a tile |
+| `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto; in the tree layout, put it on that side of a tile. An outline shows where it goes |
 | `Super` + right drag | Resize a floating window at the nearest corner or side; between tiles, move the borders there |
 | `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
+| `Super+Shift+Z` | Draw your own zones: fixed places for windows. Also at the end of the bar's list of layouts |
 | `Super+Ctrl+D` | Show the desktop: the windows step out of view, and come back at the next press. Held, each further tap of `D` goes one step on: widgets only, wallpaper only, windows again |
 | **Tags** | |
 | `Super+1` … `9` | Show a tag |
@@ -247,11 +271,11 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Shift+A` | Stay awake: no idle lock |
 | `Super+Ctrl+A` | Stay awake: also no suspend, even with the lid closed |
 | `Super+Shift+B` | Screen off now |
-| `Super+Shift+N` | Night light off until the morning, or on again |
+| `Super+Shift+N` | Night light off until the morning, or on again (as a click on the moon in the bar) |
 | `Super+Ctrl+R` | Reload Trellis (press twice if it warns that a program would end) |
 | `Super+Ctrl+Shift+R` | Safe mode |
 | Power button / `Super+Escape` | Power menu: lock, sleep, restart, shut down, log out |
-| `Super+Shift+E` | Log out, at once and without asking |
+| `Super+Shift+E` | Log out; asks first if programs would close. Pressed again: yes |
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
 | Media keys | Volume, mute, microphone mute, brightness, play, next, previous, stop; also while locked |
 | **On the cup in the bar** | |
@@ -272,6 +296,9 @@ enabled = true                             # speak replies; choose the voice in 
 | `Ctrl+O` | The other conversation: go on with the old one after a break, or back to the one before |
 | Drag, double or triple click | Select text, a word, a paragraph |
 | `Ctrl+C` / `Ctrl+V` | Copy what is selected, or else the newest reply / paste |
+| `Ctrl+Enter` | Approve what a card proposes, or accept the memory note on show |
+| `Ctrl+Z` | Undo the last change of the AI's memory |
+| `Ctrl+Home` / `Ctrl+End` | To the beginning or the end of the conversation |
 | `Up` / `Down` | Move, or recall earlier messages |
 | `Page Up` / `Page Down` | Scroll |
 | `Escape` | Close the panel |
@@ -286,40 +313,44 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Part | State |
 | :-- | :-- |
 | Tiling, tags, window rules, X11 apps, clipboard | Used daily |
+| Choosing layouts by key and in the bar, list of shortcuts, show desktop | Seen working on hardware |
+| Tree layout, windows as tabs, layouts of your own, sizes, places and slots in window rules | Tested; not confirmed on hardware; new |
+| Password managers black in every picture of the screen | Tested; not confirmed on hardware; new |
 | Bar, launcher, live settings, volume and brightness keys | Used daily |
 | After a crash of the compositor another one starts, locked if the screen was locked; default settings after the second crash | Tested, not yet used on hardware; new |
 | `trellis-reload`, terminals that survive it | Used daily |
 | Lock screen with password and fingerprint, idle lock | Used daily |
 | Low battery warning, and hibernating before it is empty | Only tested, with a made-up battery |
-| Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit, times and the cup's clicks are only tested |
-| System tray | Icons seen working on hardware; menus and clicks only tested |
+| Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit, times, third level and the cup's clicks are only tested |
+| System tray | Icons and a menu seen working on hardware; the other clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
 | Widgets made by the AI (`trellis-conjure`) | Used live with Claude; new |
 | Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
-| What was copied stays when its program closes (`trellis-clip`), and the list of earlier copies on `Super+V` | Tested, not yet used on hardware; new |
-| AI memory | Tested, not yet used with a real model; new |
-| Power menu | Tested, not yet used on hardware; new |
+| What was copied stays when its program closes (`trellis-clip`), and the list of earlier copies on `Super+V` | The first seen working on hardware, the list only tested; new |
+| AI memory | Used live with Claude; new |
+| Power menu | Opens on hardware; its entries are only tested; new |
 | Spoken replies (`trellis-speak`) | Used on hardware |
 | Voice profiles, robot effect, `trellis-settings` | Tested without sound or a screen; new |
 | Push-to-talk (recognised on this computer) | Works; tried with one laptop microphone so far |
 | Notifications | Cards and bell seen on hardware; buttons and history only tested; no sounds, no SVG icons |
 | Volume and brightness overlay | Tested; not confirmed on hardware |
-| Startup programs, polkit agent | Tested; not confirmed on hardware |
+| Startup programs, polkit agent | Programs coming back after a reload seen on hardware; the rest only tested |
 | Day and night wallpaper | Night picture and colours seen on hardware; the change at sunrise and sunset only tested |
 | Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`) | Warm and neutral by command seen on hardware; the change at sunset and sunrise only tested; off by default; new |
 | Scenes: programs for one kind of work, each on its workspace (`trellis-scene`, a shortcut, or ask the AI); what is open can be saved as one | Works in daily use; scenes for a project (its files, folders and web pages, saved and opened) are tested only; new |
 | Rounded corners, shadows, animations | Run on hardware; windows drawn by the GPU not checked separately |
-| Partial redraws (only changed parts are copied to the GPU) | Runs on hardware, just merged |
+| Partial redraws (only changed parts are copied to the GPU) | Runs on hardware |
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
-| Drawer with your widgets (`Super+Shift+D`) | Tested, not yet used on hardware; new |
+| Drawer with your widgets (`Super+Shift+D`) | Used on hardware; new |
+| Web lookups for the AI | A typed question tried live; typed addresses only tested; off by default; new |
 | Workshop chats: the AI in one project folder, with SolidCraft | Tested, SolidCraft included, not yet used with a real model; new |
 | 3D printers (Klipper with Moonraker) in workshop chats | Tested against a stand-in only; no real printer has been used yet |
 | `trellis-mcp` with other sandboxed MCP servers | Command line only; the AI does not use them |
 | `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
 **Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures,
-configurable keys, screen sharing (XDG portals), and Wi-Fi and
+changing the built-in keys, screenshots of an area, screen sharing (XDG portals), and Wi-Fi and
 Bluetooth controls. A second screen only shows a copy of the first; extending the desktop is planned.
 
 **In progress:** see the [roadmap](./docs/ROADMAP.md).
@@ -360,8 +391,10 @@ changes in the same conversation.
   ready-made ones are in
   [`examples/widgets`](./crates/trellis-rhai-host/examples/widgets).
 
-Widgets can show the time, battery, volume, window counts, processor, memory and temperature, and
-have buttons and checkboxes. They cannot yet show network traffic, web content or files.
+Widgets can show the time, battery, volume, window counts, processor, memory, temperature, room on
+the disk and the busiest programs, and have buttons and checkboxes. They cannot show network
+traffic, web content or files. One that shows programs is left out of screenshots, cannot store
+anything, and the AI that writes it sees made-up names.
 
 ## Security and privacy
 
@@ -372,13 +405,16 @@ Workshop note while its worker is running. It does not watch the screen or liste
 
 **What the desktop AI can see.** For each question `claude` or `local` may look at the list of all open windows
 (titles, app names, tags, positions) and take a screenshot of the screen or of any window, also
-one on a tag you are not looking at. You do not confirm each look; the panel shows it.
+one on a tag you are not looking at. You do not confirm each look; the panel shows it. Windows of
+[password managers](./docs/CONFIGURATION.md#private-windows), and of programs you add, have no title
+there and are black in every picture.
 
 **What it can do.** Focus, move and arrange windows, switch tags, start installed apps, open documents from
 `~/Projects` and `~/TrellisWorkspace` (it asks before the first one, and before every office file), open
 documents and folders elsewhere in your home folder (it asks first), set
 volume and brightness, and put widgets on the desktop, change them and take them off the screen. The rest runs without
-asking. Closing windows is off by default. It has no way
+asking. Closing windows is off by default. It can ask how busy
+the computer is, and gets the answer only after you have read it on a card and agreed. It has no way
 to type or click, and no tool to read files, but it can open one of those documents and look at the
 window. Leave `open` out of the list if it should not. `[ai.actions] allow = []` makes it read-only.
 Actions are rate-limited and logged on your computer without window titles.
@@ -475,7 +511,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | Crate | What it is |
 | :-- | :-- |
 | `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake`, `trellis-night` and `trellis-scene`. |
-| `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, reads battery and audio. |
+| `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, asks for approvals, looks things up on the web, reads battery and audio. |
 | `trellis-shell` | Everything you see besides windows: bar, chat panel, note popup, drawer, widgets, and what the crates in the next row draw or do. Also `trellis-safe-shell`. |
 | `trellis-lock`, `trellis-tray`, `trellis-notify`, `trellis-draw` | The lock screen (also a program), the system tray, the notification service, and the drawing of text and shapes. Each works without the rest and has an example. |
 | `trellis-ai` | Asks the AI providers, and gives them the desktop as tools (`trellis-desktop-mcp`). Also `trellis-conjure`. |
@@ -484,8 +520,10 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-workshop` | Notes and the background worker. |
 | `trellis-workbench` | The tools of a workshop chat: one project folder, and SolidCraft. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
+| `trellis-web` | Checks web addresses and makes plain text of a page, for web lookups. Knows nothing of Trellis. |
 | `trellis-shot` | Screenshots from the command line. |
 | `trellis-clip` | The clipboard keeper: what was copied stays when its program closes. The session starts it; it also works on any compositor with `ext-data-control-v1`. |
+| `trellis-machine` | What a Linux machine is busy with: its programs, how long they wait for memory, processor and disk, and ending one process without hitting another. Knows nothing of Trellis. |
 | `trellis-values` | Named values with their age: whoever measures something sets it, whoever wants it reads the last one and can tell whether it is still good. Knows nothing of Trellis. |
 | `trellis-watch` | Counts what each piece of a program takes and how often it was late (`trellis-pieces` shows it), and sends the service manager a sign of life (`sd_notify`) from a program's main loop, so that one that hangs is started again. Knows nothing of Trellis. |
 | `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |

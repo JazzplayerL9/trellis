@@ -130,6 +130,6 @@ pub mod entry;
 pub mod file;
 pub mod intent;
 pub mod labels;
-pub mod secrets;
+pub use trellis_proto::secrets;
 pub mod store;
 pub mod turn;

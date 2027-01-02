@@ -46,17 +46,18 @@
 //! stack, `CompositorCore`'s focus history), so dismissing the popup puts the keyboard back on
 //! the game. A future layer-shell rework could switch to the Hyprland/COSMIC split.
 
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use egui::Color32;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
+use smithay_client_toolkit::data_device_manager::data_device::DataDevice;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
@@ -84,8 +85,11 @@ use trellis_proto::DEFAULT_WORKSHOP_NOTE_COMMAND;
 use xkbcommon::xkb;
 
 use crate::canvas::Canvas;
+use crate::chat::keyboard::Keyboard;
+use crate::chat::keys::Command as KeyCommand;
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::lock_screen::load_user_config_or_default;
+use crate::paste::{Paste, SECRET_NOTICE, paste};
 use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
 
@@ -100,7 +104,9 @@ pub const MAX_NOTE_CHARS: usize = 2000;
 /// Environment variable that overrides the workshop program for one process tree.
 pub const WORKSHOP_COMMAND_ENV: &str = "TRELLIS_WORKSHOP_CMD";
 
-const MAX_KEYMAP_BYTES: usize = 4 * 1024 * 1024;
+/// How often the event loop looks around when nothing happens.
+const POLL: Duration = Duration::from_millis(100);
+
 const DEFAULT_WIDTH: u32 = 640;
 const DEFAULT_HEIGHT: u32 = 140;
 const MAX_SURFACE_DIM: u32 = 8192;
@@ -280,12 +286,12 @@ pub fn run_workshop_note(
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()?;
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if std::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             return Ok(NoteVerdict::Pending { pid: child.id() });
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -482,6 +488,17 @@ impl NoteUiState {
             self.error = None;
         }
         changed
+    }
+
+    /// [`Self::push_text`] for pasted text: the field has one line, so a line break or a tab
+    /// becomes a space.
+    pub fn push_lines(&mut self, pasted: &str) -> bool {
+        let words: Vec<&str> = pasted.split(['\n', '\r', '\t']).collect();
+        let words = words
+            .iter()
+            .map(|part| part.trim())
+            .filter(|part| !part.is_empty());
+        self.push_text(&words.collect::<Vec<_>>().join(" "))
     }
 
     /// Deletes the last character. Returns `true` if one was removed.
@@ -766,12 +783,18 @@ struct NoteApp {
     window_id: Option<u64>,
     workshop_command: String,
     ready_tx: Option<Sender<()>>,
-    xkb_ctx: xkb::Context,
-    xkb_state: Option<xkb::State>,
+    /// The keymap, modifiers, accents and key repeat, as in the chat.
+    keys: Keyboard,
+    /// The next repeat of the key that is held: its press, when, and the time between two.
+    repeat: Option<(u64, Instant, Duration)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    data_devices: Option<DataDeviceManagerState>,
+    data_device: Option<DataDevice>,
+    /// Text from the clipboard arrives here.
+    pasted: (Sender<String>, Receiver<String>),
     outcome: Option<NoteOutcome>,
     /// When to close after showing a notice.
-    close_at: Option<std::time::Instant>,
+    close_at: Option<Instant>,
 }
 
 impl NoteApp {
@@ -827,7 +850,7 @@ impl NoteApp {
 
     fn maybe_notify_ready(&mut self) {
         if self.first_commit_sent
-            && self.xkb_state.is_some()
+            && self.keys.has_keymap()
             && let Some(tx) = self.ready_tx.take()
         {
             let _ = tx.send(());
@@ -839,7 +862,7 @@ impl NoteApp {
         self.ui.notice = Some(notice);
         self.ui.choice = None;
         self.dirty = true;
-        self.close_at = Some(std::time::Instant::now() + after);
+        self.close_at = Some(Instant::now() + after);
     }
 
     fn submit(&mut self, use_of: NoteUse) {
@@ -894,47 +917,85 @@ impl NoteApp {
         }
     }
 
-    fn handle_key_press(&mut self, keycode: u32) {
-        let Some(state) = self.xkb_state.as_ref() else {
-            return;
+    /// The key `code` went down.
+    fn key_down(&mut self, code: u32) {
+        let command = self.key(code);
+        let repeat = command.and_then(|command| self.keys.pressed(code, &command));
+        self.repeat = repeat.map(|(press, delay, every)| (press, Instant::now() + delay, every));
+    }
+
+    /// Does what the key `code` is for, and says what it was.
+    fn key(&mut self, code: u32) -> Option<KeyCommand> {
+        let (sym, mods) = self.keys.sym(code)?;
+        let command = self.keys.command(code);
+        let text = match &command {
+            Some(KeyCommand::Paste) if self.ui.choice.is_none() => {
+                self.paste();
+                return command;
+            }
+            Some(KeyCommand::Insert(text)) => text.as_str(),
+            _ => "",
         };
-        let xkb_key = xkb::Keycode::new(keycode.saturating_add(8));
-        let sym = state.key_get_one_sym(xkb_key).raw();
-        let ctrl = state.mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE);
-        let utf8 = state.key_get_utf8(xkb_key);
-        match self.ui.apply_key(sym, &utf8, ctrl) {
+        match self.ui.apply_key(sym, text, mods.ctrl) {
             NoteKeyAction::Submit(use_of) => self.submit(use_of),
             NoteKeyAction::Cancel => self.outcome = Some(NoteOutcome::Cancelled),
             NoteKeyAction::Edited => self.dirty = true,
             NoteKeyAction::Ignored => {}
         }
+        command
     }
 
-    fn load_keymap(&mut self, fd: std::os::fd::OwnedFd, size: u32) {
-        let Ok(byte_len) = usize::try_from(size) else {
+    /// Repeats the key that is held, if it is time.
+    fn repeat_if_due(&mut self, now: Instant) {
+        let Some((press, at, every)) = self.repeat else {
             return;
         };
-        if byte_len == 0 || byte_len > MAX_KEYMAP_BYTES {
-            return;
-        }
-        let mut buf = vec![0_u8; byte_len];
-        let mut file = File::from(fd);
-        let _ = file.seek(SeekFrom::Start(0));
-        if file.read_exact(&mut buf).is_err() {
-            return;
-        }
-        let Ok(raw) = std::str::from_utf8(&buf) else {
+        let Some(code) = self.keys.repeating(press) else {
+            self.repeat = None;
             return;
         };
-        if let Some(keymap) = xkb::Keymap::new_from_string(
-            &self.xkb_ctx,
-            raw.trim_end_matches('\0').to_owned(),
-            xkb::KEYMAP_FORMAT_TEXT_V1,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        ) {
-            self.xkb_state = Some(xkb::State::new(&keymap));
-            self.maybe_notify_ready();
+        if now >= at {
+            let _ = self.key(code);
+            // Not all at once what was missed while the workshop was asked.
+            self.repeat = Some((press, now + every, every));
         }
+    }
+
+    /// Ends the repeat: the keyboard is elsewhere.
+    fn let_go(&mut self) {
+        self.keys.release_all();
+        self.repeat = None;
+    }
+
+    fn paste(&mut self) {
+        let sender = self.pasted.0.clone();
+        // A character has up to four bytes.
+        let limit = MAX_NOTE_CHARS.saturating_mul(4);
+        let asked = paste(self.data_device.as_ref(), limit, move |text| {
+            let _ = sender.send(text);
+        });
+        if asked == Paste::Secret {
+            self.ui.error = Some(SECRET_NOTICE.to_owned());
+            self.dirty = true;
+        }
+    }
+
+    /// Puts in what has arrived from the clipboard.
+    fn take_pasted(&mut self) {
+        while let Ok(text) = self.pasted.1.try_recv() {
+            self.dirty |= self.close_at.is_none() && self.ui.push_lines(&text);
+        }
+    }
+
+    /// How long the event loop may wait, in milliseconds.
+    fn wait_ms(&self, now: Instant) -> i32 {
+        let repeat = self
+            .repeat
+            .map(|(_, at, _)| at.saturating_duration_since(now));
+        let wait = repeat.map_or(POLL, |repeat| repeat.min(POLL));
+        i32::try_from(wait.as_millis())
+            .unwrap_or(0)
+            .saturating_add(1)
     }
 }
 
@@ -965,7 +1026,6 @@ pub fn run_note_popup(opts: NotePopupOptions) -> Result<NoteOutcome, NotePopupEr
         &shm,
     )
     .map_err(|err| NotePopupError::Shm(err.to_string()))?;
-    let xkb_ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
 
     let mut app = NoteApp {
         registry_state: RegistryState::new(&globals),
@@ -987,9 +1047,12 @@ pub fn run_note_popup(opts: NotePopupOptions) -> Result<NoteOutcome, NotePopupEr
         window_id: opts.window_id,
         workshop_command: opts.workshop_command,
         ready_tx: opts.ready_tx,
-        xkb_ctx,
-        xkb_state: None,
+        keys: Keyboard::default(),
+        repeat: None,
         keyboard: None,
+        data_devices: DataDeviceManagerState::bind(&globals, &qh).ok(),
+        data_device: None,
+        pasted: std::sync::mpsc::channel(),
         outcome: None,
         close_at: None,
     };
@@ -1025,11 +1088,14 @@ fn run_event_loop(
         if let Some(outcome) = app.outcome.take() {
             return Ok(outcome);
         }
-        if app
-            .close_at
-            .is_some_and(|at| std::time::Instant::now() >= at)
-        {
+        if app.close_at.is_some_and(|at| Instant::now() >= at) {
             return Ok(NoteOutcome::Submitted);
+        }
+        let now = Instant::now();
+        app.repeat_if_due(now);
+        app.take_pasted();
+        if app.outcome.is_some() {
+            continue;
         }
         app.redraw()?;
         conn.flush()
@@ -1041,7 +1107,7 @@ fn run_event_loop(
                 revents: 0,
             };
             // SAFETY: `pfd` points to a single valid `pollfd` on the stack.
-            let ready = unsafe { libc::poll(&raw mut pfd, 1, 100) };
+            let ready = unsafe { libc::poll(&raw mut pfd, 1, app.wait_ms(now)) };
             if ready > 0 && (pfd.revents & libc::POLLIN) != 0 {
                 crate::wayland_connect::read_ready(guard)
                     .map_err(|err| NotePopupError::Dispatch(err.to_string()))?;
@@ -1153,6 +1219,11 @@ impl SeatHandler for NoteApp {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = Some(seat.get_keyboard(qh, ()));
         }
+        if self.data_device.is_none()
+            && let Some(manager) = &self.data_devices
+        {
+            self.data_device = Some(manager.get_data_device(qh, &seat));
+        }
     }
 
     fn remove_capability(
@@ -1166,6 +1237,7 @@ impl SeatHandler for NoteApp {
             && let Some(kbd) = self.keyboard.take()
         {
             kbd.release();
+            self.let_go();
         }
     }
 
@@ -1186,23 +1258,29 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for NoteApp {
                 format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
                 fd,
                 size,
-            } => state.load_keymap(fd, size),
+            } => {
+                state.keys.load_keymap(fd, size);
+                state.maybe_notify_ready();
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => state.keys.set_repeat(rate, delay),
+            wl_keyboard::Event::Leave { .. } => state.let_go(),
             wl_keyboard::Event::Modifiers {
                 mods_depressed,
                 mods_latched,
                 mods_locked,
                 group,
                 ..
-            } => {
-                if let Some(xkb_state) = state.xkb_state.as_mut() {
-                    xkb_state.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
-                }
-            }
+            } => state
+                .keys
+                .set_modifiers(mods_depressed, mods_latched, mods_locked, group),
             wl_keyboard::Event::Key {
                 key,
-                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                state: WEnum::Value(pressed),
                 ..
-            } => state.handle_key_press(key),
+            } => match pressed {
+                wl_keyboard::KeyState::Pressed => state.key_down(key),
+                _ => state.keys.released(key),
+            },
             _ => {}
         }
     }
@@ -1223,6 +1301,7 @@ delegate_seat!(NoteApp);
 delegate_xdg_shell!(NoteApp);
 delegate_xdg_window!(NoteApp);
 delegate_registry!(NoteApp);
+crate::paste::delegate_paste!(NoteApp);
 
 #[cfg(test)]
 mod tests {
@@ -1506,6 +1585,14 @@ mod tests {
             ui.apply_key(xkb::keysyms::KEY_q, "q", false),
             NoteKeyAction::Ignored
         );
+    }
+
+    #[test]
+    fn pasted_lines_become_one() {
+        let mut ui = NoteUiState::new(None);
+        assert!(ui.push_lines("error:\r\n\tno such file\n\n"));
+        assert_eq!(ui.text(), "error: no such file");
+        assert!(!ui.push_lines("\n\t\n"));
     }
 
     #[test]

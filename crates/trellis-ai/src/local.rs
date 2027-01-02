@@ -476,7 +476,7 @@ impl Provider for LocalProvider {
         // Requests block for as long as the model thinks, so they run where they can be left.
         let (provider, probing) = (self.clone(), agent.clone());
         let vision = watch.or_stop(move || provider.probe(&probing))??;
-        let mut desktop = DesktopSession::start(&self.desktop)?;
+        let mut desktop = DesktopSession::start(&self.desktop, store.temporary(self.kind()))?;
         let tools = openai_tools(&desktop.tools()?);
         let mut conversation = Conversation::load(store);
         on_event(&BrainEvent::Started {

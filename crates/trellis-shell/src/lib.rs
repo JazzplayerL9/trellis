@@ -39,8 +39,10 @@
 //! - [`power_menu`]: the power button's menu (`--power-menu`), started by `trellis-comp`.
 //! - [`clipboard_list`]: what was copied before (`--clipboard`, `Super+V`), started by `trellis-comp`.
 //! - [`key_sheet`]: the list of keyboard shortcuts (`--keys`, `Super+S`), started by `trellis-comp`.
+//! - [`overlay_window`]: the window of such a program, without what it shows.
 //! - [`widgets`]: desktop widgets (`--widgets`), a resident process that runs sandboxed scripts
 //!   and draws them on the desktop.
+//! - [`zone_editor`]: the editor for zones (`--zones`, `Super+Shift+Z`), started by `trellis-comp`.
 
 pub mod bar;
 pub mod bar_loop;
@@ -53,9 +55,12 @@ pub mod ipc_client;
 pub mod key_sheet;
 pub mod launcher;
 pub mod layer_shell;
+pub mod night_light;
 pub mod note_popup;
 pub mod notify;
 pub mod osd;
+pub mod overlay_window;
+mod paste;
 pub mod power_menu;
 pub mod seen;
 pub mod status_icons;
@@ -63,6 +68,7 @@ pub mod stay_awake;
 pub mod theme;
 pub mod tray;
 pub mod widgets;
+pub mod zone_editor;
 
 /// The drawing of every surface lives in `trellis-draw`; these are its modules under their names
 /// from before.

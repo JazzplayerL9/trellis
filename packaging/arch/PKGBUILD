@@ -46,36 +46,9 @@ optdepends=(
 )
 conflicts=('trellis-desktop-git' 'trellis-desktop-local')
 backup=('etc/pam.d/trellis-lock')
-source=("trellis::git+$url.git#tag=v$pkgver")
+# The release workflow builds from its own copy of the tag.
+source=("trellis::git+${TRELLIS_SOURCE:-$url.git}#tag=v$pkgver")
 sha256sums=('SKIP')
-
-# scripts/check-package.sh compares this with the programs the workspace builds.
-_programs=(
-    trellis-ai
-    trellis-awake
-    trellis-boot-guard
-    trellis-clip
-    trellis-comp
-    trellis-conjure
-    trellis-desktop-mcp
-    trellis-lock
-    trellis-mcp
-    trellis-night
-    trellis-pieces
-    trellis-printer-link
-    trellis-rescue-tui
-    trellis-safe-shell
-    trellis-sandbox-exec
-    trellis-scene
-    trellis-settings
-    trellis-shell
-    trellis-shot
-    trellis-speak
-    trellis-supervisor
-    trellis-web-text
-    trellis-workbench-mcp
-    trellis-workshop
-)
 
 prepare() {
     cd trellis
@@ -96,12 +69,5 @@ build() {
 
 package() {
     cd trellis
-    install -Dm755 -t "$pkgdir/usr/bin" "${_programs[@]/#/$srcdir/target/release/}" \
-        systemd/trellis-session systemd/trellis-reload scripts/trellis-voice-setup
-    install -Dm644 systemd/trellis-lock.pam "$pkgdir/etc/pam.d/trellis-lock"
-    install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" systemd/trellis.desktop
-    install -Dm644 -t "$pkgdir/usr/share/applications" systemd/trellis-settings.desktop
-    install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" systemd/trellis-portals.conf
-    install -Dm644 -t "$pkgdir/usr/lib/systemd/user" systemd/*.service systemd/*.target
-    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE ATTRIBUTION.md
+    packaging/install-files.sh "$pkgdir" "$srcdir/target/release" "/usr/share/licenses/$pkgname"
 }

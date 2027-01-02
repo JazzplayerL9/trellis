@@ -2,7 +2,8 @@
 //!
 //! The menu is a process of its own, started for each use and spoken to over its stdin and
 //! stdout ([`trellis_proto::power_menu`]). It shows; this module decides:
-//! - It opens only from the power button ([`crate::power_button`]) and `Super+Escape`. There is no
+//! - It opens only from the power button ([`crate::power_button`]), `Super+Escape` and
+//!   `Super+Shift+E`. There is no
 //!   socket, file or command for it, so nothing the AI can do reaches it, and only the process
 //!   started here can choose.
 //! - It never opens on the lock screen or a dark screen, and closes when the session locks.
@@ -19,8 +20,14 @@
 //! - **Sleep** locks first and asks logind only once the lock screen is drawn. If it does not
 //!   come up within [`LOCK_LIMIT`], the machine stays awake and the user is told.
 //! - **Restart** and **Shut down** go through logind, which may refuse ([`crate::logind`]).
-//! - **Log out** is left to the backend ([`HeadlessWaylandServer::take_log_out_request`]), which
-//!   ends the session exactly as `Super+Shift+E` does.
+//! - **Log out** is left to the backend ([`HeadlessWaylandServer::take_log_out_request`]).
+//!
+//! # `Super+Shift+E`
+//! It asks the same question as Log out in the menu, without the list before it, and logs out at
+//! once if there is nothing to close. The same keys again say yes. They do so too if no question
+//! has come up by then, so they still end a session in which the menu does not work. (sway's
+//! default configuration binds the same keys to a question with one button, `swaynag`. That it
+//! names what would close, and the second press, are Trellis's own.)
 //!
 //! Everything that asks logind or reads `/proc` runs on a worker thread.
 
@@ -47,6 +54,11 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 const APPEAR_LIMIT: Duration = Duration::from_secs(5);
 /// How long the lock screen may take before a requested sleep is given up.
 const LOCK_LIMIT: Duration = Duration::from_secs(10);
+
+/// `Super+Shift+E` again this soon is one press that bounced, and says nothing.
+const SAME_PRESS: Duration = Duration::from_millis(700);
+/// How long the keys wait for their second press while no question is on screen.
+const SECOND_PRESS: Duration = Duration::from_secs(10);
 
 /// What a worker found out.
 #[derive(Debug)]
@@ -107,6 +119,8 @@ pub(super) struct PowerMenuLink {
     /// Sleep was chosen and waits for the lock screen, since then.
     sleep_after_lock: Option<Instant>,
     log_out: bool,
+    /// When `Super+Shift+E` was pressed, until the question was answered with no.
+    log_out_keys: Option<Instant>,
     /// What the user was last told outside the menu.
     notice: Option<String>,
 }
@@ -202,6 +216,26 @@ impl HeadlessWaylandServer {
         std::mem::replace(&mut self.power_menu.log_out, false)
     }
 
+    /// What `Super+Shift+E` does; see the module docs.
+    pub(super) fn ask_to_log_out(&mut self) {
+        if self.spawns_frozen {
+            return;
+        }
+        let asked = self.power_menu_asks() == Some(PowerAction::LogOut);
+        match self.power_menu.log_out_keys.map(|since| since.elapsed()) {
+            Some(passed) if passed < SAME_PRESS => return,
+            Some(passed) if asked || passed < SECOND_PRESS => {
+                return self.carry_out(PowerAction::LogOut);
+            }
+            _ => {}
+        }
+        self.power_menu.log_out_keys = Some(Instant::now());
+        // Asked about by the menu itself, which was opened by other keys.
+        if !asked {
+            self.look_before(PowerAction::LogOut);
+        }
+    }
+
     /// Opens the menu, unless the session is locked or the screen dark. With one open already,
     /// nothing happens but a check that it still answers.
     pub fn open_power_menu(&mut self) {
@@ -270,6 +304,10 @@ impl HeadlessWaylandServer {
     fn close_power_menu(&mut self) {
         self.power_menu.job = None;
         if let Some(mut menu) = self.power_menu.menu.take() {
+            // One that never came up was not answered.
+            if menu.appeared {
+                self.power_menu.log_out_keys = None;
+            }
             let _ = menu.child.kill();
             self.spawned_children.push(menu.child);
         }
@@ -431,6 +469,10 @@ impl HeadlessWaylandServer {
             Finding::Refused(why) => self.report_refusal(action, why),
             Finding::Clear(found) if found == Losses::default() => self.carry_out(action),
             Finding::Clear(found) => {
+                // `Super+Shift+E` has no menu yet.
+                if self.power_menu.menu.is_none() && action == PowerAction::LogOut {
+                    self.open_power_menu();
+                }
                 if let Some(menu) = &mut self.power_menu.menu {
                     menu.asked = Some(action);
                     menu.send(&MenuReply::Confirm {
@@ -455,6 +497,7 @@ impl HeadlessWaylandServer {
             PowerAction::LogOut => {
                 self.close_power_menu();
                 self.power_menu.log_out = true;
+                self.power_menu.log_out_keys = None;
             }
             PowerAction::Sleep => {
                 self.close_power_menu();
@@ -511,22 +554,16 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Best effort: without a notification service the log has it.
     fn tell(&mut self, summary: &str, body: &str) {
         self.power_menu.notice = Some(body.to_owned());
-        if self.power_menu.logind != Some(LogindBus::system()) {
-            return; // Not the user's session: do not reach its notification service.
-        }
-        let body = body.replace('&', "&amp;").replace('<', "&lt;");
-        match Command::new("notify-send")
-            .args(["--app-name=Trellis", "--", summary, &body])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => self.spawned_children.push(child),
-            Err(err) => warn!(error = %err, "could not show a notification"),
+        self.tell_session(summary, body);
+    }
+
+    /// Shows the plain text `body` as a notification, but only in the user's own session: a test
+    /// must not reach their desktop.
+    pub(super) fn tell_session(&mut self, summary: &str, body: &str) {
+        if self.power_menu.logind == Some(LogindBus::system()) {
+            self.notify_plain(summary, body);
         }
     }
 }

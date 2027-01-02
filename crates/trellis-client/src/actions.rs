@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use trellis_proto::confirm::OFFER_LIFETIME;
 use trellis_proto::documents::OpenRequest;
+use trellis_proto::system_report::ReportKind;
 use trellis_proto::workshop_call::WorkshopCall;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
@@ -64,6 +65,15 @@ pub async fn open_document(socket: &Path, question: String, what: OpenRequest) -
     request(socket, IpcRequest::OpenDocument { question, what }).await
 }
 
+/// Asks the supervisor at `socket` to start `scene` while answering `question` (empty: none).
+/// Success means started, or that the user is asked; the summary says which.
+///
+/// # Errors
+/// As for [`act`].
+pub async fn start_scene(socket: &Path, question: String, scene: String) -> ActionResult {
+    request(socket, IpcRequest::StartScene { question, scene }).await
+}
+
 /// Asks the supervisor at `socket` to look up on the web what the user typed for `question`, and
 /// waits. The summary is what was found, marked as text from strangers. See
 /// [`trellis_proto::web`].
@@ -72,6 +82,51 @@ pub async fn open_document(socket: &Path, question: String, what: OpenRequest) -
 /// As for [`act`].
 pub async fn web_lookup(socket: &Path, question: String) -> ActionResult {
     request_for(socket, IpcRequest::WebLookup { question }, LOOKUP_TIMEOUT).await
+}
+
+/// Asks the supervisor at `socket` about the machine, and waits for the user to agree.
+///
+/// It is while answering `question`. The summary is the text they read. `service` is the number of
+/// a service in the last list, for its log. See [`trellis_proto::system_report`].
+///
+/// # Errors
+/// As for [`act`], also if they did not agree.
+pub async fn system_report(
+    socket: &Path,
+    question: String,
+    about: ReportKind,
+    service: Option<usize>,
+) -> ActionResult {
+    let request = IpcRequest::ReportSystem {
+        question,
+        about,
+        service,
+    };
+    request_for(socket, request, DECISION_TIMEOUT).await
+}
+
+/// Has the supervisor at `socket` ask the user about ending process `process`, called `name`, while
+/// answering `question`, and waits until it has ended or was left alone. See
+/// [`trellis_proto::end_program`].
+///
+/// # Errors
+/// As for [`act`], also if they did not agree.
+pub async fn end_program(
+    socket: &Path,
+    question: String,
+    process: u32,
+    name: String,
+) -> ActionResult {
+    let request = IpcRequest::EndProgram {
+        question,
+        process,
+        name,
+    };
+    // There may be two cards, and each yes takes a few seconds to carry out.
+    let time = DECISION_TIMEOUT
+        .saturating_add(ACT_TIMEOUT)
+        .saturating_mul(2);
+    request_for(socket, request, time).await
 }
 
 /// Asks the user, through the supervisor at `socket`, about `call`, a step of the workshop chat

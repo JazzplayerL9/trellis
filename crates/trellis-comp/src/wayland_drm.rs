@@ -61,17 +61,16 @@ use crate::reload::{
     take_reload_request,
 };
 use crate::reload_guard::{ReloadGate, ReloadReply, ReloadRequest};
-use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::scroll::Scroll;
 use crate::supervisor_bridge::SupervisorBridge;
+use crate::touch_gesture::TouchGesture;
 use crate::wayland_headless::PointerMotion;
 use crate::wayland_headless::user_layout_folder;
 use crate::wayland_headless::{
     BaseFrame, CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError,
     HeadlessWaylandServer, HeadlessWaylandState, SceneNode,
 };
-use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
 mod leftovers;
@@ -772,13 +771,39 @@ impl DrmRuntime {
                 .record
                 .note("one picture", took, perf::FRAME_TIME);
         }
-        if unchanged && !drawn {
-            perf.note_frame_skipped();
-            self.server.state_mut().frame_not_needed();
-        } else {
-            let _ = self.server.send_frame_callbacks();
+        match clients_after(drawn, unchanged, any_still_waiting) {
+            Clients::Draw => {
+                let _ = self.server.send_frame_callbacks();
+            }
+            Clients::DrawLater => {
+                perf.note_frame_skipped();
+                self.server.state_mut().frame_not_needed();
+            }
+            Clients::Wait => {}
         }
         self.dirty = any_still_waiting;
+    }
+}
+
+/// What the clients hear after an attempt to draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clients {
+    /// Their picture is on its way to the screen: they may draw the next one.
+    Draw,
+    /// Nothing differed, so no page flip will pace them: a little later.
+    DrawLater,
+    /// Nothing: the picture before is still on its way, and the page flip draws this one. Told
+    /// to go on now, they would draw pictures that nobody sees.
+    Wait,
+}
+
+/// `drawn`: on some output. `waiting`: some output still waits for its page flip. Neither, and
+/// not `unchanged` either, is an output that failed.
+const fn clients_after(drawn: bool, unchanged: bool, waiting: bool) -> Clients {
+    match (drawn, unchanged, waiting) {
+        (true, ..) | (false, false, false) => Clients::Draw,
+        (false, true, _) => Clients::DrawLater,
+        (false, false, true) => Clients::Wait,
     }
 }
 
@@ -1352,15 +1377,12 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 return;
             }
 
-            if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
+            let key = state.server.us_key_of(evdev);
+            if let Some((mods, sym)) = state.keys.handle_evdev(key, pressed)
                 && let Ok(Some(outcome)) = state.server.key_chord(mods, sym, xkb_keycode)
             {
-                match outcome {
-                    ActionOutcome::ExitRequested => {
-                        state.exit_reason = Some(SessionExit::Logout);
-                    }
-                    ActionOutcome::ReloadRequested => state.request_reload(ReloadRequest::Chord),
-                    _ => {}
+                if outcome == ActionOutcome::ReloadRequested {
+                    state.request_reload(ReloadRequest::Chord);
                 }
                 state.mark_scene_dirty();
                 return;
@@ -1396,29 +1418,15 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 .server
                 .handle_pointer_axis(&Scroll::from_event(&event));
         }
-        other => state.note_other_input(&other),
+        other => match TouchGesture::from_event(&other) {
+            Some(gesture) => {
+                if matches!(state.server.handle_touch_gesture(gesture), Ok(true)) {
+                    state.mark_scene_dirty();
+                }
+            }
+            None => state.note_other_input(&other),
+        },
     }
-}
-
-fn seed_drm_placeholders(server: &mut HeadlessWaylandServer, wayland_display: &str) {
-    let (logical_w, logical_h) = server.state().output_size();
-    server.state_mut().seed_starter_placeholders(vec![
-        NewWindowSpec {
-            app_id: "trellis-drm".to_owned(),
-            title: format!("TRELLIS DESKTOP DRM  WAYLAND_DISPLAY={wayland_display}"),
-            initial_size: (logical_w / 2, logical_h / 2),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-        NewWindowSpec {
-            app_id: "trellis-hints".to_owned(),
-            title: "SUPER+ENTER FOOT  SUPER+M/T/F  SUPER+SHIFT+P PRIVACY  SUPER+SHIFT+E LOGOUT"
-                .to_owned(),
-            initial_size: (logical_w / 2, logical_h / 2),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-    ]);
 }
 
 fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
@@ -1566,6 +1574,7 @@ fn initialize_wayland_for_drm(
         )?,
     };
 
+    server.follow_system_keyboard();
     let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
     server.enable_dmabuf(main_device, &dmabuf_formats);
     // Before any program can connect.
@@ -1619,8 +1628,6 @@ fn initialize_wayland_for_drm(
             "restoring Trellis Desktop session after live hot-reload"
         );
         server.apply_reload_checkpoint(&ckpt);
-    } else {
-        seed_drm_placeholders(&mut server, wayland_display);
     }
     // Shells that outlived a crash (or were dropped from the checkpoint) come back too.
     server.adopt_orphan_terminal_sessions();
@@ -1789,6 +1796,18 @@ fn run_until_exit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_draws_ahead_of_a_picture_still_on_its_way() {
+        assert_eq!(clients_after(false, false, true), Clients::Wait);
+        assert_eq!(clients_after(false, true, false), Clients::DrawLater);
+        // With two screens: one that took a picture paces the clients.
+        assert_eq!(clients_after(true, false, true), Clients::Draw);
+        assert_eq!(clients_after(true, true, false), Clients::Draw);
+        assert_eq!(clients_after(false, true, true), Clients::DrawLater);
+        // A failed picture stops nobody.
+        assert_eq!(clients_after(false, false, false), Clients::Draw);
+    }
 
     #[test]
     fn vt_switch_chord_requires_exact_ctrl_alt_f1_to_f12() {

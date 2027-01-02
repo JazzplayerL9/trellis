@@ -21,7 +21,8 @@
 //!   placement, and [`trellis_proto::WmState`] export.
 //! - [`transaction`]: Layout transactions: tiled windows change geometry on screen together,
 //!   once every resized client has answered or after a 200 ms timeout (sway-style).
-//! - [`actions`]: Hardcoded keybind table and [`CompositorAction`] dispatch.
+//! - [`actions`]: What a shortcut can do ([`CompositorAction`]); which keys do it is in
+//!   [`key_table`].
 //! - [`hold_gesture`]: Whether a shortcut is tapped again while its modifiers are still held
 //!   (`Super+Ctrl+D`, which then steps through the views of the desktop; the `show_desktop`
 //!   submodule of [`workspace`] has what those are).
@@ -86,6 +87,8 @@
 //!
 pub mod actions;
 pub mod ai_actions;
+pub mod app_keys;
+mod app_start;
 pub mod autostart;
 pub mod awake_battery;
 pub mod awake_reload;
@@ -136,6 +139,7 @@ pub mod stay_awake;
 pub mod supervisor_bridge;
 pub mod tags;
 pub mod terminal_app;
+pub mod touch_gesture;
 pub mod transaction;
 #[cfg(feature = "drm-libseat")]
 pub mod wayland_drm;

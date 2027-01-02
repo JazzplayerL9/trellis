@@ -14,7 +14,8 @@ use trellis_test_support::install_executable;
 
 type Checked<T> = Result<T, Box<dyn std::error::Error>>;
 
-const WAIT: Duration = Duration::from_secs(10);
+/// Long enough for a machine that builds something meanwhile.
+const WAIT: Duration = Duration::from_secs(30);
 const V: KeySymbol = KeySymbol::Letter('v');
 
 /// Evdev codes.

@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use trellis_proto::ai_voice_config::AiVoiceConfig;
+use trellis_proto::programs::is_installed;
 
 use super::super::group::Group;
 use super::audio::Sound;
@@ -210,21 +211,13 @@ fn in_home(path: &str, home: Option<&Path>) -> PathBuf {
     }
 }
 
-/// Whether `program` is there: a path, or a name on `$PATH`.
-fn is_installed(program: &str) -> bool {
-    if program.contains('/') {
-        return Path::new(program).is_file();
-    }
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
-}
-
 impl Engine for Program {
     fn ready(&self) -> Result<(), String> {
         let program = self.argv.first().map_or("", String::as_str);
         if !is_installed(&configured(program, USUAL)) {
             return Err(if program == USUAL {
-                "Listening needs whisper.cpp. In a terminal, run:\nsudo pacman -S whisper-cpp"
+                "Listening needs the program whisper-cli from whisper.cpp. Your system may have it as the \
+                 package whisper-cpp or whisper.cpp."
                     .to_owned()
             } else {
                 format!(

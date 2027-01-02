@@ -55,6 +55,7 @@ use trellis_proto::confirm::{
 };
 use trellis_proto::desktop_apps::find_app;
 use trellis_proto::documents::{DocumentRequest, DocumentStep};
+use trellis_proto::scene_plan::{SceneRequest, SceneStep};
 use trellis_proto::terminal_command::{CommandRequest, TerminalCommand};
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionLogEntry, ActionRequest, ActionResult, DesktopAction,
@@ -383,6 +384,15 @@ impl ActionDesk {
     /// As for [`Self::forward`].
     pub async fn forward_document(&self, step: DocumentStep) -> ActionResult {
         self.hand_over(|id| SupervisorEvent::Document(DocumentRequest { id, step }))
+            .await
+    }
+
+    /// Has the compositor look at a scene or start it, as [`Self::forward`] does.
+    ///
+    /// # Errors
+    /// As for [`Self::forward`].
+    pub async fn forward_scene(&self, step: SceneStep) -> ActionResult {
+        self.hand_over(|id| SupervisorEvent::Scene(SceneRequest { id, step }))
             .await
     }
 

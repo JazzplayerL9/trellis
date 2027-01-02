@@ -16,10 +16,13 @@ use trellis_client::Answer;
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, list_apps};
 use trellis_proto::documents::OpenRequest;
 use trellis_proto::private_windows::is_private;
+use trellis_proto::secrets::looks_like_secret;
 use trellis_proto::state::{OutputState, StateSnapshot, WindowSummary};
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
 use trellis_proto::{ActionError, ActionErrorCode, ActionGroup, ActionResult, DesktopAction};
 
+use crate::action_tools::EndArgs;
+use crate::action_tools::ReportArgs;
 use crate::conjure_tools;
 use crate::image::Rgba;
 use crate::mcp_server::{Desktop, ShotTarget};
@@ -161,6 +164,14 @@ impl Desktop for LiveDesktop {
     }
 
     fn act(&mut self, action: DesktopAction) -> ActionResult {
+        if let DesktopAction::StartScene { scene } = action {
+            let question = self.question.clone().unwrap_or_default();
+            return self.runtime.block_on(trellis_client::start_scene(
+                &self.supervisor_socket,
+                question,
+                scene,
+            ));
+        }
         self.runtime
             .block_on(trellis_client::act(&self.supervisor_socket, action))
     }
@@ -212,6 +223,26 @@ impl Desktop for LiveDesktop {
         self.widget_tool(snapshot, tool, args)
     }
 
+    fn report(&mut self, what: ReportArgs) -> ActionResult {
+        let question = self.question.clone().unwrap_or_default();
+        self.runtime.block_on(trellis_client::system_report(
+            &self.supervisor_socket,
+            question,
+            what.about,
+            what.service,
+        ))
+    }
+
+    fn end_program(&mut self, what: EndArgs) -> ActionResult {
+        let question = self.question.clone().unwrap_or_default();
+        self.runtime.block_on(trellis_client::end_program(
+            &self.supervisor_socket,
+            question,
+            what.process,
+            what.name,
+        ))
+    }
+
     fn web_lookup(&mut self) -> ActionResult {
         let question = self.question.clone().unwrap_or_default();
         self.runtime.block_on(trellis_client::web_lookup(
@@ -261,7 +292,7 @@ fn window_view(
 ) -> Value {
     json!({
         "id": window.id,
-        "title": if private { PRIVATE_TITLE } else { &window.title },
+        "title": if private { PRIVATE_TITLE } else { told_title(&window.title) },
         "app_id": window.app_id,
         "output": window.output,
         "workspaces": workspaces(window.tag_mask),
@@ -275,6 +306,22 @@ fn window_view(
             "width": window.geometry.width, "height": window.geometry.height,
         },
     })
+}
+
+/// Stands for a title that looks as if it had a password or a key in it.
+const SECRET_TITLE: &str = "(title left out: it may have a secret in it)";
+
+/// `title`, unless it may have a secret in it: a page's address, a file's name, a command. Each part
+/// by itself, for "Reset password - Browser" has none.
+fn told_title(title: &str) -> &str {
+    if title
+        .split(" - ")
+        .any(|part| looks_like_secret(part).is_some())
+    {
+        SECRET_TITLE
+    } else {
+        title
+    }
 }
 
 /// Stands for the title of a private window ([`trellis_proto::private_windows`]).
@@ -293,6 +340,8 @@ pub fn view(snapshot: &StateSnapshot) -> Value {
         let shown = output.focused_title.as_ref();
         if all().any(|w| private(w) && Some(&w.title) == shown) {
             output.focused_title = Some(PRIVATE_TITLE.to_owned());
+        } else if let Some(title) = shown.map(|title| told_title(title).to_owned()) {
+            output.focused_title = Some(title);
         }
     }
     let shown = snapshot
@@ -343,15 +392,23 @@ mod tests {
         snapshot.wm.windows = vec![
             window(1, "org.keepassxc.KeePassXC", "My bank.kdbx"),
             window(2, "foot", "shell"),
+            window(4, "foot", "mysql --password=tulip42"),
         ];
         snapshot.wm.hidden_tabs = vec![window(3, "org.example.Diary", "Dear diary")];
         snapshot.wm.outputs = vec![OutputState {
             focused_title: Some("My bank.kdbx".to_owned()),
             ..OutputState::default()
         }];
+        snapshot.wm.outputs.push(OutputState {
+            focused_title: Some("mysql --password=tulip42".to_owned()),
+            ..OutputState::default()
+        });
         snapshot.config.privacy.private_windows = vec!["org.example.Diary".to_owned()];
         let told = view(&snapshot).to_string();
-        assert!(!told.contains("bank") && !told.contains("Dear"), "{told}");
+        assert!(
+            !told.contains("bank") && !told.contains("Dear") && !told.contains("tulip"),
+            "{told}"
+        );
         assert!(
             told.contains("KeePassXC") && told.contains("shell"),
             "{told}"

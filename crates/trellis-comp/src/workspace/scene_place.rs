@@ -31,6 +31,11 @@ impl CompositorCore {
             .filter_map(|place| Some(place.position?.0))
             .max()
             .unwrap_or(0);
+        if self.windows.get(&id).is_some_and(|win| win.tags != tags) {
+            // The scene means this window, not the tabs it happens to be with.
+            let _ = self.take_out(id, true);
+            let _ = self.leave_group(id);
+        }
         let to = WindowMove {
             window_id: id,
             tag_mask: Some(tags.bits()),
