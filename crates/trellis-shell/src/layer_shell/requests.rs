@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use smithay_client_toolkit::seat::pointer::BTN_LEFT;
+use trellis_proto::night_light::trigger_path;
 use trellis_proto::runtime_paths::write_private_atomic;
 
 use super::{LayerBarState, LayerShellClient};
@@ -22,6 +24,20 @@ impl LayerBarState {
     /// stays awake.
     pub(super) fn compositor_listens(&self) -> bool {
         self.runtime_dir.is_some() && self.awake_status().is_some()
+    }
+
+    /// A press at logical `x`; `false` if it is not on the night light's moon. Only the left
+    /// button does something.
+    pub(super) fn night_press(&mut self, x: f64, button: u32) -> bool {
+        let on_it = |(x0, x1): (u32, u32)| x >= f64::from(x0) && x < f64::from(x1);
+        if !self.hit_regions.night.is_some_and(on_it) {
+            return false;
+        }
+        let mark = self.shared.lock().ok().and_then(|guard| guard.night);
+        if let Some(mark) = mark.filter(|_| button == BTN_LEFT) {
+            self.ask_compositor(trigger_path, mark.click().as_str());
+        }
+        true
     }
 
     /// Writes `text` to the file `path_in` names in the runtime directory. `false` if that is

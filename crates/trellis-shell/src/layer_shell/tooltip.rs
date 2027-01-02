@@ -56,6 +56,8 @@ pub(super) enum Target {
     Layout,
     /// Stay-awake cup.
     Awake,
+    /// The night light's moon.
+    Night,
     /// The notification bell.
     Bell,
     /// A tray icon, by item key.
@@ -79,6 +81,9 @@ pub(super) fn target_at(x: f64, regions: &BarHitRegions) -> Option<(Target, (u32
     let inside = |span: &(u32, u32)| x >= f64::from(span.0) && x < f64::from(span.1);
     if let Some(span) = regions.notify.filter(inside) {
         return Some((Target::Bell, span));
+    }
+    if let Some(span) = regions.night.filter(inside) {
+        return Some((Target::Night, span));
     }
     if let Some(span) = regions.layout.filter(inside) {
         return Some((Target::Layout, span));
@@ -200,7 +205,10 @@ impl LayerBarState {
         let snap = &guard.snapshot;
         // The bell and the layout are pictures in every style, and the cup's words don't say what
         // a click does.
-        let always = matches!(target, Target::Bell | Target::Awake | Target::Layout);
+        let always = matches!(
+            target,
+            Target::Bell | Target::Awake | Target::Night | Target::Layout
+        );
         if snap.config.bar.style == BarStyle::Text && !always {
             return None;
         }
@@ -215,6 +223,7 @@ impl LayerBarState {
                 layout_menu::tooltip(shown_output(&snap.wm)?.layout, usable)
             }
             Target::Bell => describe::notifications(self.popups.badge()?),
+            Target::Night => guard.night?.tooltip().to_owned(),
             Target::Awake => {
                 stay_awake::tooltip(guard.stay_awake.as_ref(), blackout, stay_awake::boot_secs())
             }

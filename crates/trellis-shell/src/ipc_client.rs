@@ -67,6 +67,8 @@ pub struct LiveShellState {
     /// The compositor's stay-awake status, from its file
     /// ([`crate::layer_shell::stay_awake_from_file`]); `None` when there is none.
     pub stay_awake: Option<trellis_proto::stay_awake::AwakeStatus>,
+    /// What the night light does, by the compositor's file; `None` without one.
+    pub night: Option<crate::night_light::NightMark>,
     /// What the source of `snapshot` can tell; the bar leaves out the rest.
     pub caps: crate::desktop_source::Caps,
 }

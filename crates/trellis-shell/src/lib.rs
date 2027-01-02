@@ -53,6 +53,7 @@ pub mod ipc_client;
 pub mod key_sheet;
 pub mod launcher;
 pub mod layer_shell;
+pub mod night_light;
 pub mod note_popup;
 pub mod notify;
 pub mod osd;

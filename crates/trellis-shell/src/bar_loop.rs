@@ -43,6 +43,7 @@ use trellis_watch::record::Record;
 use crate::desktop_source::{DesktopSource, TrellisSource};
 use crate::ipc_client::LiveShellState;
 use crate::layer_shell::{LayerShellClient, LayerShellError, stay_awake_from_file};
+use crate::night_light::NightMark;
 use crate::notify::{self, monotonic_clock};
 use crate::osd::{BACKLIGHT_POLL, BACKLIGHT_ROOT};
 use crate::text::TextRenderer;
@@ -285,10 +286,12 @@ impl Files {
             return;
         };
         let status = stay_awake_from_file(path);
+        let night = NightMark::from_file(&wake::night_status_beside(path));
         if let Ok(mut guard) = shared.lock()
-            && guard.stay_awake != status
+            && (guard.stay_awake != status || guard.night != night)
         {
             guard.stay_awake = status;
+            guard.night = night;
             waker.redraw();
         }
     }

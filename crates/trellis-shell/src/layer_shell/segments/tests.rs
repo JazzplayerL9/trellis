@@ -96,6 +96,7 @@ fn shoot_with_bell(
         height,
         scale,
         stay_awake,
+        night: None,
         tray,
         notify,
         hover,
@@ -681,4 +682,39 @@ fn awake_pictures() -> TestResult {
         }
     }
     Ok(())
+}
+
+/// Writes the night light's moon in every state, at scales 1, 2 and 6, into `$TRELLIS_MOON_SHOT`:
+/// `cargo test -p trellis-shell --lib -- --ignored moon_picture`.
+#[test]
+#[ignore = "writes a picture to look at"]
+fn moon_picture() -> TestResult {
+    use crate::night_light::NightMark;
+    const W: u32 = 480;
+    const H: u32 = 170;
+    let theme = ResolvedTheme::from_config(&trellis_proto::config::ThemeConfig::default());
+    let mut pixels = vec![0_u8; usize::try_from(W * H * 4)?];
+    let mut canvas = Canvas::new(&mut pixels, W, H);
+    canvas.fill_rect(0, 0, W, H, theme.background);
+    let marks = [
+        NightMark::Warm,
+        NightMark::Waiting,
+        NightMark::Paused,
+        NightMark::Off,
+    ];
+    for (column, mark) in (0_u32..).zip(marks) {
+        let x = 10 + column * 118;
+        for (y, height) in [(4, 16), (24, 32), (64, 96)] {
+            draw_icon(
+                &mut canvas,
+                Icon::Night(mark),
+                x,
+                y,
+                height,
+                mark.color(&theme),
+            );
+        }
+    }
+    let path = std::env::var("TRELLIS_MOON_SHOT")?;
+    write_png(std::path::Path::new(&path), W, H, &pixels)
 }

@@ -91,6 +91,9 @@ pub const MAX_TRIGGER_BYTES: u64 = 32;
 /// Longest accepted status file, in bytes.
 pub const MAX_STATUS_BYTES: u64 = 4096;
 
+/// The name of the status file ([`status_path`]).
+pub const STATUS_FILE: &str = "night.json";
+
 /// `[night_light]`: a warmer screen from sunset to sunrise. Off unless `enabled`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -564,7 +567,7 @@ pub fn trigger_path(runtime_dir: &Path) -> PathBuf {
 /// The status file the compositor writes: `<runtime_dir>/trellis/night.json`.
 #[must_use]
 pub fn status_path(runtime_dir: &Path) -> PathBuf {
-    runtime_dir.join("trellis").join("night.json")
+    runtime_dir.join("trellis").join(STATUS_FILE)
 }
 
 #[cfg(test)]

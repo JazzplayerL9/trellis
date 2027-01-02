@@ -112,6 +112,11 @@ commands below, a laptop opened after sunset.
 
 To have it off for good, set `enabled = false`.
 
+The moon in the bar, left of the cup, shows what it does, and a click switches it: full while the
+screen is warm, hollow by day while it waits for the evening, struck through and coloured while it is
+off until the morning, struck through and grey when it is not in use. By day a click shows the
+night's colour until the morning; the next click ends that.
+
 A command lasts for the session, also across `trellis-reload`; a new login starts from
 `enabled`, and so does a change of `enabled` in the file.
 
@@ -146,7 +151,7 @@ clock_format = "%a %b %d  %H:%M"   # chrono/strftime syntax; widgets show 12 or 
 ```
 
 `modules` turns modules on and off; it does not change their order. The tools and the
-stay-awake cup are always there; the battery and the volume are shown when there is one.
+stay-awake cup are always there, and so is the night light's moon; the battery and the volume are shown when there is one.
 
 `enabled = false` takes the bar away and gives its space to the windows. Notifications, the volume
 display and all shortcuts stay; `Super+S` lists them. This, `edge` and `height_px` count at once.

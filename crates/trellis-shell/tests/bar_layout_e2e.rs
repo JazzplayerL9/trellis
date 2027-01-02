@@ -139,6 +139,7 @@ fn picture_span(text: &TextRenderer, width: u32) -> TestResult<(u32, u32)> {
         height,
         scale: 1,
         stay_awake: None,
+        night: None,
         tray: &[],
         notify: None,
         hover: None,
