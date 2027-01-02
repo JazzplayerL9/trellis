@@ -100,6 +100,7 @@ pub mod power;
 pub mod power_config;
 pub mod power_menu;
 pub mod printer_call;
+pub mod private_windows;
 pub mod runtime_paths;
 pub mod scene;
 pub mod session_config;

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use trellis_client::Answer;
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, list_apps};
 use trellis_proto::documents::OpenRequest;
+use trellis_proto::private_windows::is_private;
 use trellis_proto::state::{OutputState, StateSnapshot, WindowSummary};
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
 use trellis_proto::{ActionError, ActionErrorCode, ActionGroup, ActionResult, DesktopAction};
@@ -252,10 +253,15 @@ fn on_display(window: &WindowSummary, outputs: &[OutputState]) -> bool {
         .any(|o| o.name == window.output && o.window_tags() & window.tag_mask != 0)
 }
 
-fn window_view(window: &WindowSummary, focused: Option<u64>, visible: bool) -> Value {
+fn window_view(
+    window: &WindowSummary,
+    focused: Option<u64>,
+    visible: bool,
+    private: bool,
+) -> Value {
     json!({
         "id": window.id,
-        "title": window.title,
+        "title": if private { PRIVATE_TITLE } else { &window.title },
         "app_id": window.app_id,
         "output": window.output,
         "workspaces": workspaces(window.tag_mask),
@@ -271,17 +277,31 @@ fn window_view(window: &WindowSummary, focused: Option<u64>, visible: bool) -> V
     })
 }
 
+/// Stands for the title of a private window ([`trellis_proto::private_windows`]).
+const PRIVATE_TITLE: &str = "(private: no title, and black in every screenshot)";
+
 /// The part of a snapshot the model needs.
 #[must_use]
 pub fn view(snapshot: &StateSnapshot) -> Value {
     let focused = snapshot.wm.focused_window_id;
+    let more = &snapshot.config.privacy.private_windows;
+    let private = |w: &WindowSummary| is_private(&w.app_id, more);
+    let all = || snapshot.wm.windows.iter().chain(&snapshot.wm.hidden_tabs);
+    // An output has the title of its window too, without saying which window that is.
+    let mut outputs = snapshot.wm.outputs.clone();
+    for output in &mut outputs {
+        let shown = output.focused_title.as_ref();
+        if all().any(|w| private(w) && Some(&w.title) == shown) {
+            output.focused_title = Some(PRIVATE_TITLE.to_owned());
+        }
+    }
     let shown = snapshot
         .wm
         .windows
         .iter()
-        .map(|w| window_view(w, focused, on_display(w, &snapshot.wm.outputs)));
+        .map(|w| window_view(w, focused, on_display(w, &snapshot.wm.outputs), private(w)));
     let behind_tabs = snapshot.wm.hidden_tabs.iter().map(|w| {
-        let mut view = window_view(w, focused, false);
+        let mut view = window_view(w, focused, false, private(w));
         if let Some(view) = view.as_object_mut() {
             view.insert("behind_another_tab".to_owned(), Value::Bool(true));
         }
@@ -290,7 +310,7 @@ pub fn view(snapshot: &StateSnapshot) -> Value {
     json!({
         "focused_window_id": focused,
         "focused_output": snapshot.wm.focused_output,
-        "outputs": snapshot.wm.outputs,
+        "outputs": outputs,
         "windows": shown.chain(behind_tabs).collect::<Vec<_>>(),
     })
 }
@@ -299,6 +319,44 @@ pub fn view(snapshot: &StateSnapshot) -> Value {
 mod tests {
     use super::*;
     use trellis_proto::state::Rect;
+
+    #[test]
+    fn titles_of_private_windows_are_not_told() {
+        let window = |id, app_id: &str, title: &str| WindowSummary {
+            id,
+            app_id: app_id.to_owned(),
+            title: title.to_owned(),
+            output: String::new(),
+            tag_mask: 1,
+            floating: false,
+            fullscreen: false,
+            urgent: false,
+            geometry: Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            pid: None,
+        };
+        let mut snapshot = StateSnapshot::default();
+        snapshot.wm.windows = vec![
+            window(1, "org.keepassxc.KeePassXC", "My bank.kdbx"),
+            window(2, "foot", "shell"),
+        ];
+        snapshot.wm.hidden_tabs = vec![window(3, "org.example.Diary", "Dear diary")];
+        snapshot.wm.outputs = vec![OutputState {
+            focused_title: Some("My bank.kdbx".to_owned()),
+            ..OutputState::default()
+        }];
+        snapshot.config.privacy.private_windows = vec!["org.example.Diary".to_owned()];
+        let told = view(&snapshot).to_string();
+        assert!(!told.contains("bank") && !told.contains("Dear"), "{told}");
+        assert!(
+            told.contains("KeePassXC") && told.contains("shell"),
+            "{told}"
+        );
+    }
 
     #[test]
     fn tag_masks_become_workspace_numbers() {

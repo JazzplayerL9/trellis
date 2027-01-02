@@ -969,6 +969,10 @@ pub struct PrivacyConfig {
     /// turns itself off while it blocks sleep and the battery is discharging, so the laptop can
     /// sleep again. Must not exceed `awake_battery_warn_pct` when both are set.
     pub awake_battery_release_pct: u8,
+    /// More programs whose windows are black in every screenshot and shared screen and whose
+    /// titles the AI does not get, by `app_id`. Password managers always are
+    /// ([`crate::private_windows`]).
+    pub private_windows: Vec<String>,
     /// The finger the lock screen checks for fingerprint unlock (an fprintd name such as
     /// `"right-index-finger"`). Unset: fprintd's "any finger", which readers that cannot
     /// search every stored print (Match-on-Chip sensors such as ELAN `04f3:0c4c`) silently
@@ -1007,6 +1011,7 @@ impl Default for PrivacyConfig {
             screen_off_awake_secs: 600,
             awake_battery_warn_pct: 15,
             awake_battery_release_pct: 10,
+            private_windows: Vec::new(),
             fingerprint_finger: None,
             stay_awake_default: crate::stay_awake::StayAwakeLevel::Off,
         }

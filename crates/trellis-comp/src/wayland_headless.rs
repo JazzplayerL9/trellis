@@ -163,6 +163,7 @@ mod pointer_target;
 mod popup_place;
 mod power_menu;
 mod power_press;
+mod private_windows;
 mod scene;
 pub mod scene_windows;
 mod screen_power;

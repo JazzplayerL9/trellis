@@ -74,6 +74,9 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(50);
 /// for reading along. What the user does is shown at once.
 const STREAM_FRAME: Duration = Duration::from_millis(66);
 
+/// The format by which password managers mark a copy (`KeePassXC`, `KWallet`).
+const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+
 /// Text formats offered and accepted on the clipboard, best first.
 pub(crate) const TEXT_MIMES: [&str; 4] = [
     "text/plain;charset=utf-8",
@@ -1000,7 +1003,7 @@ impl App {
         self.model.set_notice(notice);
     }
 
-    fn paste(&self) {
+    fn paste(&mut self) {
         let Some(offer) = self
             .data_device
             .as_ref()
@@ -1008,6 +1011,12 @@ impl App {
         else {
             return;
         };
+        if offer.with_mime_types(|offered| offered.iter().any(|o| o == PASSWORD_HINT)) {
+            // What is sent to an online provider cannot be taken back.
+            self.model
+                .set_notice("Not pasted: your password manager marked it as secret");
+            return;
+        }
         let mime = offer.with_mime_types(|offered| {
             TEXT_MIMES
                 .into_iter()

@@ -574,6 +574,7 @@ pub fn render_window_capture_gles(
         clip: RoundedRect::new(output, 0),
         alpha: 1.0,
         border: None,
+        private: false,
     };
     let window = ImportedNode {
         node: &bare,

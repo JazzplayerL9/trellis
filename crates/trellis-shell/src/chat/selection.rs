@@ -3,7 +3,7 @@
 //! A selection is two [`Place`]s in the laid-out text, not on the screen: it stays with its words
 //! while the conversation scrolls or a reply grows below it. What is copied is the text as it was
 //! written: words that only the width of the panel put on a new line stay on one
-//! ([`Reads`](super::layout::Reads)), and labels such as the name of the AI are left out.
+//! ([`Reads`]), and labels such as the name of the AI are left out.
 //!
 //! What is copied is always text that is laid out at that moment, so what the panel hides, while
 //! a proposal waits or during Privacy Blackout, cannot be copied either.

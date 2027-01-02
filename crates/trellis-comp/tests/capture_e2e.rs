@@ -762,6 +762,28 @@ fn hidpi_window_capture_is_in_physical_pixels() -> TestResult {
     Ok(())
 }
 
+/// Whoever takes the picture: a password manager is black in it, and cannot be taken by itself.
+#[test]
+fn private_windows_are_black_in_every_picture() -> TestResult {
+    let mut config = TrellisConfig::default();
+    config.privacy.private_windows = vec!["capture-diary".to_owned()];
+    let h = Harness::start("private", config, 1)?;
+    for app_id in ["capture-diary", "org.keepassxc.KeePassXC"] {
+        let mut owner = connect(&h.socket)?;
+        map_pattern_window(&mut owner, &h.dir, app_id)?;
+        let win = h.window(app_id)?;
+        assert!(h.shoot(&Target::Window(win.id)).is_err(), "{app_id}");
+        let screen = h.shoot(&Target::Output(None))?;
+        let left = u32::try_from(win.geometry.x)? + BORDER;
+        let top = u32::try_from(win.geometry.y)? + BORDER;
+        for (x, y) in [(0, 0), (1, 1), (150, 100), (299, 199)] {
+            let pixel = screen.pixel(left + x, top + y);
+            assert_eq!(pixel, Some([0, 0, 0, 255]), "{app_id} at {x},{y}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn capture_is_refused_during_privacy_blackout_and_works_again_after() -> TestResult {
     let h = Harness::start("blackout", TrellisConfig::default(), 1)?;

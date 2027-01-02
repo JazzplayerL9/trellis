@@ -320,13 +320,13 @@ impl HeadlessWaylandState {
     }
 
     /// Physical size a capture of `target` has right now, or `None` if it cannot be captured
-    /// (window gone or without a surface, empty or oversized region).
+    /// (window gone, private or without a surface, empty or oversized region).
     #[must_use]
     pub fn capture_target_size(&self, target: CaptureTarget) -> Option<(u32, u32)> {
         match target {
             CaptureTarget::Output => capture_size(self.output_size, self.output_scale),
             CaptureTarget::Window(id) => {
-                if !self.window_has_surface(id) {
+                if !self.window_has_surface(id) || self.is_private_window(id) {
                     return None;
                 }
                 let shared = self.core.windows_with_tabs().contains(&id);
