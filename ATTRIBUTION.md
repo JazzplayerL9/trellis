@@ -770,6 +770,7 @@ Each is described in the `//!` docs of its module. No code was copied.
 | :--- | :--- | :--- |
 | **Hyprland** (`start-hyprland`) and **KWin** (its wrapper) | BSD-3-Clause; GPL-2.0-or-later *(behaviour only; zero code copied)* | `crash_recovery`: starting again in a safe mode, locked if it was locked (Hyprland), on the same socket (KWin). The limit is Trellis' own. |
 | **sway** (`sway/desktop/xwayland.c`) and **dwl** | MIT; GPL-3.0 *(behaviour only; zero code copied)* | `wayland_headless::x11_menus`: an X11 menu goes in front of the others when it opens. |
+| **sway** | MIT *(behaviour only; zero code copied)* | `layer_shell::tray_menu` in the shell: the bar's menus close when another workspace comes into view, as sway closes open menus when its focus moves. |
 | **Anvil** and **niri** | MIT; GPL-3.0-or-later *(behaviour only; zero code copied)* | `wayland_headless::popup_place`: the screen is the room a menu is fitted into. Smithay computes the place, in the order xdg-shell sets. |
 | **KDE** and **GNOME** session saving, **i3** (`i3-save-tree`) | GPL; BSD-3-Clause *(behaviour only; zero code copied)* | `scenes::save`: read and compared, for making a scene of what is open. |
 | **Obsidian** and **Logseq** | proprietary; AGPL-3.0 *(behaviour only; zero code copied)* | `notes_file`: notes are plain Markdown in the user's own folder. |

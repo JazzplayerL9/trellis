@@ -167,6 +167,7 @@ impl LayerBarState {
     pub(super) fn sync_tooltip(&mut self, now: Instant) {
         if self.menu.is_some() {
             self.dismiss_tooltip();
+            self.leave_menu_with_its_workspace();
             self.sync_awake_menu();
             self.sync_layout_menu();
             return;

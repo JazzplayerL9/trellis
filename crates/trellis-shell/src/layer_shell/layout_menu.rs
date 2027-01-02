@@ -113,7 +113,7 @@ impl LayerBarState {
     }
 
     /// The desktop as last heard of.
-    fn snapshot(&self) -> Option<StateSnapshot> {
+    pub(super) fn snapshot(&self) -> Option<StateSnapshot> {
         self.shared.lock().ok().map(|guard| guard.snapshot.clone())
     }
 
