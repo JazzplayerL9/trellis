@@ -5,7 +5,7 @@
 //! and ends. Closing the drawer ends the process, unless the AI is still at work on a wish; then
 //! it stays without a surface until that is done.
 
-use std::io::{self, Read as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -38,7 +38,6 @@ use xkbcommon::xkb::keysyms as k;
 use super::model::{Effect, Gate, Model, Silence, Target, Touch};
 use super::view::{View, render};
 use super::wire::{Reply, Request, ask, socket_path};
-use crate::chat::app::TEXT_MIMES;
 use crate::chat::control::{Claim, Instance};
 use crate::chat::editor::{MAX_INPUT_BYTES, Motion};
 use crate::chat::keyboard::Keyboard;
@@ -48,6 +47,7 @@ use crate::chat::runner::{Run, RunMessage, ai_program};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::lock_screen::load_user_config_or_default;
+use crate::paste::paste;
 use crate::text::TextRenderer;
 use crate::theme::LiveTheme;
 use crate::widgets::app::SUPERVISOR_GRACE;
@@ -547,28 +547,9 @@ impl App {
     }
 
     fn paste(&self) {
-        let offer = self.data_device.as_ref();
-        let Some(offer) = offer.and_then(|device| device.data().selection_offer()) else {
-            return;
-        };
-        let mime = offer.with_mime_types(|offered| {
-            TEXT_MIMES
-                .into_iter()
-                .find(|mime| offered.iter().any(|o| o == mime))
-        });
-        let Some(Ok(pipe)) = mime.map(|mime| offer.receive(mime.to_owned())) else {
-            return;
-        };
-        // The other side may be slow: read on a thread.
         let sender = self.sender.clone();
-        let file = std::fs::File::from(std::os::fd::OwnedFd::from(pipe));
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let limit = u64::try_from(MAX_INPUT_BYTES).unwrap_or(u64::MAX);
-            if file.take(limit).read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                let _ = sender.send(Incoming::Pasted(text));
-            }
+        let _ = paste(self.data_device.as_ref(), MAX_INPUT_BYTES, move |text| {
+            let _ = sender.send(Incoming::Pasted(text));
         });
     }
 

@@ -90,6 +90,12 @@ impl Keyboard {
         }
     }
 
+    /// Whether the keymap has arrived.
+    #[must_use]
+    pub const fn has_keymap(&self) -> bool {
+        self.state.is_some()
+    }
+
     /// Takes the compositor's modifier state.
     pub fn set_modifiers(&mut self, depressed: u32, latched: u32, locked: u32, group: u32) {
         if let Some(state) = &mut self.state {

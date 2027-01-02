@@ -56,6 +56,7 @@ pub mod layer_shell;
 pub mod note_popup;
 pub mod notify;
 pub mod osd;
+mod paste;
 pub mod power_menu;
 pub mod seen;
 pub mod status_icons;

@@ -150,7 +150,6 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 **Shell**
 - Tray: no SVG icons, tooltips, menu icons or shortcuts; no `org.freedesktop` watcher name; a hung app can stall updates for up to 2 s per call; apps started before the watcher exists may be missed.
 - Notifications: no sounds, SVG icons or inline reply; the history is lost when the shell restarts.
-- Note popup: no key repeat or paste.
 - Approved commands run without a sandbox, and a program of the same user can pose as the chat panel.
 
 **Session**
