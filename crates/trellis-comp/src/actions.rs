@@ -281,6 +281,8 @@ pub enum CompositorAction {
     ToggleNightLight,
     /// Open or close the list of all shortcuts (`Super+S`, `Super+F1`).
     ToggleKeySheet,
+    /// Open or close the editor for zones (`Super+Shift+Z`).
+    EditZones,
     /// Open the clipboard list or go one entry on in it (`Super+V`, `Super+Shift+V`).
     ClipboardList {
         /// To the entry copied before; otherwise the other way.
@@ -348,6 +350,8 @@ pub enum ActionOutcome {
     AppRequested(crate::app_keys::AppAsked),
     /// Request the Wayland frontend to open or close the list of all shortcuts (`Super+S`).
     KeySheetRequested,
+    /// Request the Wayland frontend to open or close the editor for zones.
+    ZoneEditorRequested,
     /// Request the Wayland frontend to open the clipboard list or go one entry on in it.
     ClipboardListRequested {
         /// To the entry copied before; otherwise the other way.

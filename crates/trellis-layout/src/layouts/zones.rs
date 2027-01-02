@@ -205,33 +205,6 @@ impl Zones {
         }
         all
     }
-
-    /// The zone next to `from` on a side: the nearest, and of those the one beside most of it.
-    fn beside(&self, from: usize, axis: Axis, before: bool) -> Option<usize> {
-        let span = |zone: &Zone, axis| match axis {
-            Axis::Horizontal => (zone.x, zone.x + zone.w),
-            Axis::Vertical => (zone.y, zone.y + zone.h),
-        };
-        let across = match axis {
-            Axis::Horizontal => Axis::Vertical,
-            Axis::Vertical => Axis::Horizontal,
-        };
-        let own = self.areas.get(from)?;
-        let (near, far) = span(own, axis);
-        let (low, high) = span(own, across);
-        self.areas
-            .iter()
-            .enumerate()
-            .filter_map(|(at, zone)| {
-                let (start, end) = span(zone, axis);
-                let away = if before { near - end } else { start - far };
-                let (top, bottom) = span(zone, across);
-                let shared = high.min(bottom) - low.max(top);
-                (at != from && away >= -SLACK && shared > SLACK).then_some((at, away, shared))
-            })
-            .min_by(|one, other| one.1.total_cmp(&other.1).then(other.2.total_cmp(&one.2)))
-            .map(|(at, ..)| at)
-    }
 }
 
 const fn longer(rect: Rect) -> Axis {
@@ -403,7 +376,7 @@ impl Layout for Zones {
                 slot.saturating_add(1) < count
             };
         let empty = |at: &usize| places.zones.get(*at).is_some_and(Vec::is_empty);
-        let to = self.beside(own, axis, before).filter(empty);
+        let to = edit::beside(&self.areas, own, axis, before).filter(empty);
         let Some(to) = to.filter(|_| !has_neighbour) else {
             return Ok(None);
         };

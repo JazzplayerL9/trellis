@@ -5,8 +5,9 @@
 //! without them, and a set that somebody wrote by hand can be changed as well.
 //!
 //! # Research
-//! `KWin`'s editor (GPL, behaviour only): zones are cut in two, a border takes along everything that
-//! touches it, and a zone that is removed gives its room to its neighbours.
+//! `KWin` (`src/tiles/tile.cpp`; GPL, behaviour only): zones are cut in two halves, and one that is
+//! removed gives its room to its neighbours, there half to each side. Its zones are a tree; here they
+//! are plain rectangles, so that a border takes along what touches it and not its whole branch.
 
 use super::{LEAST, MAX_ZONES, SLACK, Zone};
 use crate::geometry::Axis;
@@ -245,6 +246,26 @@ pub fn border_at(zones: &[Zone], (x, y): (f32, f32), reach: (f32, f32)) -> Optio
             share(one).total_cmp(&share(other))
         })
         .map(|(border, _)| border)
+}
+
+/// The zone next to `from` on a side: the nearest, and of those the one beside most of it. `before`:
+/// on the left or above.
+#[must_use]
+pub fn beside(zones: &[Zone], from: usize, axis: Axis, before: bool) -> Option<usize> {
+    let own = zones.get(from)?;
+    let (near, far) = span(own, axis);
+    let side = span(own, across(axis));
+    zones
+        .iter()
+        .enumerate()
+        .filter_map(|(at, zone)| {
+            let (start, end) = span(zone, axis);
+            let away = if before { near - end } else { start - far };
+            let along = shared(side, span(zone, across(axis)));
+            (at != from && away >= -SLACK && along > SLACK).then_some((at, away, along))
+        })
+        .min_by(|one, other| one.1.total_cmp(&other.1).then(other.2.total_cmp(&one.2)))
+        .map(|(at, ..)| at)
 }
 
 /// The zone at a point: the smallest, where some lie over others.

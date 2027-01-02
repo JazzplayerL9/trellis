@@ -21,7 +21,8 @@
 //! - **Clipboard, capture and who may see what:** `selections`, `selection_policy`,
 //!   `clipboard_keeper`, `capture_protocol`, `private_windows`.
 //! - **Parts of Trellis that are programs of their own:** `layer_shell`, `bar_request`,
-//!   `chat_panel`, `clipboard_list`, `key_sheet`, `power_menu`.
+//!   `chat_panel`, `clipboard_list`, `key_sheet`, `zone_editor`,
+//!   `power_menu`.
 //! - **Starting programs, and finding their windows again:** `app_windows`, `ai_windows`,
 //!   `command_terminal`, `terminal_apps`, `scene_windows`, `places`, `kept_title`,
 //!   `crash_guard`.
@@ -180,6 +181,7 @@ mod low_battery;
 mod motion_state;
 mod newcomer;
 mod night_light_state;
+mod overlay_child;
 mod places;
 mod pointer_constraint;
 mod pointer_drag;
@@ -202,6 +204,7 @@ mod terminal_apps;
 mod wake_fds;
 mod window_keys;
 mod x11_menus;
+mod zone_editor;
 
 pub use base_frame::BaseFrame;
 pub use capture_protocol::{
@@ -3084,6 +3087,8 @@ pub struct HeadlessWaylandServer {
     low_battery: low_battery::LowBatteryLink,
     /// The list of shortcuts, while it is open.
     key_sheet: key_sheet::KeySheetLink,
+    /// The editor for zones, while it is open.
+    zone_editor: Option<overlay_child::OverlayChild>,
     /// The clipboard list ([`clipboard_list`]).
     clipboard_list: clipboard_list::ClipboardListLink,
     power_press: power_press::ButtonLink,
@@ -3228,6 +3233,7 @@ impl HeadlessWaylandServer {
             power_menu: power_menu::PowerMenuLink::default(),
             low_battery: low_battery::LowBatteryLink::default(),
             key_sheet: key_sheet::KeySheetLink::default(),
+            zone_editor: None,
             clipboard_list: clipboard_list::ClipboardListLink::default(),
             power_press: power_press::ButtonLink::default(),
             locked_hint: None,
@@ -3441,6 +3447,9 @@ impl HeadlessWaylandServer {
         if action != CompositorAction::ToggleKeySheet {
             self.close_key_sheet();
         }
+        if action != CompositorAction::EditZones {
+            self.close_zone_editor();
+        }
         if !matches!(action, CompositorAction::ClipboardList { .. }) {
             self.close_clipboard_list();
         }
@@ -3502,6 +3511,7 @@ impl HeadlessWaylandServer {
             ActionOutcome::PowerMenuRequested => self.open_power_menu(),
             ActionOutcome::ExitRequested => self.ask_to_log_out(),
             ActionOutcome::KeySheetRequested => self.toggle_key_sheet(),
+            ActionOutcome::ZoneEditorRequested => self.toggle_zone_editor(),
             ActionOutcome::SceneRequested(ref id) => {
                 self.state.scene_windows.asked = Some(id.clone());
             }
@@ -4722,7 +4732,7 @@ impl HeadlessWaylandServer {
         self.sync_chat_panel();
         self.sync_power_menu();
         self.tend_low_battery(Instant::now());
-        self.sync_key_sheet();
+        self.sync_overlays();
         self.sync_clipboard_list();
         self.take_layout_request();
         self.poll_stay_awake_trigger();

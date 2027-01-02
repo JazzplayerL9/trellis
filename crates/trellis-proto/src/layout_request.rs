@@ -3,7 +3,7 @@
 //! A click in the bar's layout menu becomes one line in a private file
 //! ([`layout_request_path`]), as for the chat ([`crate::chat_signal`]) and the stay-awake cup
 //! ([`crate::stay_awake`]); the compositor takes the file away and acts on it. All the line can
-//! say is which layout one output gets. The compositor checks the names, and throws the request
+//! say is which layout one output gets, or that its zones are to be edited. The compositor checks the names, and throws the request
 //! away while the session is locked.
 //!
 //! It is no part of the supervisor's IPC, so no AI tool and no MCP server can send one.
@@ -17,6 +17,9 @@ use crate::layout_id::LayoutId;
 /// Longest request, in bytes.
 pub const MAX_LAYOUT_REQUEST_BYTES: u64 = 256;
 
+/// The namespace of the layer surface of the editor for zones (`trellis-shell --zones`).
+pub const ZONE_EDITOR_NAMESPACE: &str = "trellis-zone-editor";
+
 /// Which layout is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutChange {
@@ -26,6 +29,8 @@ pub enum LayoutChange {
     Next,
     /// The one before, as with `Super+[`.
     Previous,
+    /// No other one: open the editor for its zones, or for a set of the user's own.
+    EditZones,
 }
 
 /// One request: the workspace shown on `output` gets another layout.
@@ -38,7 +43,8 @@ pub struct LayoutRequest {
 }
 
 impl LayoutRequest {
-    /// The line in the file: `set fair eDP-1`, `next eDP-1` or `previous eDP-1`.
+    /// The line in the file: `set fair eDP-1`, `next eDP-1`, `previous eDP-1` or
+    /// `edit-zones eDP-1`.
     #[must_use]
     pub fn encode(&self) -> String {
         let output = &self.output;
@@ -46,6 +52,7 @@ impl LayoutRequest {
             LayoutChange::Set(layout) => format!("set {layout} {output}\n"),
             LayoutChange::Next => format!("next {output}\n"),
             LayoutChange::Previous => format!("previous {output}\n"),
+            LayoutChange::EditZones => format!("edit-zones {output}\n"),
         }
     }
 
@@ -65,6 +72,7 @@ impl LayoutRequest {
             }
             "next" => (LayoutChange::Next, rest),
             "previous" => (LayoutChange::Previous, rest),
+            "edit-zones" => (LayoutChange::EditZones, rest),
             _ => return None,
         };
         if output.trim().is_empty() || output.chars().any(char::is_control) {
@@ -97,6 +105,7 @@ mod tests {
             ),
             (LayoutChange::Next, "next", "next next\n"),
             (LayoutChange::Previous, "My screen", "previous My screen\n"),
+            (LayoutChange::EditZones, "eDP-1", "edit-zones eDP-1\n"),
         ] {
             let request = LayoutRequest {
                 change,

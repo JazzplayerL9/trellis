@@ -2,7 +2,7 @@
 //! one pointer, one event loop.
 //!
 //! What it shows and what keys do is an [`Overlay`]. Used by the list of shortcuts
-//! ([`crate::key_sheet`]).
+//! ([`crate::key_sheet`]) and the editor for zones ([`crate::zone_editor`]).
 //!
 //! The next picture is drawn when the compositor has shown the last one, so a pointer that moves
 //! faster than the screen costs no more than one picture each time.

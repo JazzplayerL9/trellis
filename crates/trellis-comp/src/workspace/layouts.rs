@@ -593,6 +593,8 @@ impl CompositorCore {
                 .is_some_and(|layout| self.set_layout_on(output, layout)),
             LayoutChange::Next => self.step_layout_on(output, true),
             LayoutChange::Previous => self.step_layout_on(output, false),
+            // The frontend opens it.
+            LayoutChange::EditZones => false,
         }
     }
 

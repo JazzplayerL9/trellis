@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use trellis_layout::layouts::Zones;
 use trellis_layout::{Layout, Registry};
 use trellis_proto::LayoutId;
 
@@ -57,6 +58,18 @@ impl Folder {
         self.seen = Some(now);
         Some(loaded)
     }
+}
+
+/// The file in `dir` with the zones of the layout `id`, by the same names as [`Folder`] reads.
+#[must_use]
+pub fn zones_of(dir: &Path, id: LayoutId) -> Option<(PathBuf, Zones)> {
+    let of_id = |path: &Path| {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        LayoutId::parse(&name) == Ok(id) && path.extension().is_some_and(|end| end == "toml")
+    };
+    let (path, ..) = stamps(dir).into_iter().find(|(path, ..)| of_id(path))?;
+    let zones = zone_file::parse(id, &text(&path).ok()?).ok()?;
+    Some((path, zones))
 }
 
 /// The files of layouts in `dir`, by name.
@@ -154,6 +167,12 @@ mod tests {
         std::fs::write(dir.join("half.toml"), zone)?;
         std::fs::write(dir.join("notes.txt"), "not a layout")?;
         std::fs::create_dir(dir.join("deep.rhai"))?;
+        let found = zones_of(&dir, LayoutId::literal("half")).map(|(path, _)| path);
+        assert_eq!(found, Some(dir.join("half.toml")));
+        assert!(
+            zones_of(&dir, LayoutId::literal("mine")).is_none(),
+            "a script"
+        );
         let loaded = folder.changed().unwrap_or_default();
         assert!(loaded.registry.contains(LayoutId::literal("mine")));
         assert!(loaded.registry.contains(LayoutId::literal("half")));

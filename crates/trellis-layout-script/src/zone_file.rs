@@ -66,11 +66,56 @@ pub fn parse(id: LayoutId, text: &str) -> Result<Zones, String> {
     Zones::new(id, name.trim(), zones.collect())
 }
 
+/// The text of a file with these zones, which [`parse`] reads.
+#[must_use]
+pub fn write(name: &str, zones: &[Zone]) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!("name = {}\n", toml::Value::String(name.to_owned()));
+    // Both edges are rounded by themselves: zones that touched still do.
+    let percent = |value: f32| (f64::from(value) * 100.0).round() / 100.0;
+    let side = |from: f32, length: f32| {
+        let (near, far) = (percent(from), percent(from + length));
+        (near, ((far - near) * 100.0).round() / 100.0)
+    };
+    for zone in zones {
+        let (x, w) = side(zone.x, zone.w);
+        let (y, h) = side(zone.y, zone.h);
+        // Writing to a `String` cannot fail.
+        let _ = write!(text, "\n[[zone]]\nx = {x}\ny = {y}\nw = {w}\nh = {h}\n");
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use trellis_layout::Layout as _;
 
     use super::*;
+
+    #[test]
+    fn what_is_written_is_read_again() -> Result<(), String> {
+        let id = LayoutId::literal("wide");
+        let third = 100.0 / 3.0;
+        let zone = |x, w| Zone {
+            x,
+            y: 0.0,
+            w,
+            h: 100.0,
+        };
+        let zones = [
+            zone(0.0, third),
+            zone(third, third),
+            zone(2.0 * third, third),
+        ];
+        let text = write("Three \"equal\" ones", &zones);
+        let read = parse(id, &text)?;
+        assert_eq!(read.name(), "Three \"equal\" ones");
+        for (read, zone) in read.zones().iter().zip(&zones) {
+            assert!((read.x - zone.x).abs() < 0.01 && (read.w - zone.w).abs() < 0.011);
+        }
+        assert_eq!(write(read.name(), read.zones()), text);
+        Ok(())
+    }
 
     #[test]
     fn a_file_is_a_layout_or_says_why_not() -> Result<(), String> {

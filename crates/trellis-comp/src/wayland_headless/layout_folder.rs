@@ -51,13 +51,21 @@ impl HeadlessWaylandServer {
 
     /// Reads the folder again if it has changed; called by [`Self::pump_once`].
     pub(super) fn tend_layout_folder(&mut self, now: Instant) {
-        let own = &mut self.layout_folder;
-        let due = own
+        let due = self
+            .layout_folder
             .looked
             .is_none_or(|at| now.duration_since(at) >= LOOK_EVERY);
-        if !due {
-            return;
+        if due {
+            self.read_layout_folder(now);
         }
+        if let Some(mistakes) = self.layout_folder.notice.take_due(now) {
+            self.notify_user("A layout of yours cannot be used", &mistakes);
+        }
+    }
+
+    /// Takes over what has changed in the folder, without waiting for the next look.
+    pub(super) fn read_layout_folder(&mut self, now: Instant) {
+        let own = &mut self.layout_folder;
         let Some(folder) = &mut own.folder else {
             return;
         };
@@ -65,9 +73,6 @@ impl HeadlessWaylandServer {
         if let Some(loaded) = folder.changed() {
             let mistakes = self.take_layouts(loaded);
             self.layout_folder.notice.at_change(mistakes, now);
-        }
-        if let Some(mistakes) = self.layout_folder.notice.take_due(now) {
-            self.notify_user("A layout of yours cannot be used", &mistakes);
         }
     }
 

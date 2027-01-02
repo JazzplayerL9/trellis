@@ -182,7 +182,7 @@ fn old_resolve_window_key(mods: KeyModifiers, key: KeySymbol) -> Option<WindowAc
 }
 
 /// The chords added since then, which had no meaning before.
-const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 29] = [
+const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 31] = [
     (
         KeyModifiers::SUPER_CTRL,
         KeySymbol::Left,
@@ -327,6 +327,16 @@ const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 29] = [
         KeyModifiers::SUPER_CTRL,
         KeySymbol::Letter('T'),
         CompositorAction::Window(WindowAction::Turn),
+    ),
+    (
+        KeyModifiers::SUPER_SHIFT,
+        KeySymbol::Letter('z'),
+        CompositorAction::EditZones,
+    ),
+    (
+        KeyModifiers::SUPER_SHIFT,
+        KeySymbol::Letter('Z'),
+        CompositorAction::EditZones,
     ),
 ];
 

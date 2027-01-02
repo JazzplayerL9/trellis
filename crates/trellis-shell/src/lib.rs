@@ -42,6 +42,7 @@
 //! - [`overlay_window`]: the window of such a program, without what it shows.
 //! - [`widgets`]: desktop widgets (`--widgets`), a resident process that runs sandboxed scripts
 //!   and draws them on the desktop.
+//! - [`zone_editor`]: the editor for zones (`--zones`, `Super+Shift+Z`), started by `trellis-comp`.
 
 pub mod bar;
 pub mod bar_loop;
@@ -67,6 +68,7 @@ pub mod stay_awake;
 pub mod theme;
 pub mod tray;
 pub mod widgets;
+pub mod zone_editor;
 
 /// The drawing of every surface lives in `trellis-draw`; these are its modules under their names
 /// from before.

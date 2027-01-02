@@ -302,7 +302,19 @@ its borders be dragged: see `memory` in that description, and `hinge.rhai` among
 ### Zones
 
 Places that are always there, for a wide screen or for programs that belong somewhere. `zones` has
-three. A set of your own is a file in the same folder; `wide.toml` is the layout `wide`:
+three. `Super+Shift+Z`, or "Edit zones…" at the end of the bar's list of layouts, opens an editor for
+a set of your own:
+
+- Click a place and split it with `V` (side by side) or `H` (one below the other); `Delete` gives its
+  room to the places beside it. `1`, `2` and `3` begin with a ready-made set.
+- Drag a border; what touches it comes along. By keys: arrows choose a place, `Shift` + arrow moves
+  its border.
+- `Ctrl+Z` takes a change back, `Enter` saves and uses the set, `Escape` leaves everything as it was.
+  Any other shortcut closes the editor too, without saving.
+- It edits the set the workspace has, if that is a file of yours, else `my_zones.toml`. The file from
+  before is kept with `.before` at the end of its name; comments in it are only kept there.
+
+A set is a file in the same folder; `wide.toml` is the layout `wide`:
 
 ```toml
 name = "Wide: a large place and two small ones"   # may be left out

@@ -225,6 +225,7 @@ impl HeadlessWaylandServer {
         let tag = asked.and_then(|neighbour| neighbour.of(shown));
         if let Some(tag) = tag {
             self.close_key_sheet();
+            self.close_zone_editor();
             self.close_clipboard_list();
             let _ = self
                 .state

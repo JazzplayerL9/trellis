@@ -1041,6 +1041,7 @@ impl CompositorCore {
             }
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
             CompositorAction::ToggleKeySheet => ActionOutcome::KeySheetRequested,
+            CompositorAction::EditZones => ActionOutcome::ZoneEditorRequested,
             CompositorAction::StartScene(id) => ActionOutcome::SceneRequested(id),
             CompositorAction::StartApp { app, new } => {
                 ActionOutcome::AppRequested(crate::app_keys::AppAsked { app, new })
@@ -1110,6 +1111,11 @@ impl CompositorCore {
             (TagMask::TAG_ONE.bits(), LayoutId::TILE, 0.55_f32, 1_u8),
             |o| (o.selected_tags.bits(), o.layout, o.mfact, o.nmaster),
         )
+    }
+
+    /// The name of the output with the keyboard.
+    pub(crate) fn focused_output_name(&self) -> Option<&str> {
+        self.focused_output.as_deref()
     }
 
     /// Returns a copy of the primary output's saved per-workspace `(layout, mfact, nmaster)` map.

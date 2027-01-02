@@ -340,6 +340,7 @@ impl KeyTable {
             row(Windows, S, key('f', A::SetLayout(LayoutId::FLOATING)), "Floating layout"),
             row(Windows, S, One(BracketRight, A::NextLayout), "Next layout"),
             row(Windows, S, One(BracketLeft, A::PrevLayout), "Previous layout"),
+            row(Windows, SS, key('z', A::EditZones), "Edit the zones for windows"),
             row(Windows, SC, key('d', A::ShowDesktop), "Show the desktop; hold and tap on for more"),
             row(Windows, S, Elsewhere(" + left drag"), "Move the window"),
             row(Windows, S, Elsewhere(" + right drag"), "Resize the window"),

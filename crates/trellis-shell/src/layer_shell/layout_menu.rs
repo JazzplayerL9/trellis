@@ -2,7 +2,7 @@
 //! next or previous one.
 //!
 //! The list has a line per layout with its picture, its name and its shortcut; the active one is
-//! marked. The surface, the keys and the scrolling are the tray menu's (`layer_shell/tray_menu.rs`,
+//! marked. Below them is the way to the editor for zones ([`crate::zone_editor`]). The surface, the keys and the scrolling are the tray menu's (`layer_shell/tray_menu.rs`,
 //! [`crate::tray::menu_ui`]). The shortcuts are the compositor's own words
 //! ([`trellis_proto::WmState::layout_keys`]), and so is what is active: a choice goes to the
 //! compositor ([`trellis_proto::layout_request`]) and is shown when the compositor has made it.
@@ -28,6 +28,9 @@ use crate::tray::{MenuSnapshot, MenuToggle};
 /// Touchpad distance (logical px) for one layout.
 const SCROLL_PX_PER_LAYOUT: f64 = 40.0;
 
+/// The row below the layouts that opens the editor for zones.
+const EDIT_ZONES: i32 = 0x1_0000;
+
 /// What the bar keeps about the picture.
 #[derive(Default)]
 pub(super) struct Picture {
@@ -42,7 +45,7 @@ pub(super) struct Picture {
 }
 
 /// The list for `out`, opened at logical `anchor_x`, and what its rows show beside the names.
-/// Row `n` has the id `n + 1`.
+/// Row `n` has the id `n + 1`; the last one is [`EDIT_ZONES`].
 fn menu(
     out: &OutputState,
     wm: &WmState,
@@ -59,8 +62,14 @@ fn menu(
         symbol: info.symbol.clone(),
         note: wm.layout_keys.get(&info.id).cloned().unwrap_or_default(),
     });
-    let menu = own_menu("trellis-layouts", rows.collect(), anchor_x, serial);
-    (menu, extras.collect())
+    let edit = own_row(EDIT_ZONES, "Edit zones\u{2026}", MenuToggle::None);
+    let menu = own_menu(
+        "trellis-layouts",
+        rows.chain([edit]).collect(),
+        anchor_x,
+        serial,
+    );
+    (menu, extras.chain([RowExtra::default()]).collect())
 }
 
 /// The layout of row `id`.
@@ -191,7 +200,10 @@ impl LayerBarState {
     /// Something happened in the open list.
     pub(super) fn layout_menu_action(&mut self, action: MenuAction) {
         let row = self.own_menu_choice(action);
-        if let Some(layout) = row.and_then(|row| layout_of_row(&self.picture.listed, row)) {
+        if row == Some(EDIT_ZONES) {
+            let output = self.picture.output.clone();
+            self.ask_layout(LayoutChange::EditZones, output);
+        } else if let Some(layout) = row.and_then(|row| layout_of_row(&self.picture.listed, row)) {
             let output = self.picture.output.clone();
             self.ask_layout(LayoutChange::Set(layout), output);
         }
@@ -216,7 +228,10 @@ mod tests {
         let rows = &menu.root.children;
         let layouts = layouts();
         let listed: Vec<LayoutId> = layouts.ids().collect();
-        assert_eq!((rows.len(), extras.len()), (listed.len(), listed.len()));
+        let count = listed.len() + 1;
+        assert_eq!((rows.len(), extras.len()), (count, count));
+        assert_eq!(rows.last().map(|row| row.id), Some(EDIT_ZONES));
+        assert_eq!(layout_of_row(&listed, EDIT_ZONES), None);
         for ((info, row), extra) in layouts.infos().zip(rows).zip(&extras) {
             assert_eq!(layout_of_row(&listed, row.id), Some(info.id));
             assert_eq!(extra.layout, Some(info.id));

@@ -246,6 +246,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto; in the tree layout, put it on that side of a tile. An outline shows where it goes |
 | `Super` + right drag | Resize a floating window at the nearest corner or side; between tiles, move the borders there |
 | `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
+| `Super+Shift+Z` | Draw your own zones: fixed places for windows. Also at the end of the bar's list of layouts |
 | `Super+Ctrl+D` | Show the desktop: the windows step out of view, and come back at the next press. Held, each further tap of `D` goes one step on: widgets only, wallpaper only, windows again |
 | **Tags** | |
 | `Super+1` … `9` | Show a tag |

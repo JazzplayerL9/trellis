@@ -17,10 +17,8 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Stdio};
 
-use smithay::reexports::wayland_server::Resource as _;
 use tracing::{info, warn};
 use trellis_proto::LayoutId;
 use trellis_proto::desktop_apps::{application_dirs, find_app};
@@ -28,12 +26,10 @@ use trellis_proto::key_sheet::{KEY_SHEET_NAMESPACE, KeySheet, encode};
 use trellis_proto::programs::is_installed;
 use trellis_proto::terminals::{self, Terminal};
 
-use super::{CapturedShmBuffer, HeadlessWaylandServer, layer_shell};
+use super::overlay_child::OverlayChild;
+use super::{CapturedShmBuffer, HeadlessWaylandServer};
 use crate::key_table::{KeyTable, SheetNames};
 use crate::workspace::CompositorCore;
-
-/// How long a new window may take to appear.
-const APPEAR_LIMIT: Duration = Duration::from_secs(5);
 
 /// The keyboard shortcuts in effect.
 #[derive(Debug, Default)]
@@ -67,12 +63,9 @@ impl Shortcuts {
 /// The window on screen, or on its way there.
 #[derive(Debug)]
 struct RunningSheet {
-    child: Child,
+    program: OverlayChild,
     /// What it was given.
     sheet: KeySheet,
-    started: Instant,
-    /// Its surface was seen on screen.
-    appeared: bool,
 }
 
 /// Everything the compositor remembers about the window.
@@ -112,8 +105,8 @@ pub fn terminal_names() -> Vec<String> {
 }
 
 impl HeadlessWaylandServer {
-    /// Overrides the program started for the shortcut list (default: `trellis-shell` from
-    /// `PATH`). Tests use it to run the binary under test.
+    /// Overrides the program started for the shortcut list and the editor for zones (default:
+    /// `trellis-shell` from `PATH`). Tests use it to run the binary under test.
     pub fn set_key_sheet_program(&mut self, program: impl Into<PathBuf>) {
         self.key_sheet.program = Some(program.into());
     }
@@ -127,11 +120,7 @@ impl HeadlessWaylandServer {
     /// What the shortcut list last drew; `None` while it is not on screen.
     #[must_use]
     pub fn key_sheet_buffer(&self) -> Option<&CapturedShmBuffer> {
-        self.state
-            .layer_surfaces
-            .iter()
-            .filter(|surface| layer_shell::has_namespace(surface, KEY_SHEET_NAMESPACE))
-            .find_map(|surface| self.state.shm_buffers.get(&surface.wl_surface().id()))
+        self.overlay_buffer(KEY_SHEET_NAMESPACE)
     }
 
     /// The shortcuts in effect as the window shows them, with the names of the programs they
@@ -170,17 +159,15 @@ impl HeadlessWaylandServer {
         self.reap_key_sheet();
         if self.key_sheet_open() {
             self.close_key_sheet();
-        } else if !self.key_sheet_must_not_show() {
+        } else if !self.overlays_must_not_show() {
             let sheet = self.key_sheet();
             match self.start_key_sheet(&sheet) {
                 Ok(child) => {
                     self.state.shortcuts.settings_applied = false;
                     info!(pid = child.id(), "opened the list of shortcuts");
                     self.key_sheet.open = Some(RunningSheet {
-                        child,
+                        program: OverlayChild::new(child),
                         sheet,
-                        started: Instant::now(),
-                        appeared: false,
                     });
                 }
                 Err(err) => warn!(error = %err, "could not show the list of shortcuts"),
@@ -188,24 +175,17 @@ impl HeadlessWaylandServer {
         }
     }
 
-    const fn key_sheet_must_not_show(&self) -> bool {
-        self.state.is_session_locked()
-            || self.state.screens_dark()
-            || self.spawns_frozen
-            || self.power_menu_open()
+    /// The program for windows over the screen, if it is not the usual one.
+    pub(super) fn overlay_program(&self) -> Option<&Path> {
+        self.key_sheet.program.as_deref()
     }
 
     fn start_key_sheet(&self, sheet: &KeySheet) -> std::io::Result<Child> {
         let json = encode(sheet).map_err(std::io::Error::other)?;
-        let program = self.key_sheet.program.as_deref();
-        let mut child = Command::new(program.unwrap_or_else(|| Path::new("trellis-shell")))
+        let mut child = self
+            .overlay_command(self.overlay_program())
             .arg("--keys")
-            .env("WAYLAND_DISPLAY", &self.socket_name)
-            .env("XDG_RUNTIME_DIR", self.session_runtime_dir())
-            .env("XDG_SESSION_TYPE", "wayland")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
             .spawn()?;
         // It fits the pipe, so this does not wait; dropping the pipe ends the list.
         let written = child
@@ -223,17 +203,15 @@ impl HeadlessWaylandServer {
 
     /// Forgets a window that has ended.
     fn reap_key_sheet(&mut self) {
-        let ended = |sheet: &mut RunningSheet| !matches!(sheet.child.try_wait(), Ok(None));
-        if self.key_sheet.open.as_mut().is_some_and(ended) {
-            self.key_sheet.open = None;
-        }
+        self.key_sheet
+            .open
+            .take_if(|sheet| sheet.program.has_ended());
     }
 
     /// Ends the window, if there is one.
     pub(super) fn close_key_sheet(&mut self) {
-        if let Some(mut sheet) = self.key_sheet.open.take() {
-            let _ = sheet.child.kill();
-            self.spawned_children.push(sheet.child);
+        if let Some(sheet) = self.key_sheet.open.take() {
+            self.spawned_children.push(sheet.program.end());
         }
     }
 
@@ -244,12 +222,11 @@ impl HeadlessWaylandServer {
         let Some(open) = &mut self.key_sheet.open else {
             return;
         };
-        open.appeared |= on_screen;
-        let missing = !open.appeared && open.started.elapsed() >= APPEAR_LIMIT;
+        let missing = open.program.is_missing(on_screen);
         if missing {
             warn!("ending a list of shortcuts that does not appear");
         }
-        if missing || self.key_sheet_must_not_show() || self.key_sheet_is_old() {
+        if missing || self.overlays_must_not_show() || self.key_sheet_is_old() {
             self.close_key_sheet();
         }
     }
