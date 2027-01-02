@@ -72,6 +72,7 @@ use crate::provider::{
     system_prompt, with_tone,
 };
 use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
+use crate::shields::AiShield;
 use crate::watch::Watch;
 use crate::workshop::WorkshopServer;
 
@@ -155,6 +156,13 @@ impl ClaudeProvider {
         self.workshop
             .as_ref()
             .map_or_else(|| self.desktop.entry(), WorkshopServer::entry)
+    }
+
+    /// What keeps Claude Code from the user's other files. Not in a workshop chat.
+    fn shield(&self, temporary: PathBuf) -> Option<AiShield> {
+        self.workshop
+            .is_none()
+            .then(|| AiShield::claude(&self.claude, temporary, Some(&self.desktop)))
     }
 
     /// What the model is told.
@@ -262,6 +270,7 @@ impl Provider for ClaudeProvider {
                     cwd: store.dir(),
                     env: &ISOLATION_ENV,
                     stdin: prompt.as_bytes(),
+                    shield: self.shield(store.temporary(self.kind())),
                 };
                 self.run_once(&run, watch, on_event)
             };

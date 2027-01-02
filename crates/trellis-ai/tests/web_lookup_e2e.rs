@@ -29,8 +29,8 @@ use trellis_supervisor::web::WebDesk;
 use trellis_supervisor::web::claude::ClaudeSearch;
 use trellis_supervisor::web::fetch::PageFetcher;
 use trellis_supervisor::web::search::{Reports, SearchInput, SearchProvider, Searching};
-use trellis_test_support::install_executable;
 use trellis_test_support::scratch::ScratchDir;
+use trellis_test_support::{install_executable, notes_folder};
 
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), AnyError>;
@@ -40,7 +40,7 @@ const TYPED: &str = "torque of an M6 bolt";
 
 /// Records what it was given, then does what the file `mode` says.
 const CLAUDE: &str = r#"#!/bin/sh
-D=$(dirname "$0")
+D=$(dirname "$0")/notes
 { printf '%s\n' "$@"; pwd; env | sort; cat; } > "$D/sent"
 echo $$ > "$D/pid"
 init() { echo '{"type":"system","subtype":"init","cwd":"/","session_id":"s","tools":['"$1"'],"mcp_servers":[]}'; }
@@ -78,8 +78,9 @@ impl SearchProvider for OwnWords {
             let SearchInput::Words(words) = input else {
                 return Err("it needs words".to_owned());
             };
-            std::fs::write(self.dir.join("sent"), &words).map_err(|e| e.to_string())?;
-            let mode = std::fs::read_to_string(self.dir.join("mode")).map_err(|e| e.to_string())?;
+            std::fs::write(self.dir.join("notes/sent"), &words).map_err(|e| e.to_string())?;
+            let mode =
+                std::fs::read_to_string(self.dir.join("notes/mode")).map_err(|e| e.to_string())?;
             match mode.as_str() {
                 "found" => Ok(SearchFound {
                     text: "8 newton metres".to_owned(),
@@ -128,8 +129,9 @@ impl Rig {
         for sub in ["home", "run"] {
             std::fs::create_dir(dir.join(sub))?;
         }
+        notes_folder(&dir)?;
         install_executable(&dir.join("claude"), CLAUDE.as_bytes())?;
-        std::fs::write(dir.join("mode"), mode)?;
+        std::fs::write(dir.join("notes/mode"), mode)?;
         let socket = dir.join("run/trellis/supervisor.sock");
         let provider: Arc<dyn SearchProvider> = match kind {
             Kind::OwnWords => Arc::new(OwnWords {
@@ -212,12 +214,12 @@ impl Rig {
     }
 
     fn sent(&self) -> std::io::Result<String> {
-        std::fs::read_to_string(self.dir.join("sent"))
+        std::fs::read_to_string(self.dir.join("notes/sent"))
     }
 
     /// Waits until `claude`, which wrote down its number, is gone.
     async fn is_gone(&self) -> Result<bool, AnyError> {
-        let pid = std::fs::read_to_string(self.dir.join("pid"))?;
+        let pid = std::fs::read_to_string(self.dir.join("notes/pid"))?;
         let process = PathBuf::from("/proc").join(pid.trim());
         for _ in 0..500 {
             if !process.exists() {

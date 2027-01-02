@@ -82,6 +82,7 @@ use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
 };
 use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process, write_private};
+use crate::shields::AiShield;
 use crate::watch::Watch;
 use crate::web_tool;
 
@@ -346,6 +347,14 @@ impl Provider for GeminiProvider {
                 cwd: &workspace,
                 env: &[],
                 stdin: stdin.as_bytes(),
+                shield: Some(AiShield::gemini(
+                    &self.agy,
+                    store.temporary(self.kind()),
+                    &workspace,
+                    self.web
+                        .as_ref()
+                        .map(|web| (web.program.as_path(), web.args.as_slice())),
+                )),
             };
             let end = stream_process(&run, watch, |line| {
                 for event in stream.parse_line(line) {

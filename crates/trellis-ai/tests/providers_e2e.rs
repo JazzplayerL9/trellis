@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use trellis_proto::confirm::QUESTION_ENV;
-use trellis_test_support::{install_executable, without_time};
+use trellis_test_support::{NOTES, install_executable, notes_folder, without_time};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -33,6 +33,7 @@ impl Sandbox {
         for sub in ["home", "config/trellis", "state", "run", "bin"] {
             std::fs::create_dir_all(dir.join(sub))?;
         }
+        notes_folder(&dir)?;
         Ok(Self { dir })
     }
 
@@ -46,7 +47,7 @@ impl Sandbox {
     }
 
     /// A fake CLI at `bin/NAME` that records its arguments, working directory, environment and
-    /// stdin in `NAME.args`, `NAME.cwd`, `NAME.env` and `NAME.stdin`, then prints `output` and exits with `code`.
+    /// stdin in the notes `NAME.args`, `NAME.cwd`, `NAME.env` and `NAME.stdin`, then prints `output` and exits with `code`.
     fn fake(
         &self,
         name: &str,
@@ -54,7 +55,7 @@ impl Sandbox {
         code: i32,
     ) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let path = self.path(&format!("bin/{name}"));
-        let log = self.path(name);
+        let log = self.path(NOTES).join(name);
         let script = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\nfor a; do case $a in */ai-mcp-*.json) cat \"$a\";; esac; done > '{log}.mcp'\npwd > '{log}.cwd'\nenv > '{log}.env'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
             log = log.display()
@@ -64,11 +65,11 @@ impl Sandbox {
     }
 
     fn ran(&self, name: &str) -> bool {
-        self.path(&format!("{name}.args")).exists()
+        self.path(NOTES).join(format!("{name}.args")).exists()
     }
 
     fn read(&self, rel: &str) -> Result<String, Box<dyn std::error::Error>> {
-        Ok(std::fs::read_to_string(self.path(rel))?)
+        Ok(std::fs::read_to_string(self.path(NOTES).join(rel))?)
     }
 
     fn trellis_ai(&self, args: &[&str]) -> Result<Output, Box<dyn std::error::Error>> {
@@ -798,7 +799,7 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
     let memory = sb.trellis_ai(&["memory", "list"])?;
     assert!(!text(&memory.stdout).contains("tea"));
 
-    std::fs::remove_file(sb.path("claude.args"))?;
+    std::fs::remove_file(sb.path("notes/claude.args"))?;
     let all = sb.path("home/Projects").display().to_string();
     for refused in [
         vec!["--provider", "gemini", "--workshop", &folder, "x"],
@@ -886,7 +887,7 @@ fn claude_with_a_new_tool(
     rest: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let path = sb.path("bin/claude");
-    let runs = sb.path("claude.runs");
+    let runs = sb.path("notes/claude.runs");
     let heed = if heeds {
         "case \"$*\" in *,NewThing*) tools='';; esac"
     } else {

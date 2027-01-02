@@ -28,6 +28,9 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+/// See [`notes_folder`].
+pub const NOTES: &str = "notes";
+
 pub use dbus::PrivateBus;
 pub use logind::{FakeLogind, HeldLock};
 
@@ -38,6 +41,21 @@ pub fn without_time(message: &str) -> Option<&str> {
     let (line, rest) = message.split_once("\n\n")?;
     let time = line.strip_prefix("[Trellis: sent ")?;
     (time.ends_with(" AM]") || time.ends_with(" PM]")).then_some(rest)
+}
+
+/// The folder `NOTES` in the test's folder `dir`, in which a stand-in for an AI's program can
+/// write: it is their own folder in the home folder `dir/home`, all that they are allowed.
+///
+/// # Errors
+/// The I/O error if it cannot be made.
+pub fn notes_folder(dir: &Path) -> io::Result<()> {
+    let notes = dir.join(NOTES);
+    std::fs::create_dir_all(&notes)?;
+    std::fs::create_dir_all(dir.join("home"))?;
+    for own in [".claude", ".gemini"] {
+        std::os::unix::fs::symlink(&notes, dir.join("home").join(own))?;
+    }
+    Ok(())
 }
 
 /// Writes `contents` to `dest` with mode `0755`, race-free with respect to other test threads

@@ -42,7 +42,9 @@ ALLOW = {
     "trellis-lock": {"trellis-draw", "trellis-proto"},  # a program as well
     # Programs.
     "trellis-ai": {
-        "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot",
+        "trellis-client", "trellis-mcp", "trellis-proto",
+        "trellis-sandbox",  # the shield of the programs it starts
+        "trellis-shot",
         "trellis-speak",  # the note on tone of the chosen voice; not the speech model
         "trellis-workbench",
     },

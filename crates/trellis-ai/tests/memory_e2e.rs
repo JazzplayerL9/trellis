@@ -13,7 +13,7 @@ use std::time::Duration;
 use trellis_proto::ai_events::{AiEvent, EventReader, MemoryOp, ParsedLine};
 use trellis_proto::config::AiProvider;
 use trellis_proto::confirm::QUESTION_ENV;
-use trellis_test_support::{install_executable, without_time};
+use trellis_test_support::{NOTES, install_executable, notes_folder, without_time};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -35,6 +35,7 @@ impl Sandbox {
         for sub in ["home", "config/trellis", "state", "run"] {
             std::fs::create_dir_all(dir.join(sub))?;
         }
+        notes_folder(&dir)?;
         let sandbox = Self(dir);
         // A `claude` that keeps the prompt it was given and answers "Noted."
         sandbox.claude(&format!(
@@ -55,7 +56,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Noted.","
     }
 
     fn prompt_file(&self) -> PathBuf {
-        self.0.join("prompt")
+        self.0.join("notes/prompt")
     }
 
     /// The prompt the fake `claude` got last, without the time; empty if it did not run since
@@ -699,7 +700,8 @@ fn a_question_that_may_lead_to_commands_is_still_typed_in_the_panel() -> TestRes
         sb.0.join("config/trellis/trellis.toml"),
         "[ai.actions]\nallow = [\"terminal\"]\n",
     )?;
-    let at = sb.0.display();
+    let at = sb.0.join(NOTES);
+    let at = at.display();
     sb.claude(&format!(
         r#"cat > /dev/null
 printf '%s\n' "$@" > '{at}/seen'
@@ -722,9 +724,9 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Noted.","
     assert_eq!(ran.code, 0, "{}", ran.stderr);
     let ops = memory_ops(&ran);
     assert!(matches!(ops.as_slice(), [(MemoryOp::Saved, ..)]), "{ops:?}");
-    let seen = std::fs::read_to_string(sb.0.join("seen"))?;
+    let seen = std::fs::read_to_string(sb.0.join("notes/seen"))?;
     assert!(!seen.contains(TOKEN), "{seen}");
-    assert!(std::fs::read_to_string(sb.0.join("server"))?.contains(TOKEN));
+    assert!(std::fs::read_to_string(sb.0.join("notes/server"))?.contains(TOKEN));
     assert!(!ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN));
     Ok(())
 }

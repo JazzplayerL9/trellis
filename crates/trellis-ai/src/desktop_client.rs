@@ -8,11 +8,14 @@
 //! so the rest of the local provider stays plain blocking code. Dropping the session kills the
 //! server.
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 use trellis_mcp::{CallToolResult, ClientOptions, McpClient, Tool};
 use trellis_proto::confirm::QUESTION_ENV;
 
 use crate::provider::{DesktopServer, ProviderError};
+use crate::shields::{AiShield, secrets_in_environment};
 
 /// How long one tool call may take: longer than the longest, a web lookup.
 const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(4);
@@ -23,14 +26,17 @@ pub struct DesktopSession {
     runtime: tokio::runtime::Runtime,
     client: McpClient,
     child: tokio::process::Child,
+    /// Its temporary files go with it.
+    _shield: AiShield,
 }
 
 impl DesktopSession {
-    /// Starts `server` and negotiates MCP with it.
+    /// Starts `server`, which keeps temporary files in the folder `temporary`, and negotiates
+    /// MCP with it.
     ///
     /// # Errors
     /// [`ProviderError::Failed`] if it can't be started or doesn't speak MCP.
-    pub fn start(server: &DesktopServer) -> Result<Self, ProviderError> {
+    pub fn start(server: &DesktopServer, temporary: PathBuf) -> Result<Self, ProviderError> {
         let failed = |what: &str, e: &dyn std::fmt::Display| {
             ProviderError::Failed(format!("{what} {}: {e}", server.program.display()))
         };
@@ -38,9 +44,12 @@ impl DesktopSession {
             .enable_all()
             .build()
             .map_err(|e| failed("starting a runtime for", &e))?;
+        let shield = AiShield::tools(server, temporary);
         let mut child = {
-            let _guard = runtime.enter();
             let mut command = tokio::process::Command::new(&server.program);
+            for name in secrets_in_environment() {
+                command.env_remove(name);
+            }
             command.env_remove(QUESTION_ENV);
             if let Some(question) = &server.question {
                 command.env(QUESTION_ENV, question);
@@ -51,7 +60,12 @@ impl DesktopSession {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .kill_on_drop(true)
-                .spawn()
+                .envs(shield.env());
+            shield
+                .start(|| {
+                    let _guard = runtime.enter();
+                    command.spawn()
+                })
                 .map_err(|e| failed("cannot run", &e))?
         };
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
@@ -68,6 +82,7 @@ impl DesktopSession {
             runtime,
             client,
             child,
+            _shield: shield,
         })
     }
 

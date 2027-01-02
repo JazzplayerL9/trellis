@@ -4015,6 +4015,7 @@ dependencies = [
  "trellis-comp",
  "trellis-mcp",
  "trellis-proto",
+ "trellis-sandbox",
  "trellis-shot",
  "trellis-speak",
  "trellis-supervisor",

@@ -49,6 +49,7 @@ pub mod provider;
 pub mod run;
 pub mod search_worker;
 pub mod settings;
+pub mod shields;
 pub mod terminal;
 pub mod watch;
 pub mod web_tool;
