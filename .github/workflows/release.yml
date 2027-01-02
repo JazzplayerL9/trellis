@@ -19,6 +19,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
+# OpenSSL is only for a build script, which downloads ONNX Runtime; no program links to it.
 jobs:
   version:
     runs-on: ubuntu-24.04
@@ -62,7 +63,8 @@ jobs:
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates curl dpkg-dev git pkg-config \
             libwayland-dev libinput-dev libxkbcommon-dev libdrm-dev libgbm-dev libseat-dev \
-            libudev-dev libsqlite3-dev libpam0g-dev libdbus-1-dev libegl-dev libgles-dev
+            libudev-dev libsqlite3-dev libpam0g-dev libdbus-1-dev libegl-dev libgles-dev \
+            libssl-dev
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked --workspace
@@ -90,7 +92,8 @@ jobs:
           crb enable
           dnf -y install gcc gcc-c++ git pkgconf-pkg-config rpm-build systemd-rpm-macros \
             wayland-devel libinput-devel libxkbcommon-devel libdrm-devel mesa-libgbm-devel \
-            libseat-devel systemd-devel sqlite-devel pam-devel dbus-devel libglvnd-devel
+            libseat-devel systemd-devel sqlite-devel pam-devel dbus-devel libglvnd-devel \
+            openssl-devel
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked --workspace
