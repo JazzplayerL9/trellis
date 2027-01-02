@@ -29,6 +29,8 @@
 
 use trellis_proto::{LayoutId, Rect};
 
+pub mod edit;
+
 use super::{in_place_of_gone, tree};
 use crate::geometry::{Axis, stack_tiles};
 use crate::registry::Layout;
@@ -168,6 +170,18 @@ impl Zones {
             areas: zones,
             overlap,
         })
+    }
+
+    /// The zones, in the order windows take them.
+    #[must_use]
+    pub fn zones(&self) -> &[Zone] {
+        &self.areas
+    }
+
+    /// What the menu calls it.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     fn places(&self, input: &Input<'_>) -> Places {

@@ -39,6 +39,7 @@
 //! - [`power_menu`]: the power button's menu (`--power-menu`), started by `trellis-comp`.
 //! - [`clipboard_list`]: what was copied before (`--clipboard`, `Super+V`), started by `trellis-comp`.
 //! - [`key_sheet`]: the list of keyboard shortcuts (`--keys`, `Super+S`), started by `trellis-comp`.
+//! - [`overlay_window`]: the window of such a program, without what it shows.
 //! - [`widgets`]: desktop widgets (`--widgets`), a resident process that runs sandboxed scripts
 //!   and draws them on the desktop.
 
@@ -57,6 +58,7 @@ pub mod night_light;
 pub mod note_popup;
 pub mod notify;
 pub mod osd;
+pub mod overlay_window;
 mod paste;
 pub mod power_menu;
 pub mod seen;
