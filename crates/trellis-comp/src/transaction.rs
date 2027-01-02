@@ -155,6 +155,8 @@ pub struct LayoutTransactions<S> {
     shown: HashMap<u64, Placed>,
     pending: Option<Pending<S>>,
     timeout: Duration,
+    /// Somebody new has not drawn yet; see [`Self::hold`].
+    held: bool,
     /// Privacy Blackout state at the last [`Self::observe_blackout`].
     blackout_seen: bool,
 }
@@ -186,7 +188,20 @@ impl<S> LayoutTransactions<S> {
             shown: HashMap::new(),
             pending: None,
             timeout,
+            held: false,
             blackout_seen: false,
+        }
+    }
+
+    /// While `held`, a window that has not drawn is new to the layout, and the others have not been
+    /// told of it: nothing becomes due, and what the others draw is seen. Their time to answer
+    /// begins when that ends.
+    pub fn hold(&mut self, now: Instant, held: bool) {
+        if std::mem::replace(&mut self.held, held)
+            && !held
+            && let Some(pending) = &mut self.pending
+        {
+            pending.deadline = now.checked_add(self.timeout).unwrap_or(now);
         }
     }
 
@@ -215,8 +230,16 @@ impl<S> LayoutTransactions<S> {
         self.pending.is_some()
     }
 
-    /// `true` if `id` is drawn from its saved state, so its new buffers must be kept aside
-    /// (the frontend saves the buffer it had when the transaction started).
+    /// `true` if the new buffers of `id` must be kept aside (the frontend saves the one it had
+    /// when the transaction started).
+    #[must_use]
+    pub fn keeps_old_buffers(&self, id: u64) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.members.contains(&id) && (!self.held || p.waiting.contains_key(&id)))
+    }
+
+    /// `true` if `id` is drawn where it was.
     #[must_use]
     pub fn is_member(&self, id: u64) -> bool {
         self.pending
@@ -402,7 +425,7 @@ impl<S> LayoutTransactions<S> {
     pub fn due(&self, now: Instant) -> bool {
         self.pending
             .as_ref()
-            .is_some_and(|p| p.waiting.is_empty() || now >= p.deadline)
+            .is_some_and(|p| !self.held && (p.waiting.is_empty() || now >= p.deadline))
     }
 
     /// Shows the pending layout now and returns the closed windows' last frames for the

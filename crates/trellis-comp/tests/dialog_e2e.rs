@@ -412,7 +412,7 @@ fn a_new_window_moves_its_neighbour_when_it_draws() -> TestResult {
     let size = desk.last_told(2).ok_or("it is told its size at once")?;
     let told = desk.last_told(1);
     // On a machine too busy to get here in time the wait is over, rightly.
-    if started.elapsed() < Duration::from_millis(80) {
+    if started.elapsed() < Duration::from_millis(900) {
         assert_eq!(told, Some(whole), "nothing to see yet");
     }
     desk.draw(&second, size)?;
@@ -422,12 +422,12 @@ fn a_new_window_moves_its_neighbour_when_it_draws() -> TestResult {
 }
 
 #[test]
-fn a_window_slow_to_draw_is_waited_for_only_briefly() -> TestResult {
+fn a_window_that_does_not_draw_is_waited_for_a_second() -> TestResult {
     let mut desk = Desk::start("slow", TrellisConfig::default())?;
     let (_main, _) = desk.main_window()?;
     let whole = desk.last_told(1).ok_or("not configured")?;
     let _slow = desk.open("slow", None)?;
-    std::thread::sleep(Duration::from_millis(250));
+    std::thread::sleep(Duration::from_millis(1100));
     desk.sync()?;
     let beside = desk.last_told(1).ok_or("not configured")?;
     assert!(beside.0 < whole.0, "{beside:?}");

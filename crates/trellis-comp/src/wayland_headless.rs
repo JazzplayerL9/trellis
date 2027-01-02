@@ -1512,6 +1512,7 @@ impl HeadlessWaylandState {
     /// [`crate::transaction`]): resized tiled windows keep being drawn at their previous
     /// geometry until they answer these configures or the transaction times out.
     pub(crate) fn push_all_toplevel_configures(&mut self) {
+        self.settle_newcomers();
         let wm = self.core.export_wm_state();
         let mut waits: HashMap<u64, ReadyWhen> = HashMap::new();
         for tracked in self.toplevels.values() {

@@ -19,7 +19,7 @@
 
 mod scene_support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use scene_support::{
     BLUE, GREEN, RED, Scene, TestResult, YELLOW, check, expect_absent, expect_fill,
@@ -355,6 +355,64 @@ fn floating_note_never_starts_a_transaction() -> TestResult {
         "closing a floating window started a transaction",
     )?;
     expect_absent(&scene.frame()?, BLUE, "the closed note")?;
+    Ok(())
+}
+
+/// On a busy computer `wl-paste` needs a while. Its window never draws, so the others are not told
+/// another size and do not move, in any layout, and what they draw meanwhile is seen.
+#[test]
+fn a_slow_window_that_never_draws_moves_nobody() -> TestResult {
+    for layout in ["tile", "tree", "monocle"] {
+        let mut scene = Scene::start("slow-paste", still())?;
+        let id = trellis_proto::LayoutId::parse(layout)?;
+        let view = scene.server()?.state().core.output_view(None);
+        let (output, tags) = view.ok_or("no screen")?;
+        let set = scene
+            .server()?
+            .state_mut()
+            .core
+            .set_layout_of(&output, tags, id);
+        check(set, layout)?;
+        let editor = scene.open("editor")?;
+        scene.answer(&editor, RED)?;
+        let place = scene.geometry("editor")?;
+        let told = |scene: &Scene| scene.client.configures.get(&editor.tag).map(Vec::len);
+        let before = told(&scene);
+
+        let paste = scene.open("wl-paste")?;
+        let end = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < end {
+            scene.roundtrip()?;
+            expect_fill(&scene.frame()?, place, RED, layout)?;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (_, width, height) = scene.latest_configure(&editor)?;
+        scene.draw(&editor, (width, height), GREEN)?;
+        expect_fill(&scene.frame()?, place, GREEN, "drawn while it waits")?;
+        scene.close(&paste)?;
+        scene.roundtrip()?;
+        expect_fill(&scene.frame()?, place, GREEN, "after the paste")?;
+        check(!scene.pending()?, "nothing is left to wait for")?;
+        check(
+            told(&scene) == before,
+            format!("{layout}: told another size"),
+        )?;
+
+        // One that draws late comes in with the others, in one frame.
+        let viewer = scene.open("viewer")?;
+        std::thread::sleep(Duration::from_millis(300));
+        scene.roundtrip()?;
+        expect_fill(&scene.frame()?, place, GREEN, "before it draws")?;
+        scene.answer(&viewer, BLUE)?;
+        if layout != "monocle" {
+            check(scene.pending()?, "the editor has its time")?;
+            expect_fill(&scene.frame()?, place, GREEN, "before the editor answers")?;
+            scene.answer(&editor, YELLOW)?;
+            expect_fill(&scene.frame()?, scene.geometry("editor")?, YELLOW, layout)?;
+        }
+        check(!scene.pending()?, "both answered")?;
+        expect_fill(&scene.frame()?, scene.geometry("viewer")?, BLUE, layout)?;
+    }
     Ok(())
 }
 
