@@ -141,6 +141,7 @@ use crate::reload::{
 use crate::screensaver_bus::ScreenSaverBus;
 use crate::scroll::Scroll;
 use crate::tags::TagMask;
+use crate::tracked::Tracked;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets, WindowSpot};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
@@ -161,6 +162,7 @@ pub use chat_panel::PointerLoss;
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 
 mod bar_request;
+mod bar_state;
 mod command_terminal;
 mod content;
 mod crash_guard;
@@ -392,7 +394,7 @@ struct TrackedToplevel {
 /// Smithay compositor state bridging real Wayland protocol handlers onto [`CompositorCore`].
 pub struct HeadlessWaylandState {
     /// Pure-Rust `dwl` tiling core.
-    pub core: CompositorCore,
+    pub core: Tracked<CompositorCore>,
     display_handle: DisplayHandle,
     widget_program: private_windows::WidgetProgram,
     compositor_state: CompositorState,
@@ -581,7 +583,7 @@ impl HeadlessWaylandState {
         Ok(Self {
             shortcuts: key_sheet::Shortcuts::of(&core),
             keyboard_layout: keyboard_layout::KeyboardLayout::default(),
-            core,
+            core: Tracked::new(core),
             display_handle: dh.clone(),
             widget_program: private_windows::widget_program(),
             compositor_state,
@@ -3030,6 +3032,8 @@ pub struct HeadlessWaylandServer {
     display: Display<HeadlessWaylandState>,
     /// What the parts of one round of the loop take.
     pub(crate) laps: Laps,
+    /// What the bar was told last.
+    said: Option<bar_state::Said>,
     state: HeadlessWaylandState,
     listener: UnixListener,
     socket_name: String,
@@ -3238,6 +3242,7 @@ impl HeadlessWaylandServer {
             power_press: power_press::ButtonLink::default(),
             locked_hint: None,
             laps: Laps::default(),
+            said: None,
         })
     }
 
@@ -3396,14 +3401,18 @@ impl HeadlessWaylandServer {
     pub fn wm_state(&self) -> WmState {
         let mut wm = self.state.core.export_wm_state();
         for window in wm.windows.iter_mut().chain(&mut wm.hidden_tabs) {
-            window.pid = self
-                .client_pid_for_window(window.id)
-                .and_then(|pid| u32::try_from(pid).ok())
-                .filter(|pid| *pid > 0);
+            window.pid = self.pid_to_show(window.id);
         }
         wm.layout_keys = self.layout_keys();
         wm.scene_quiet = self.state.scene_windows.quiet;
         wm
+    }
+
+    /// The process of window `id`, if it is known.
+    fn pid_to_show(&self, id: u64) -> Option<u32> {
+        self.client_pid_for_window(id)
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid > 0)
     }
 
     /// [`Self::wm_state`] for the bar: a tiled window that has not drawn yet is not named as the
@@ -4637,13 +4646,9 @@ impl HeadlessWaylandServer {
         Ok(())
     }
 
-    /// Accepts any pending Wayland client connections, dispatches incoming Wayland protocol
-    /// requests, and flushes outgoing events back to clients.
-    ///
-    /// # Errors
-    /// Returns [`HeadlessError::Io`] if Wayland socket dispatch or flush fails.
-    pub fn pump_once(&mut self) -> Result<(), HeadlessError> {
-        // Reap any exited child processes (`foot`, `trellis-launcher`) so they never linger as zombies.
+    /// Ends with each child that has exited (`foot`, `trellis-launcher`), so that none stays as a
+    /// zombie. Returns their process ids.
+    fn reap_children(&mut self) -> Vec<u32> {
         let mut exited = Vec::new();
         self.spawned_children.retain_mut(|child| {
             let alive = matches!(child.try_wait(), Ok(None));
@@ -4652,6 +4657,16 @@ impl HeadlessWaylandServer {
             }
             alive
         });
+        exited
+    }
+
+    /// Accepts any pending Wayland client connections, dispatches incoming Wayland protocol
+    /// requests, and flushes outgoing events back to clients.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if Wayland socket dispatch or flush fails.
+    pub fn pump_once(&mut self) -> Result<(), HeadlessError> {
+        let exited = self.reap_children();
         self.track_launched_terminals();
         // A terminal that exited (window closed, shell exited) ends its shpool session, just
         // like closing a normal terminal. A reload never gets here: the compositor exits first.
@@ -4747,6 +4762,7 @@ impl HeadlessWaylandServer {
         if self.capture_rendering == CaptureRendering::Cpu {
             self.state.fulfill_pending_captures_cpu();
         }
+        self.check_bar_state();
         self.display.flush_clients()?;
         Ok(())
     }

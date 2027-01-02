@@ -409,7 +409,7 @@ impl DrmRuntime {
         self.server.laps.lap("X11 programs");
         // Publish every tick, not only on redraw: a privacy change that couldn't be queued
         // last time keeps the fast tick and is retried within 16 ms.
-        let wm = self.server.wm_state_for_bar();
+        let wm = self.server.bar_state();
         let privacy = self.server.state().core.privacy_gate().state();
         self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
         self.server.laps.lap("telling the bar");
@@ -704,7 +704,7 @@ impl DrmRuntime {
             return;
         }
         let privacy = self.server.state().core.privacy_gate().state();
-        let wm = self.server.wm_state_for_bar();
+        let wm = self.server.bar_state();
         self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
         // Animations are drawn for the moment of this frame, not of the last pump.
         self.server.state_mut().tick_look();

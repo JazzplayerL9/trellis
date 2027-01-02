@@ -209,7 +209,7 @@ impl HeadlessWaylandServer {
         }
     }
 
-    const fn clipboard_list_must_not_show(&self) -> bool {
+    fn clipboard_list_must_not_show(&self) -> bool {
         self.state.is_session_locked()
             || self.state.screens_dark()
             || self.spawns_frozen

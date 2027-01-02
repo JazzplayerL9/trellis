@@ -36,7 +36,7 @@ use trellis_proto::{
 pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
 
 enum BridgeMsg {
-    Wm(WmState),
+    Wm(Arc<WmState>),
     Privacy(PrivacyState),
     Answer(u64, ActionResult),
 }
@@ -48,7 +48,7 @@ const MAX_WAITING_ACTIONS: usize = 16;
 /// Non-blocking handle used by `trellis-comp` to stream live state into `trellis-supervisor`.
 pub struct SupervisorBridge {
     tx: SyncSender<BridgeMsg>,
-    last_wm: Option<WmState>,
+    last_wm: Option<Arc<WmState>>,
     last_privacy: Option<PrivacyState>,
     actions: Receiver<(Instant, SupervisorEvent)>,
 }
@@ -124,7 +124,7 @@ impl SupervisorBridge {
     ///
     /// Returns `false` if a change could not be queued (the queue is full): the caller must
     /// call again soon, so that a privacy change is never left unsent.
-    pub fn publish_if_changed(&mut self, wm: &WmState, privacy: &PrivacyState) -> bool {
+    pub fn publish_if_changed(&mut self, wm: &Arc<WmState>, privacy: &PrivacyState) -> bool {
         // Privacy first, so a blackout is never queued behind a window-title update. If the
         // privacy change could not be queued (queue full), hold window state back too: it is
         // retried next frame together with privacy, never ahead of it.
@@ -134,11 +134,12 @@ impl SupervisorBridge {
             }
             self.last_privacy = Some(privacy.clone());
         }
-        if self.last_wm.as_ref() != Some(wm) {
-            if !enqueue_nonblocking(&self.tx, BridgeMsg::Wm(wm.clone())) {
+        let told = self.last_wm.as_ref();
+        if !told.is_some_and(|told| Arc::ptr_eq(told, wm) || told == wm) {
+            if !enqueue_nonblocking(&self.tx, BridgeMsg::Wm(Arc::clone(wm))) {
                 return false;
             }
-            self.last_wm = Some(wm.clone());
+            self.last_wm = Some(Arc::clone(wm));
         }
         true
     }
@@ -219,7 +220,7 @@ fn send_request(stream: &mut Option<UnixStream>, req: &IpcRequest) {
 
 fn run_bridge_loop(socket_path: &PathBuf, rx: &Receiver<BridgeMsg>, actions: &ActionInbox) {
     let mut stream: Option<UnixStream> = None;
-    let mut latest_wm: Option<WmState> = None;
+    let mut latest_wm: Option<Arc<WmState>> = None;
     let mut latest_privacy: Option<PrivacyState> = None;
 
     loop {
@@ -271,7 +272,7 @@ fn run_bridge_loop(socket_path: &PathBuf, rx: &Receiver<BridgeMsg>, actions: &Ac
                 send_request(&mut stream, &IpcRequest::SetPrivacyState(p.clone()));
             }
             if let Some(ref wm) = latest_wm {
-                send_request(&mut stream, &IpcRequest::PublishWmState(wm.clone()));
+                send_request(&mut stream, &IpcRequest::PublishWmState(WmState::clone(wm)));
             }
         }
         // Answers go last, so whoever asked finds the new state in the next snapshot.
@@ -402,7 +403,7 @@ mod tests {
             last_privacy: None,
             actions,
         };
-        let (wm, privacy) = (WmState::default(), PrivacyState::default());
+        let (wm, privacy) = (Arc::new(WmState::default()), PrivacyState::default());
         // Room for one message: privacy goes first, the window state has to wait.
         assert!(!bridge.publish_if_changed(&wm, &privacy));
         assert!(matches!(rx.try_recv(), Ok(BridgeMsg::Privacy(_))));

@@ -234,7 +234,7 @@ impl ActionServer {
             tracing::warn!(error = %err, "flushing clients after an AI action failed");
         }
         let privacy = server.state().core.privacy_gate().state();
-        bridge.publish_if_changed(&server.wm_state_for_bar(), &privacy);
+        bridge.publish_if_changed(&server.bar_state(), &privacy);
         for (id, result) in answers {
             bridge.answer(id, result);
         }
