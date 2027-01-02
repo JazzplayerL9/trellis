@@ -912,6 +912,7 @@ open = [
 | :-- | :-- |
 | `trellis-scene` | Lists the scenes, and says which file has a mistake. |
 | `trellis-scene start 3d-printing` | Starts one. |
+| `trellis-scene save --ask` | Asks for the name in the launcher's menu (`bemenu`), and says in a notification what was saved. |
 | `trellis-scene end` | Puts back the settings of the scene that is on. Its windows stay open. |
 | `trellis-scene save 3D printing` | Makes one of what is open now: the programs on each workspace, the folders of the terminals, the layouts, the masters, the groups, the order and sizes of the tiles and the shape of a tree. Not what runs in a terminal. |
 | `trellis-scene save --replace 3D printing` | The same, over the scene of that name. The old file is kept as `3d-printing.toml.old`, earlier ones as `3d-printing.toml.old.1` and so on. |
@@ -922,7 +923,8 @@ A file that you opened from a program's own menu cannot be seen from outside. Ad
 `trellis-scene add`. Files outside the project are left
 out, and no command line is ever saved.
 
-The launcher (`Super+R`) lists them too, as "Scene: 3D printing". A scene can have a shortcut, by the
+The launcher (`Super+R`) lists them too, as "Scene: 3D printing". "Save as a scene" there asks for a name
+and saves what is open; if there is a scene with that name, it asks before it replaces it. A scene can have a shortcut, by the
 name of its file, in `trellis.toml`:
 
 ```toml
@@ -935,8 +937,8 @@ Something is shown only if a part did not work.
 
 You can also ask the AI: "start my 3D printing scene". It needs `"launch"` in `[ai.actions]`;
 without `"move"` it leaves open windows where they are, without `"tags"` it does not switch to
-`show`, and without `"arrange"` it leaves the layouts alone. It cannot make or change scenes, and it
-cannot start one after reading from the web.
+`show`, and without `"arrange"` it leaves the layouts alone. It can save what is open as a scene, with a
+card each time (below), and it cannot start one after reading from the web.
 
 The first time, a card asks you: it lists the programs on each workspace. If you allow it, the AI may
 start that scene without asking until the scene or one of its programs changes. If you say no or do

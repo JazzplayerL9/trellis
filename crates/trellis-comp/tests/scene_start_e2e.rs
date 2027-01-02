@@ -158,7 +158,7 @@ fn check_while_on(desk: &mut Scene, scenes: &mut SceneServer, dir: &Path) -> Tes
     let runtime = desk.server()?.socket_path().parent().map(PathBuf::from);
     let runtime = runtime.ok_or("no folder")?;
     let in_menu = || {
-        let _ = trellis_comp::scenes::menu_data_dirs(&dir.join("scenes"), &runtime, None);
+        let _ = trellis_comp::scenes::menu_data_dirs(&dir.join("scenes"), &runtime, None, true);
         runtime
             .join("trellis/menu/applications/trellis-scene-END.desktop")
             .exists()
@@ -395,6 +395,10 @@ fn check_saved_for_project(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -
         "todo.md",
     ];
     check(items == expected, format!("{items:?}"))?;
+    // Saved again under its name, it stays with its project.
+    command(desk, scenes, dir, &["save", "--replace", "Lamp two"])??;
+    let again = trellis_proto::scene::load(&dir.join("scenes"), "lamp-two")?;
+    check(again.project == scene.project, format!("{again:?}"))?;
     let home = dir.join("home").to_string_lossy().into_owned();
     let whole = command(desk, scenes, dir, &["save", "--project", &home, "Home"])?;
     check(whole.is_err(), "the home folder is no project")?;

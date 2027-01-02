@@ -21,6 +21,7 @@
 //! [`REQUEST_FILE`] with a number of its own and waits for that number in [`ANSWER_FILE`].
 
 mod add;
+mod ask_name;
 mod for_ai;
 mod items;
 mod items_for_ai;
@@ -284,12 +285,18 @@ impl SceneServer {
     /// # Errors
     /// Why there is no such scene now, in words for the user.
     fn save(&self, server: &HeadlessWaylandServer, asked: &Save) -> Result<String, String> {
+        // One that is replaced stays with its project.
+        let project = asked.project.clone().or_else(|| {
+            let id = save::id_for(&asked.name).filter(|_| asked.replace)?;
+            let old = scene::load(&self.dir, &id).ok()?.project?;
+            scene::folder_path(&old, &self.home).canonicalize().ok()
+        });
         let Made {
             id,
             scene,
             problems,
             apps,
-        } = self.scene_of_open(server, &asked.name, asked.project.as_deref())?;
+        } = self.scene_of_open(server, &asked.name, project.as_deref())?;
         save::write(&self.dir, &id, &scene, asked.replace)?;
         let mut text = format!("Saved as {id}");
         for place in &scene.workspaces {
@@ -736,9 +743,10 @@ fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
     open.into_iter().map(|(_, open)| open).collect()
 }
 
-/// Writes a menu entry for each usable scene in `scenes` below `runtime` and returns the
-/// `XDG_DATA_DIRS` with which a launcher finds them, or `None` if there are none. `data_dirs` is
-/// the value so far.
+/// Writes a menu entry for each usable scene in `scenes` below `runtime`.
+///
+/// Returns the `XDG_DATA_DIRS` with which a launcher finds them, or `None` if there are none.
+/// `data_dirs` is the value so far. With `can_ask` there is one for saving a scene too.
 ///
 /// They are for Trellis's own launcher only. In the user's applications folder they would show
 /// up on other desktops, where they cannot work, and stay behind when a scene is deleted.
@@ -747,38 +755,37 @@ pub fn menu_data_dirs(
     scenes: &Path,
     runtime: &Path,
     data_dirs: Option<&OsStr>,
+    can_ask: bool,
 ) -> Option<OsString> {
     let base = runtime.join("trellis").join("menu");
     let folder = base.join("applications");
     let mut written = Vec::new();
-    for id in scene::list(scenes) {
-        let Ok(scene) = scene::load(scenes, &id) else {
-            continue;
-        };
+    let mut add = |id: &str, name: &str, command: &str| {
         // The one character with a meaning of its own in such a file.
-        let name = short(&scene.name).replace('\\', "");
+        let name = name.replace('\\', "");
         let entry = format!(
-            "[Desktop Entry]\nType=Application\nName=Scene: {name}\n\
-             Exec=trellis-scene start {id}\nIcon=preferences-desktop\n"
+            "[Desktop Entry]\nType=Application\nName={name}\n\
+             Exec=trellis-scene {command}\nIcon=preferences-desktop\n"
         );
         let file = format!("trellis-scene-{id}.desktop");
         match write_private_atomic(&folder.join(&file), entry.as_bytes()) {
             Ok(()) => written.push(OsString::from(file)),
             Err(err) => warn!(error = %err, "a scene is missing from the launcher"),
         }
+    };
+    for id in scene::list(scenes) {
+        let Ok(scene) = scene::load(scenes, &id) else {
+            continue;
+        };
+        let name = format!("Scene: {}", short(&scene.name));
+        add(&id, &name, &format!("start {id}"));
     }
+    // No scene's file is called like these: an id has no upper-case letters.
     if let Some(on) = while_on::noted(runtime) {
-        let name = short(&on.name).replace('\\', "");
-        let entry = format!(
-            "[Desktop Entry]\nType=Application\nName=End scene: {name}\n\
-             Exec=trellis-scene end\nIcon=preferences-desktop\n"
-        );
-        // No scene's file begins like this: an id has no upper-case letters.
-        let file = "trellis-scene-END.desktop";
-        match write_private_atomic(&folder.join(file), entry.as_bytes()) {
-            Ok(()) => written.push(OsString::from(file)),
-            Err(err) => warn!(error = %err, "the end of a scene is missing from the launcher"),
-        }
+        add("END", &format!("End scene: {}", short(&on.name)), "end");
+    }
+    if can_ask {
+        add("SAVE", "Save as a scene", "save --ask");
     }
     for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
         if !written.contains(&old.file_name()) {
@@ -901,7 +908,7 @@ fn take_request(runtime: &Path) -> Option<Request> {
 /// `trellis-scene --help` text.
 pub const CLI_USAGE: &str = "\
 Usage: trellis-scene [list | start NAME |
-                      save [--replace] [--project FOLDER] NAME | end |
+                      save [--replace] [--project FOLDER] NAME | save --ask | end |
                       add [--workspace N] [--with APP] NAME FILE...]
 
 Sets the desktop up for a kind of work: programs and terminals, each on its
@@ -914,6 +921,7 @@ workspace. A scene is a file, ~/.config/trellis/scenes/NAME.toml.
                layouts, masters, groups and sizes. With --replace over the one of
                that name, which is kept as NAME.toml.old. With --project for the
                project in FOLDER: also its files that programs were started with.
+  save --ask   Ask for the name in the launcher's menu (its entry: Save as a scene).
   end          Put the settings back that the scene has only while it is on. Its
                windows stay open.
   add NAME FILE...
@@ -945,6 +953,17 @@ pub fn run_cli(
                 ..Request::default()
             };
             ask(request, runtime, wait)
+        }
+        ["save", "--ask"] => {
+            let config = crate::runtime_config::default_user_config_path();
+            let config = crate::runtime_config::load_config_or_default(config.as_deref());
+            ask_name::save_asking(
+                &config,
+                scenes,
+                runtime,
+                wait,
+                ask_name::Programs::default(),
+            )
         }
         ["save", rest @ ..] => {
             let request = Request {
@@ -1053,12 +1072,12 @@ mod tests {
         let dir = ScratchDir::new("scene-menu")?;
         let (scenes, runtime) = (dir.join("scenes"), dir.join("run"));
         std::fs::create_dir_all(&scenes)?;
-        assert_eq!(menu_data_dirs(&scenes, &runtime, None), None);
+        assert_eq!(menu_data_dirs(&scenes, &runtime, None, false), None);
         let scene = "name = \"3D \\\\ printing\"\n[[workspace]]\nnumber = 1\napps = [\"a\"]\n";
         std::fs::write(scenes.join("print.toml"), scene)?;
         std::fs::write(scenes.join("broken.toml"), "x")?;
 
-        let dirs = menu_data_dirs(&scenes, &runtime, Some(OsStr::new("/a:/b")));
+        let dirs = menu_data_dirs(&scenes, &runtime, Some(OsStr::new("/a:/b")), false);
         let base = runtime.join("trellis/menu");
         let expected = format!("/a:/b:{}", base.display());
         assert_eq!(dirs, Some(OsString::from(expected)));
@@ -1073,8 +1092,13 @@ mod tests {
         assert_eq!(std::fs::read_dir(&folder)?.count(), 1);
 
         std::fs::remove_file(scenes.join("print.toml"))?;
-        assert_eq!(menu_data_dirs(&scenes, &runtime, None), None);
+        assert_eq!(menu_data_dirs(&scenes, &runtime, None, false), None);
         assert_eq!(std::fs::read_dir(&folder)?.count(), 0);
+        assert!(menu_data_dirs(&scenes, &runtime, None, true).is_some());
+        let apps = std::slice::from_ref(&folder);
+        let app = trellis_proto::desktop_apps::find_app(apps, "trellis-scene-SAVE")
+            .ok_or_else(|| io::Error::other("no entry"))?;
+        assert_eq!(app.argv, ["trellis-scene", "save", "--ask"]);
         Ok(())
     }
 

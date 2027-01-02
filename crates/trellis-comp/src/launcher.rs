@@ -164,10 +164,7 @@ pub fn plan_launcher(
     if !missing.is_empty() {
         return terminal_fallback(&tools.terminal, missing);
     }
-    let mut menu = bemenu_args(config);
-    if !(tools.knows)(BEMENU, SINGLE_INSTANCE) {
-        menu.retain(|arg| arg != SINGLE_INSTANCE);
-    }
+    let menu = known_args(config, tools.knows);
     let Some(dmenu) = dmenu_command_line(BEMENU, &menu) else {
         return terminal_fallback(&tools.terminal, Vec::new());
     };
@@ -201,6 +198,25 @@ pub fn plan_launcher(
         kind: LauncherKind::Bemenu,
         argv,
     }
+}
+
+/// [`bemenu_args`] without what the installed one does not know.
+fn known_args(config: &TrellisConfig, knows: &dyn Fn(&str, &str) -> bool) -> Vec<String> {
+    let mut menu = bemenu_args(config);
+    if !knows(BEMENU, SINGLE_INSTANCE) {
+        menu.retain(|arg| arg != SINGLE_INSTANCE);
+    }
+    menu
+}
+
+/// The arguments with which the launcher's menu asks for something else, with `prompt`.
+#[must_use]
+pub fn menu_args(config: &TrellisConfig, prompt: &str) -> Vec<String> {
+    let mut args = known_args(config, &has_option);
+    if let Some(at) = args.iter_mut().find(|arg| *arg == LAUNCHER_PROMPT) {
+        prompt.clone_into(at);
+    }
+    args
 }
 
 fn terminal_fallback(terminal: &Terminal, missing: Vec<&'static str>) -> LauncherCommand {

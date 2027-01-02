@@ -384,10 +384,7 @@ fn clicks_go_round_and_the_cup_follows() -> TestResult {
 #[test]
 fn the_moon_shows_the_night_light_and_a_click_switches_it() -> TestResult {
     let desk = Desk::start("moon", true)?;
-    // No moon while there is no screen to colour. It comes to the left of the cup.
-    desk.comp(|c| c.enable_night_light(&desk.dir, NightMeans::Gamma))?;
     let mode = |d: &Desk| d.comp(|c| c.state().night_light_mode());
-    assert_eq!(mode(&desk)?, NightMode::Off);
     let left_of_cup = |d: &Desk| -> TestResult<Vec<(u8, u8, u8)>> {
         let to = d.span.0;
         d.comp(|c| {
@@ -405,9 +402,17 @@ fn the_moon_shows_the_night_light_and_a_click_switches_it() -> TestResult {
         let ink = (accent.r(), accent.g(), accent.b());
         Ok(left_of_cup(d)?.iter().filter(|p| **p == ink).count() > 4)
     };
-    desk.comp(|c| c.handle_pointer_absolute(f64::from(desk.span.0) - 10.0, 14.0))??;
+    // No moon while there is no screen to colour. It comes to the left of the cup.
     let unlit = left_of_cup(&desk)?;
-    desk.until("the moon", |d| Ok(left_of_cup(d)? != unlit || lit(d)?))?;
+    desk.comp(|c| c.enable_night_light(&desk.dir, NightMeans::Gamma))?;
+    assert_eq!(mode(&desk)?, NightMode::Off);
+    assert!(!unlit.is_empty(), "the bar is the newest picture");
+    desk.until("the moon", |d| {
+        // It is empty while a tooltip is the newest picture.
+        let now = left_of_cup(d)?;
+        Ok(!now.is_empty() && now != unlit)
+    })?;
+    desk.comp(|c| c.handle_pointer_absolute(f64::from(desk.span.0) - 10.0, 14.0))??;
     desk.click(LEFT)?;
     desk.until("the click to switch it on", |d| {
         Ok(mode(d)? == NightMode::Schedule)

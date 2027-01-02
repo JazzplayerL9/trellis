@@ -513,7 +513,11 @@ impl super::HeadlessWaylandServer {
         let config = crate::runtime_config::default_user_config_path()?;
         let scenes = trellis_proto::scene::scenes_dir(config.parent()?);
         let now = std::env::var_os("XDG_DATA_DIRS");
-        crate::scenes::menu_data_dirs(&scenes, self.socket_path().parent()?, now.as_deref())
+        let path = std::env::var_os("PATH");
+        let can_ask =
+            trellis_proto::programs::program_on_path(crate::launcher::BEMENU, path.as_deref());
+        let runtime = self.socket_path().parent()?;
+        crate::scenes::menu_data_dirs(&scenes, runtime, now.as_deref(), can_ask)
     }
 }
 
