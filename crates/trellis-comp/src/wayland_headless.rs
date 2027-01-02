@@ -1097,16 +1097,17 @@ impl HeadlessWaylandState {
     ///
     /// Same placement rule as Smithay's desktop renderer: window position + popup offset
     /// (relative to the parent's window geometry) - the popup's own geometry origin. Behind a
-    /// fullscreen window there are none.
-    fn visible_popups(&self) -> Vec<(WlSurface, Point<i32, Logical>)> {
+    /// fullscreen window there are none. Each comes with its window.
+    fn visible_popups(&self) -> Vec<(WlSurface, Point<i32, Logical>, WindowSpot)> {
         if self.session_locked || self.toplevels.is_empty() {
             return Vec::new();
         }
         let active_tags = self.core.shown_tags();
         let cover = self.fullscreen_cover();
         let mut out = Vec::new();
+        let stacked = self.stacked(self.core.spots().collect());
         for level in [0, 1] {
-            for spot in self.core.spots() {
+            for &spot in &stacked {
                 if self.stack_level(spot, cover) != Some(level)
                     || (spot.tag_mask & active_tags) == 0
                 {
@@ -1124,7 +1125,7 @@ impl HeadlessWaylandState {
                         continue;
                     }
                     let origin = win_loc + offset - popup.geometry().loc;
-                    out.push((popup.wl_surface().clone(), origin));
+                    out.push((popup.wl_surface().clone(), origin, spot));
                 }
             }
         }
@@ -1157,7 +1158,7 @@ impl HeadlessWaylandState {
         self.visible_popups()
             .into_iter()
             .rev()
-            .find_map(|(surface, origin)| {
+            .find_map(|(surface, origin, _)| {
                 let popup = self.popups.find_popup(&surface)?;
                 let geo = popup.geometry();
                 let x0 = f64::from(origin.x.saturating_add(geo.loc.x));

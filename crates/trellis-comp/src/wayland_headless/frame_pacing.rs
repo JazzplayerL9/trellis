@@ -171,7 +171,7 @@ impl HeadlessWaylandState {
             };
             send_within(ls.wl_surface(), presented, interval);
         }
-        for (popup, _) in self.visible_popups() {
+        for (popup, ..) in self.visible_popups() {
             send(&popup, unlocked);
         }
         for lock in &self.lock_surfaces {

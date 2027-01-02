@@ -44,6 +44,7 @@ use crate::look::paint::{BorderPaint, ShadowPaint, SurfacePaint};
 use crate::look::shape::{RoundedRect, intersect, shrink};
 use crate::look::tabs::strip_over;
 use crate::look::{FrameState, WindowLook};
+use crate::workspace::WindowSpot;
 
 /// What a [`SceneNode`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,7 +307,7 @@ impl HeadlessWaylandState {
             self.window_nodes(&wm, &look, rose, &mut nodes);
         }
         self.x11_menu_nodes(&mut nodes);
-        self.popup_nodes(&look.for_popup(), &mut nodes);
+        self.popup_nodes(&wm, &look.for_popup(), &mut nodes);
         nodes.extend(layers);
         nodes
     }
@@ -806,11 +807,24 @@ impl HeadlessWaylandState {
         }
     }
 
-    /// Open menus. One whose surfaces all lie inside its window geometry draws no shadow of
+    /// How far from its place the window at `spot` is drawn now: on its way there, or not yet resized.
+    fn drawn_away_by(&self, wm: &WmState, spot: WindowSpot) -> Point<i32, Logical> {
+        let shown = wm.windows.iter().find(|w| w.id == spot.id);
+        let rect = shown.map_or(spot.geometry, |w| w.geometry);
+        let pose = self.motions.pose(spot.id, rect);
+        let at = pose.map_or_else(
+            || Point::from((f64::from(rect.x), f64::from(rect.y))),
+            |pose| Point::<f64, Logical>::from((pose.x, pose.y)),
+        );
+        at.to_i32_round() - Point::from((spot.geometry.x, spot.geometry.y))
+    }
+
+    /// Open menus, which move with their window. One whose surfaces all lie inside its window geometry draws no shadow of
     /// its own, so it gets ours and rounded corners; any other is drawn untouched.
-    fn popup_nodes<'a>(&'a self, look: &WindowLook, nodes: &mut Vec<SceneNode<'a>>) {
+    fn popup_nodes<'a>(&'a self, wm: &WmState, look: &WindowLook, nodes: &mut Vec<SceneNode<'a>>) {
         let scale = self.output_scale.max(1);
-        for (root, origin) in self.visible_popups() {
+        for (root, origin, window) in self.visible_popups() {
+            let origin = origin + self.drawn_away_by(wm, window);
             let surfaces = self.tree_surfaces(&root, origin);
             let mut node = SceneNode::bare(NodeKind::Popup, surfaces, self.output_rect_physical());
             node.private = self.is_of_private_program(&root);
