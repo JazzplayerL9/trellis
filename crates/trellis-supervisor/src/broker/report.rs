@@ -4,7 +4,6 @@
 use std::path::Path;
 use std::sync::PoisonError;
 
-use trellis_machine::processes::Identity;
 use trellis_proto::confirm::Proposal;
 use trellis_proto::system_report::{ReportKind, SystemReport};
 use trellis_proto::{
@@ -20,6 +19,9 @@ use crate::stalls::{Remembering, StallLog};
 const DECLINED: &str = "The user did not agree, so you are told nothing. Do not ask again for \
                         this question; go on without it.";
 
+const NOT_LISTED: &str = "There is no service with this number in a list you were given in this \
+                          conversation. Ask for system_report about services first.";
+
 impl SupervisorBroker {
     /// Reads about `kind` and returns the text once the user has agreed to it in the panel that
     /// shows `question`. Waits for them.
@@ -28,12 +30,13 @@ impl SupervisorBroker {
         role: ClientRole,
         question: &str,
         kind: ReportKind,
+        service: Option<usize>,
     ) -> ActionResult {
         self.may_act(role).await?;
         self.admit(None).await?;
-        let shown = self.show_report(question, kind).await;
+        let shown = self.show_report(question, kind, service).await;
         self.record_refusal(&shown);
-        let (shown, listed) = shown?;
+        let (shown, told) = shown?;
         let text = match shown {
             Shown::Allowed(report) => report.text(),
             // A blackout, a lock or a closed panel ends the wait, too.
@@ -44,8 +47,13 @@ impl SupervisorBroker {
         };
         // Time has passed since the decision or the reading.
         self.may_report().await?;
-        if kind == ReportKind::Programs {
-            self.actions.confirm().note_listed(listed);
+        let desk = self.actions.confirm();
+        match kind {
+            ReportKind::Programs => desk.note_listed(told.listed),
+            ReportKind::Services => desk.note_services(told.services),
+            // Anybody who can reach a service can have it write something down.
+            ReportKind::Log => desk.note_strangers_text()?,
+            ReportKind::Figures | ReportKind::Stalls => {}
         }
         Ok(ActionReport {
             summary: format!("{text}\n\n{}", SystemReport::NOTE),
@@ -88,24 +96,46 @@ impl SupervisorBroker {
         work(&mut self.stalls.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Also returns the processes whose numbers are in the report.
+    /// Reads about `kind`; of log, that of the service with the number `service`.
+    async fn read_about(
+        &self,
+        kind: ReportKind,
+        service: Option<usize>,
+        private: Vec<String>,
+    ) -> Result<Reading, ActionError> {
+        match kind {
+            ReportKind::Services => return Ok(self.services.failed(&private).await),
+            ReportKind::Log => {
+                let service = service.and_then(|number| self.actions.confirm().service(number));
+                let service = service
+                    .ok_or_else(|| ActionError::new(ActionErrorCode::NotFound, NOT_LISTED))?;
+                return Ok(self.services.log(&service, &private).await);
+            }
+            ReportKind::Figures | ReportKind::Programs | ReportKind::Stalls => {}
+        }
+        let stalls = self.with_stalls(|log| log.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            crate::report::read(Path::new("/proc"), kind, &private, &stalls)
+        });
+        read.await.map_err(|_| {
+            ActionError::new(ActionErrorCode::Failed, "The machine could not be read.")
+        })
+    }
+
+    /// Also returns what was read, without its lines.
     async fn show_report(
         &self,
         question: &str,
         kind: ReportKind,
-    ) -> Result<(Shown, Vec<Identity>), ActionError> {
+        service: Option<usize>,
+    ) -> Result<(Shown, Reading), ActionError> {
         // Not while an action is still under way: it would happen beside the card.
         let _turn = self.actions.take_turn().await;
         let private = self.may_report().await?;
         // Before the reading, which takes a second.
         self.actions.confirm().check_offer(question)?;
-        let stalls = self.with_stalls(|log| log.clone());
-        let read = tokio::task::spawn_blocking(move || {
-            crate::report::read(Path::new("/proc"), kind, &private, &stalls)
-        });
-        let Reading { lines, listed } = read.await.map_err(|_| {
-            ActionError::new(ActionErrorCode::Failed, "The machine could not be read.")
-        })?;
+        let mut read = self.read_about(kind, service, private).await?;
+        let lines = std::mem::take(&mut read.lines);
         // Held until the card is waiting, as for a command.
         let guard = self.inner.read().await;
         user_can_decide(&guard.privacy)?;
@@ -121,7 +151,7 @@ impl SupervisorBroker {
                 .map(Shown::Asked)
         };
         drop(guard);
-        shown.map(|shown| (shown, listed))
+        shown.map(|shown| (shown, read))
     }
 }
 

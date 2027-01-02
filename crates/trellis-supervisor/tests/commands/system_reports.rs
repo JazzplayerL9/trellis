@@ -1,6 +1,8 @@
 //! What the AI is told about the machine: only what the user has read and agreed to.
 
 use trellis_proto::system_report::{ReportKind, SystemReport};
+use trellis_supervisor::services::ServiceReader;
+use trellis_test_support::scratch::ScratchDir;
 
 use super::*;
 
@@ -10,6 +12,7 @@ fn report(question: &str, about: ReportKind) -> IpcRequest {
     IpcRequest::ReportSystem {
         question: question.to_owned(),
         about,
+        service: None,
     }
 }
 
@@ -18,6 +21,81 @@ fn shown(offer: &Offer) -> Result<&SystemReport, AnyError> {
         Proposal::SystemReport(report) => Ok(report),
         other => Err(format!("not a report: {other:?}").into()),
     }
+}
+
+const fn log(question: String, service: usize) -> IpcRequest {
+    IpcRequest::ReportSystem {
+        question,
+        about: ReportKind::Log,
+        service: Some(service),
+    }
+}
+
+/// Stand-ins for `systemctl` and `journalctl`. Real ones are never asked in a test.
+fn services(dir: &std::path::Path) -> Result<ServiceReader, AnyError> {
+    let (systemctl, journalctl) = (dir.join("systemctl"), dir.join("journalctl"));
+    let show = "#!/bin/sh\ncase \"$*\" in *--user*) exit 0;; esac\n\
+                printf 'Id=mail.service\\nResult=exit-code\\nExecMainStatus=1\\n'\n\
+                printf 'InactiveEnterTimestamp=@900\\n\\nId=keepassxc.service\\nResult=signal\\n'\n";
+    trellis_test_support::install_executable(&systemctl, show.as_bytes())?;
+    let print = "#!/bin/sh\ncase \"$*\" in *--unit=mail.service*) ;; *) exit 1;; esac\n\
+                 echo '{\"MESSAGE\":\"Cannot reach 203.0.113.9\"}'\n\
+                 echo '{\"MESSAGE\":\"password=hunter2\"}'\n";
+    trellis_test_support::install_executable(&journalctl, print.as_bytes())?;
+    Ok(ServiceReader::new(systemctl, journalctl))
+}
+
+#[tokio::test]
+async fn the_log_of_a_listed_service_is_read_and_makes_the_ai_ask_more() -> TestResult {
+    let programs = ScratchDir::new("report-services")?;
+    let reader = services(&programs)?;
+    let session = Session::start_with("report-log", SYSTEM, LONG, Instant::now, |broker| {
+        broker.with_services(reader)
+    })?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let mut panel = chat_panel(&session, ONE).await?;
+    let early = ai.result(&log(ONE.to_owned(), 1)).await?;
+    assert_eq!(
+        code(&early),
+        Some(ActionErrorCode::NotFound),
+        "not in a list"
+    );
+
+    ai.send(&report(ONE, ReportKind::Services)).await?;
+    let offer = panel.offer().await?;
+    let list = shown(&offer)?.text();
+    assert!(list.starts_with("1: mail.service: exit-code 1, "), "{list}");
+    assert!(!list.contains("keepass"), "{list}");
+    assert_eq!(offer.what.card_text().chat, None, "asked each time");
+    panel.result(&answer(&offer, true)).await??;
+    told(&mut ai).await??;
+    assert!(!session.desk.has_read_web());
+
+    for number in [0, 2, usize::MAX] {
+        let other = ai.result(&log(ONE.to_owned(), number)).await?;
+        assert_eq!(code(&other), Some(ActionErrorCode::NotFound), "{number}");
+    }
+    ai.send(&log(ONE.to_owned(), 1)).await?;
+    let offer = panel.offer().await?;
+    let lines = shown(&offer)?.text();
+    assert!(lines.contains("Cannot reach <address>"), "{lines}");
+    assert!(lines.contains("(1 left out"), "{lines}");
+    assert!(
+        !lines.contains("hunter2") && !lines.contains("203.0"),
+        "{lines}"
+    );
+    panel.result(&answer(&offer, true)).await??;
+    assert!(told(&mut ai).await??.summary.starts_with(&lines));
+    assert!(session.desk.has_read_web(), "strangers wrote in it");
+
+    in_conversation(&session.dir, 2)?;
+    let elsewhere = ai.result(&log(ONE.to_owned(), 1)).await?;
+    assert_eq!(
+        code(&elsewhere),
+        Some(ActionErrorCode::NotFound),
+        "another conversation"
+    );
+    Ok(())
 }
 
 async fn told(ai: &mut Client) -> Result<ActionResult, AnyError> {

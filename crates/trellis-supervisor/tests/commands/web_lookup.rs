@@ -111,7 +111,7 @@ fn desk(provider: &Arc<StandIn>) -> WebDesk {
 
 fn session(name: &str, allow: &str, web: WebDesk) -> Result<Session, AnyError> {
     let config = format!("[ai.actions]\nallow = [{allow}]\n{WEB}");
-    Session::start_with(name, &config, LONG, Instant::now, Some(web))
+    Session::start_with(name, &config, LONG, Instant::now, |b| b.with_web(web))
 }
 
 fn typed(question: &str, typed: &[&str]) -> IpcRequest {
@@ -409,8 +409,8 @@ const ALL: &str =
 async fn a_hostile_answer_gets_no_further_than_a_card() -> TestResult {
     let provider = Arc::new(StandIn::new(WordsKnown::Before));
     let config = format!("[ai.actions]\nallow = [{ALL}]\n{WEB}");
-    let web = Some(desk(&provider));
-    let session = Session::start_with("webhostile", &config, LONG, slowly(), web)?;
+    let web = desk(&provider);
+    let session = Session::start_with("webhostile", &config, LONG, slowly(), |b| b.with_web(web))?;
     for (folder, app) in [
         ("home/apps", "mine"),
         ("system", "real"),
@@ -454,8 +454,12 @@ async fn a_hostile_answer_gets_no_further_than_a_card() -> TestResult {
     panel.result(&answer(&offer, false)).await??;
     let about = trellis_proto::system_report::ReportKind::Figures;
     let question = ONE.to_owned();
-    ai.send(&IpcRequest::ReportSystem { question, about })
-        .await?;
+    ai.send(&IpcRequest::ReportSystem {
+        question,
+        about,
+        service: None,
+    })
+    .await?;
     let offer = panel.offer().await?;
     assert_eq!(offer.what.card_text().chat, None, "asked each time");
     panel.result(&answer(&offer, false)).await??;
@@ -520,7 +524,9 @@ impl Client {
 async fn it_stays_with_the_conversation() -> TestResult {
     let provider = Arc::new(StandIn::new(WordsKnown::Before));
     let config = format!("[ai.actions]\nallow = [{ALL}]\n{WEB}");
-    let session = Session::start_with("webcare", &config, LONG, slowly(), Some(desk(&provider)))?;
+    let session = Session::start_with("webcare", &config, LONG, slowly(), |b| {
+        b.with_web(desk(&provider))
+    })?;
     let mut comp = session.compositor().await?;
     let mut panel = session.typed_panel(ONE).await?;
     let mut ai = session.connect(ClientRole::AiActions).await?;

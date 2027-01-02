@@ -77,6 +77,7 @@ use trellis_proto::{ActionError, ActionErrorCode, SupervisorEvent};
 
 use crate::actions::ActionLog;
 use crate::consent::Consent;
+use crate::services::Service;
 
 mod web;
 
@@ -214,6 +215,8 @@ struct State {
     actions: u32,
     /// The processes the AI was last told of, and the conversation that was in.
     listed: Option<(u64, Vec<Identity>)>,
+    /// The same of services.
+    services: Option<(u64, Vec<Service>)>,
 }
 
 /// Holds what is pending; see the [module docs](self).
@@ -490,7 +493,7 @@ impl ConfirmDesk {
     /// Ends the question and forgets what was allowed for its conversation.
     pub fn end_all(&self) {
         self.forget_chat();
-        self.state().listed = None;
+        self.forget_listed();
         self.end(None);
     }
 
@@ -503,6 +506,28 @@ impl ConfirmDesk {
     pub fn note_listed(&self, listed: Vec<Identity>) {
         let conversation = self.conversation();
         self.state().listed = conversation.map(|number| (number, listed));
+    }
+
+    fn forget_listed(&self) {
+        let mut state = self.state();
+        state.listed = None;
+        state.services = None;
+    }
+
+    /// The AI is told of the failed `services` now, and of none before.
+    pub fn note_services(&self, services: Vec<Service>) {
+        let conversation = self.conversation();
+        self.state().services = conversation.map(|number| (number, services));
+    }
+
+    /// The service with this `number`, from 1, in the list the AI was told of last, in the
+    /// conversation under way.
+    #[must_use]
+    pub fn service(&self, number: usize) -> Option<Service> {
+        let conversation = self.conversation()?;
+        let told = self.state().services.clone();
+        let (_, services) = told.filter(|(told_in, _)| *told_in == conversation)?;
+        services.into_iter().nth(number.checked_sub(1)?)
     }
 
     /// Whether the AI was told of `process` last, in the conversation under way.
@@ -568,8 +593,8 @@ impl ConfirmDesk {
 
     /// Forgets which reports were allowed for the conversation.
     pub fn forget_reports(&self) {
+        self.forget_listed();
         let mut state = self.state();
-        state.listed = None;
         if let Some(chat) = state.chat.as_mut() {
             chat.reports.clear();
         }

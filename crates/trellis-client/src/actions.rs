@@ -84,13 +84,24 @@ pub async fn web_lookup(socket: &Path, question: String) -> ActionResult {
     request_for(socket, IpcRequest::WebLookup { question }, LOOKUP_TIMEOUT).await
 }
 
-/// Asks the supervisor at `socket` about the machine while answering `question`, and waits for
-/// the user to agree. The summary is the text they read. See [`trellis_proto::system_report`].
+/// Asks the supervisor at `socket` about the machine, and waits for the user to agree.
+///
+/// It is while answering `question`. The summary is the text they read. `service` is the number of
+/// a service in the last list, for its log. See [`trellis_proto::system_report`].
 ///
 /// # Errors
 /// As for [`act`], also if they did not agree.
-pub async fn system_report(socket: &Path, question: String, about: ReportKind) -> ActionResult {
-    let request = IpcRequest::ReportSystem { question, about };
+pub async fn system_report(
+    socket: &Path,
+    question: String,
+    about: ReportKind,
+    service: Option<usize>,
+) -> ActionResult {
+    let request = IpcRequest::ReportSystem {
+        question,
+        about,
+        service,
+    };
     request_for(socket, request, DECISION_TIMEOUT).await
 }
 

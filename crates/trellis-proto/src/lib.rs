@@ -107,6 +107,7 @@ pub mod programs;
 pub mod runtime_paths;
 pub mod scene;
 pub mod scene_plan;
+pub mod secrets;
 pub mod session_config;
 pub mod settings_field;
 pub mod speech;

@@ -17,11 +17,11 @@ use trellis_proto::desktop_apps::{InstalledApp, application_dirs, list_apps};
 use trellis_proto::documents::OpenRequest;
 use trellis_proto::private_windows::is_private;
 use trellis_proto::state::{OutputState, StateSnapshot, WindowSummary};
-use trellis_proto::system_report::ReportKind;
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
 use trellis_proto::{ActionError, ActionErrorCode, ActionGroup, ActionResult, DesktopAction};
 
 use crate::action_tools::EndArgs;
+use crate::action_tools::ReportArgs;
 use crate::conjure_tools;
 use crate::image::Rgba;
 use crate::mcp_server::{Desktop, ShotTarget};
@@ -222,12 +222,13 @@ impl Desktop for LiveDesktop {
         self.widget_tool(snapshot, tool, args)
     }
 
-    fn report(&mut self, about: ReportKind) -> ActionResult {
+    fn report(&mut self, what: ReportArgs) -> ActionResult {
         let question = self.question.clone().unwrap_or_default();
         self.runtime.block_on(trellis_client::system_report(
             &self.supervisor_socket,
             question,
-            about,
+            what.about,
+            what.service,
         ))
     }
 
