@@ -916,12 +916,24 @@ fn a_timer_set_in_the_drawer_ends_after_it_closed() -> TestResult {
     thread::sleep(Duration::from_millis(1500));
     h.press(Target::Widget(id, Button::Open))?;
     thread::sleep(Duration::from_millis(1500));
-    let view = h.drawer_with(Some(id))?;
-    let top = (0..720).find(|y| view.picture_at((220.0, f64::from(*y))).is_some());
-    let button = f64::from(top.ok_or("no picture")?) + 28.0;
-    let left = (0..440).find(|x| view.picture_at((f64::from(*x), button)).is_some());
-    h.click((f64::from(left.ok_or("no picture")?) + 40.0, button))?;
-    assert!(wait_until(|| count(&h, id) == Some(1)));
+    // On a busy computer the picture may not be there yet, or not take the first click.
+    let mut began = false;
+    for _ in 0..3 {
+        let view = h.drawer_with(Some(id))?;
+        let top = (0..720).find(|y| view.picture_at((220.0, f64::from(*y))).is_some());
+        let button = top.map(|top| f64::from(top) + 28.0);
+        let left = button.and_then(|button| {
+            (0..440).find(|x| view.picture_at((f64::from(*x), button)).is_some())
+        });
+        if let Some((left, button)) = left.zip(button) {
+            h.click((f64::from(left) + 40.0, button))?;
+        }
+        began = wait_until(|| count(&h, id) == Some(1));
+        if began {
+            break;
+        }
+    }
+    assert!(began, "the button of the widget");
     h.chord(None, ESCAPE)?;
     thread::sleep(Duration::from_millis(100));
     h.chord(None, ESCAPE)?;

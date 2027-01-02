@@ -5,19 +5,27 @@
 //! place of ids. Until all windows are back, a layout is asked each time with that memory and the
 //! ids there are by now: it takes those that are missing for closed windows, so the others share
 //! their room, and each one that comes finds its old place free. No layout has to know of this.
+//!
+//! A scene that starts is the same: its file has what the layout remembers, and its programs open
+//! their windows when they are ready.
 
 use std::time::{Duration, Instant};
 
 use tracing::info;
 use trellis_layout::Memory;
 
+use trellis_proto::LayoutId;
+
 use super::{CompositorCore, MemoryPlace};
 use crate::reload::SavedLayoutMemory;
+use crate::tags::TagMask;
 
 /// A window that is not back by then is not waited for.
 const WAIT: Duration = Duration::from_secs(60);
 /// More workspaces than anybody has.
 const MOST: usize = 64;
+/// A program that a scene started may take longer.
+const WAIT_FOR_SCENE: Duration = Duration::from_mins(2);
 /// All memories in a checkpoint together ([`Memory::weight`]), a few hundred windows: too large a
 /// checkpoint would be refused, and the windows are more important.
 const MOST_BYTES: usize = 6 * 1024;
@@ -31,6 +39,8 @@ const LOST: u64 = MISSING + MISSING / 2;
 pub(super) struct Expected {
     memory: Memory,
     until: Instant,
+    /// Whether the slots are those of a scene, not of the time before a reload.
+    of_scene: bool,
 }
 
 /// For the log: a tree that came back in another shape could not be explained without it. It
@@ -95,9 +105,71 @@ impl CompositorCore {
                 let place = (one.output.clone(), one.tags, one.layout);
                 let memory = one.memory.clone();
                 tell("expected", &place, &memory);
-                (place, Expected { memory, until })
+                let expected = Expected {
+                    memory,
+                    until,
+                    of_scene: false,
+                };
+                (place, expected)
             })
             .collect();
+    }
+
+    /// A scene starts on `tags` of `output`. What its layout there remembers, if the scene has
+    /// that, is `memory`, with slots for the windows: [`Self::take_scene_slot`]. Those from
+    /// [`Self::NOT_OF_SCENE`] on are of windows the scene does not have.
+    pub fn expect_scene(&mut self, output: &str, tags: TagMask, memory: Option<Memory>) {
+        for win in self.windows.values_mut() {
+            if win.output == output && win.tags == tags {
+                win.scene_slot = None;
+            }
+        }
+        let Some(layout) = self.tag_arrangement(output, tags).map(|now| now.layout) else {
+            return;
+        };
+        let place = (output.to_owned(), tags.bits(), layout);
+        self.layouts.expected.remove(&place);
+        if let Some(memory) = memory.filter(Memory::fits) {
+            tell("of a scene", &place, &memory);
+            let expected = Expected {
+                memory,
+                until: Instant::now() + WAIT_FOR_SCENE,
+                of_scene: true,
+            };
+            self.layouts.expected.insert(place, expected);
+        }
+        self.relayout_all();
+    }
+
+    /// See [`Self::expect_scene`].
+    pub const NOT_OF_SCENE: u64 = LOST;
+
+    /// Window `id` is the one that has `slot` in the scene that was started on its tags. The
+    /// scene's windows there get their order: first those with slot `master`, then by slot.
+    pub fn take_scene_slot(&mut self, id: u64, slot: usize, master: Option<usize>) {
+        let Some(win) = self.windows.get_mut(&id) else {
+            return;
+        };
+        win.scene_slot = Some(slot);
+        let (output, tags) = (win.output.clone(), win.tags);
+        let mut own: Vec<(usize, u64)> = self
+            .window_order
+            .iter()
+            .filter_map(|id| Some((*id, self.windows.get(id)?)))
+            .filter(|(_, win)| win.output == output && win.tags == tags && win.is_present())
+            .filter_map(|(id, win)| Some((win.scene_slot?, id)))
+            .collect();
+        // Two with one slot stay as they are: a splash screen and the window after it.
+        own.sort_by_key(|&(slot, _)| (Some(slot) != master, slot));
+        let order: Vec<u64> = own.into_iter().map(|(_, id)| id).collect();
+        self.reorder(&order);
+        self.relayout_all();
+    }
+
+    /// What `layout` remembers of the windows on `tags` of `output`.
+    #[must_use]
+    pub fn layout_memory(&self, output: &str, tags: TagMask, layout: LayoutId) -> Option<Memory> {
+        self.as_it_is_now(&(output.to_owned(), tags.bits(), layout))
     }
 
     /// One window takes the other's place in everything the layouts remember: the tile of a group
@@ -142,8 +214,14 @@ impl CompositorCore {
                 return slot;
             }
             let back = self.windows.values().find(|win| {
-                win.restore_slot
-                    .is_some_and(|own| u64::try_from(own) == Ok(slot))
+                let own = if expected.of_scene {
+                    // The tabs of a group have one slot; the one that is seen has the tile.
+                    let here = win.tags.bits() == place.1 && win.output == place.0;
+                    win.scene_slot.filter(|_| here && win.is_present())
+                } else {
+                    win.restore_slot
+                };
+                own.is_some_and(|own| u64::try_from(own) == Ok(slot))
             });
             back.map_or_else(|| MISSING.saturating_add(slot), |win| win.id)
         })
@@ -152,11 +230,10 @@ impl CompositorCore {
 
 #[cfg(test)]
 mod tests {
-    use trellis_proto::{LayoutId, ProtoError, Rect, TrellisConfig};
+    use trellis_proto::{ProtoError, Rect, TrellisConfig};
 
     use super::*;
     use crate::rules::WindowKind;
-    use crate::tags::TagMask;
     use crate::workspace::NewWindowSpec;
 
     fn core() -> Result<CompositorCore, ProtoError> {
@@ -239,6 +316,37 @@ mod tests {
                 let there: Vec<u64> = ids.iter().copied().filter(|id| *id != 0).collect();
                 let covered: u64 = places(&core, &there).into_iter().flatten().map(area).sum();
                 assert!(covered > 1_800_000, "{slots:?}, {slot}: {covered}");
+            }
+            assert_eq!(places(&core, &ids), before, "{slots:?}");
+            assert!(core.layouts.expected.is_empty(), "nothing to wait for");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_gives_every_window_its_place_in_whatever_order_they_come()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (before, saved) = arranged()?;
+        let memory = saved.first().map(|one| one.memory.clone());
+        for slots in [[0, 1, 2, 3], [3, 1, 0, 2], [2, 3, 1, 0]] {
+            let mut core = core()?;
+            // Two are there before it starts.
+            let mut ids = [0; 4];
+            for (at, slot) in slots.into_iter().enumerate() {
+                if at < 2
+                    && let Some(own) = ids.get_mut(slot)
+                {
+                    *own = open(&mut core, "a");
+                }
+            }
+            let (output, tags) = core.output_view(None).ok_or("no screen")?;
+            core.expect_scene(&output, tags, memory.clone());
+            for slot in slots {
+                let own = ids.get_mut(slot).ok_or("no slot")?;
+                if *own == 0 {
+                    *own = open(&mut core, "a");
+                }
+                core.take_scene_slot(*own, slot, Some(0));
             }
             assert_eq!(places(&core, &ids), before, "{slots:?}");
             assert!(core.layouts.expected.is_empty(), "nothing to wait for");

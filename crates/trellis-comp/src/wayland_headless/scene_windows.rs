@@ -71,6 +71,17 @@ pub struct ScenePlace {
     pub size: u16,
     /// Which tab it is there, with the number from `scene_group`.
     pub tab: Option<SceneTab>,
+    /// Its place among the windows of the scene there.
+    pub slot: Option<SceneSlot>,
+}
+
+/// A place in the tiling order of a scene's windows on one workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SceneSlot {
+    /// The place, from 0; see `SceneWorkspace::slot_of`.
+    pub own: usize,
+    /// The place of the one with the master area.
+    pub master: Option<usize>,
 }
 
 impl ScenePlace {
@@ -271,9 +282,21 @@ impl HeadlessWaylandState {
         })
     }
 
+    /// Puts window `id`, which is there, where the scene has it.
+    pub(crate) fn settle_at(&mut self, id: u64, place: ScenePlace, earlier: &[u64]) {
+        self.core
+            .settle_in_scene(id, place.tags, place.master, earlier);
+        if let Some(slot) = place.slot {
+            self.core.take_scene_slot(id, slot.own, slot.master);
+        }
+        if let Some(tab) = place.tab {
+            self.gather_scene_tab(id, tab);
+        }
+    }
+
     /// Puts window `id`, which is on its workspace, into one tile with the others of its group
     /// that are there.
-    pub(crate) fn gather_scene_tab(&mut self, id: u64, tab: SceneTab) {
+    fn gather_scene_tab(&mut self, id: u64, tab: SceneTab) {
         let Some(group) = self.scene_windows.groups.get_mut(tab.group) else {
             return;
         };
@@ -374,17 +397,15 @@ impl HeadlessWaylandState {
         if let Some(one) = self.scene_windows.programs.get_mut(came.program) {
             one.windows.push(id);
             one.first_window.get_or_insert_with(Instant::now);
-            let ScenePlace { tags, master, .. } = one.place;
-            self.core.set_tile_share(id, one.place.share());
+            let place = one.place;
+            let earlier = one.windows.clone();
+            self.core.set_tile_share(id, place.share());
             if came.is_users {
                 // It may be the main window after a splash screen: the master, if it comes first.
-                self.core.keep_as_master(id, master);
+                self.core.keep_as_master(id, place.master);
                 return;
             }
-            self.core.settle_in_scene(id, tags, master, &one.windows);
-            if let Some(tab) = one.place.tab {
-                self.gather_scene_tab(id, tab);
-            }
+            self.settle_at(id, place, &earlier);
         }
     }
 }
@@ -433,6 +454,7 @@ mod tests {
                 master: true,
                 size: 100,
                 tab: None,
+                slot: None,
             },
             known_as: None,
             windows: Vec::new(),

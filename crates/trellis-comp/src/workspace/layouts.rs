@@ -364,7 +364,7 @@ impl CompositorCore {
     }
 
     /// Puts the tiles `order` in this order. Windows of other workspaces stay where they are.
-    fn reorder(&mut self, order: &[u64]) {
+    pub(super) fn reorder(&mut self, order: &[u64]) {
         let tiles: BTreeSet<u64> = order.iter().copied().collect();
         let mut order = order.iter().copied();
         for own in &mut self.window_order {

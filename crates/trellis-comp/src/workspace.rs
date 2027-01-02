@@ -184,6 +184,8 @@ struct ManagedWindow {
     restore_slot: Option<usize>,
     /// Which tab of its group it was before a reload.
     restore_tab: Option<u32>,
+    /// Its place among the windows of the scene that was started on its tags.
+    scene_slot: Option<usize>,
 }
 
 impl ManagedWindow {
@@ -483,6 +485,7 @@ impl CompositorCore {
             behind_tab,
             restore_slot: None,
             restore_tab: None,
+            scene_slot: None,
         };
 
         self.windows.insert(id, win);

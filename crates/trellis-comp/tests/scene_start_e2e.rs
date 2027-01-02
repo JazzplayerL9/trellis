@@ -266,6 +266,41 @@ fn check_groups(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResul
     check(groups("tabs")? == groups("tabs-again")?, saved)
 }
 
+/// A tree comes back as the scene has it, and is saved as it is.
+fn check_tree(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
+    let memory = "{ tree = [\"columns\", 0.4, { window = 1 }, \"rows\", 0.7, { window = 2 }, \
+                  { window = 3 }] }";
+    let text = format!(
+        "name = \"Cut\"\nshow = 8\n[[workspace]]\nnumber = 8\nlayout = \"tree\"\n\
+         apps = [\"slicer\", \"web\", \"cad\"]\nmaster = \"cad\"\n\
+         order = [\"cad\", \"web\", \"slicer\"]\nmemory = {memory}\n"
+    );
+    std::fs::write(dir.join("scenes/cut.toml"), text)?;
+    for _ in 0..2 {
+        let told = command(desk, scenes, dir, &["start", "cut"])??;
+        check(!told.contains("Did not work"), told)?;
+        let (cad, web) = (desk.geometry("cad")?, desk.geometry("web")?);
+        let slicer = desk.geometry("slicer")?;
+        check(
+            cad.x < web.x && web.x == slicer.x && web.y < slicer.y,
+            format!("{cad:?} {web:?} {slicer:?}"),
+        )?;
+        check(
+            cad.width < web.width && web.height > slicer.height,
+            format!("the sizes: {cad:?} {web:?} {slicer:?}"),
+        )?;
+    }
+    command(desk, scenes, dir, &["save", "Cut", "again"])??;
+    let eighth = |id| -> Result<_, Box<dyn std::error::Error>> {
+        let scene = trellis_proto::scene::load(&dir.join("scenes"), id)?;
+        let place = scene.workspaces.into_iter().find(|place| place.number == 8);
+        let place = place.ok_or("no 8")?;
+        Ok((place.order, place.memory))
+    };
+    let (written, saved) = (eighth("cut")?, eighth("cut-again")?);
+    check(written == saved, format!("{saved:?}"))
+}
+
 /// The AI starts only what was looked at, opens no files, and names none.
 fn check_by_ai(desk: &Scene, scenes: &mut SceneServer, dir: &Path) -> TestResult {
     let plan = scenes.plan_for_ai(&TrellisConfig::default().ai.actions, "lamp")?;
@@ -471,6 +506,7 @@ fn inside() -> TestResult {
     check(starts().lines().count() == 2, starts())?;
     check_project(&mut desk, &mut scenes, &dir)?;
     check_groups(&desk, &mut scenes, &dir)?;
+    check_tree(&desk, &mut scenes, &dir)?;
     desk.close(&slicer)?;
     desk.close(&mine)?;
     Ok(())

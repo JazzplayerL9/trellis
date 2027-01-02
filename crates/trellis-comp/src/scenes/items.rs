@@ -65,12 +65,7 @@ impl SceneServer {
                 state.core.set_tile_share(window, here.share());
             }
             if told.may.move_windows {
-                state
-                    .core
-                    .settle_in_scene(window, here.tags, here.master, &[]);
-                if let Some(tab) = here.tab {
-                    state.gather_scene_tab(window, tab);
-                }
+                state.settle_at(window, here, &[]);
             }
             told.there.push(format!("{name} on {}", place.number));
         } else if state.scene_windows_to_come(&what.id, tags) > 0 {

@@ -21,6 +21,7 @@
 
 mod for_ai;
 mod items;
+mod memory;
 mod save;
 
 use std::collections::BTreeMap;
@@ -42,7 +43,9 @@ use crate::app_start::{AppStarter, NotStarted};
 use crate::open_document::handler::Handlers;
 use crate::stay_awake::{read_capped, take_capped};
 use crate::tags::TagMask;
-use crate::wayland_headless::scene_windows::{SCENE_SCOPE_PREFIX, ScenePlace, Started, Wanted};
+use crate::wayland_headless::scene_windows::{
+    SCENE_SCOPE_PREFIX, ScenePlace, SceneSlot, Started, Wanted,
+};
 use crate::wayland_headless::{HeadlessWaylandServer, HeadlessWaylandState};
 
 /// Installed applications by their ids.
@@ -246,16 +249,20 @@ impl SceneServer {
         let core = &server.state().core;
         let (output, shown) = core.output_view(None).ok_or("There is no screen.")?;
         let show = (1..=9).find(|&number| TagMask::from_tag(number) == Some(shown));
-        let arrangement_of = |tags| core.tag_arrangement(&output, tags);
         let apps = list_apps(self.starter.dirs());
         let open = open_windows(server);
+        let memory_of = |tags, layout| core.layout_memory(&output, tags, layout);
         let making = save::Making {
             apps: &apps,
             home: &home,
             project,
             can_open: &|id, path| find_app_for_file(self.starter.dirs(), id, path).is_some(),
         };
-        let (scene, problems) = save::scene_of(&asked.name, &open, show, arrangement_of, &making);
+        let now = save::Now {
+            arrangement_of: &|tags| core.tag_arrangement(&output, tags),
+            memory_of: &memory_of,
+        };
+        let (scene, problems) = save::scene_of(&asked.name, &open, show, &now, &making);
         if scene.workspaces.is_empty() {
             return Err("Nothing is open that a scene could start.".to_owned());
         }
@@ -329,6 +336,10 @@ impl SceneServer {
                     place.masters,
                 );
             }
+            if may.arrange {
+                let core = &mut server.state_mut().core;
+                core.expect_scene(&output, tags, memory::to_layout(place));
+            }
             for app in &place.apps {
                 self.app(server, app, place, tags, &mut told);
             }
@@ -381,12 +392,7 @@ impl SceneServer {
                 state.core.set_tile_share(window, here.share());
             }
             if told.may.move_windows {
-                state
-                    .core
-                    .settle_in_scene(window, here.tags, here.master, &[]);
-                if let Some(tab) = here.tab {
-                    state.gather_scene_tab(window, tab);
-                }
+                state.settle_at(window, here, &[]);
                 told.there.push(format!("{name} on {}", place.number));
             } else {
                 told.there.push(format!("{name} (not moved)"));
@@ -451,12 +457,12 @@ impl SceneServer {
         }
         if told.may.arrange {
             let core = &mut server.state_mut().core;
-            for (window, folder) in core
-                .windows_named_on(&names, tags)
-                .into_iter()
-                .zip(&place.terminals)
-            {
+            let open = core.windows_named_on(&names, tags);
+            for (index, (window, folder)) in open.into_iter().zip(&place.terminals).enumerate() {
                 core.set_tile_share(window, f32::from(place.size_of(folder)) / 100.0);
+                if let Some(slot) = slot_for(place, folder, nth_of(place, index, folder)) {
+                    core.take_scene_slot(window, slot.own, slot.master);
+                }
             }
         }
         for (index, text) in place.terminals.iter().enumerate().skip(there) {
@@ -487,8 +493,7 @@ impl SceneServer {
                     .push("no terminal program was found".to_owned());
                 return;
             };
-            let earlier = place.terminals.iter().take(index);
-            let nth = earlier.filter(|&other| other == text).count();
+            let nth = nth_of(place, index, text);
             let mut here = place_for(server.state_mut(), place, tags, (text, nth), told.may);
             here.master |= index == 0 && place.master() == Some(TERMINAL);
             let what = Wanted {
@@ -502,6 +507,22 @@ impl SceneServer {
             told.started.push(format!("a terminal on {}", place.number));
         }
     }
+}
+
+/// How many of the terminals before the one at `index` are in the same `folder`.
+fn nth_of(place: &SceneWorkspace, index: usize, folder: &str) -> usize {
+    let earlier = place.terminals.iter().take(index);
+    earlier.filter(|&other| other == folder).count()
+}
+
+/// The place in the order of `place` of the `nth` (from 0) of what is called `text`.
+fn slot_for(place: &SceneWorkspace, text: &str, nth: usize) -> Option<SceneSlot> {
+    let master = place.master().and_then(|master| {
+        let terminal = (master == TERMINAL).then(|| place.terminals.first());
+        place.slot_of(terminal.flatten().map_or(master, String::as_str), 0)
+    });
+    let own = place.slot_of(text, nth)?;
+    Some(SceneSlot { own, master })
 }
 
 /// Where the `nth` (from 0) of what is called `text` in `place` belongs.
@@ -523,6 +544,7 @@ fn place_for(
         master: with_master || place.master() == Some(text),
         size: place.size_of(text),
         tab,
+        slot: slot_for(place, text, nth).filter(|_| may.arrange),
     }
 }
 
@@ -531,6 +553,7 @@ fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
     let all = server.build_reload_checkpoint();
     // As the checkpoint counts them.
     let windows = server.state().core.windows_with_tabs();
+    let id_at = |slot: usize| windows.get(slot).copied().unwrap_or_default();
     // What a scene opened in the window at `slot`, if that is one of process `pid`.
     let by_scene = |slot: usize, pid: Option<i32>| {
         let id = *windows.get(slot)?;
@@ -555,6 +578,7 @@ fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
             floating: one.floating,
             share: one.share,
             tab: one.tab,
+            id: id_at(one.slot_index),
         };
         (one.slot_index, open)
     });
@@ -575,6 +599,7 @@ fn open_windows(server: &HeadlessWaylandServer) -> Vec<save::Open> {
             floating: one.floating,
             share: one.share,
             tab: one.tab,
+            id: id_at(one.slot_index),
         };
         (one.slot_index, open)
     });

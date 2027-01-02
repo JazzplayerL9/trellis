@@ -96,7 +96,7 @@ One list, in the order it is worked on: the [punch list](https://github.com/Jazz
 - [x] Private windows: password managers are black in every picture (`[privacy] private_windows`)
 - [x] Scenes: `~/.config/trellis/scenes/NAME.toml`, `trellis-scene start NAME`, the AI's `start_scene`
 - [x] Scenes in the launcher (`Super+R`)
-- [x] Scenes: a shortcut (`[keys.scenes]`), `trellis-scene save NAME` makes one of what is open, with sizes, tabs and the project's folder
+- [x] Scenes: a shortcut (`[keys.scenes]`), `trellis-scene save NAME` makes one of what is open, with sizes, tabs, the shape of a tree and the project's folder
 - [x] Privacy Blackout, what exists today: AI connections cut, running replies and Workshop batches stopped, screen capture and window list refused, note popup refused, automatic while locked
 - [x] Launcher (`Super+R`, bemenu), system tray, notifications, volume and brightness overlay, bar icons with tooltips, startup programs in `systemd --user` scopes with a polkit agent, `trellis-shot` screenshots
 - [x] The clipboard keeps what was copied when its program closes (`trellis-clip`; first step of the clipboard history; the findings of the first security review are fixed)
