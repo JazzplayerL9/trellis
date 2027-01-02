@@ -3577,37 +3577,42 @@ impl HeadlessWaylandServer {
             app_id.is_some_and(|app_id| saved_app_ids.contains(&app_id))
         };
 
-        let mut target_pids: Vec<i32> = Vec::new();
-        let mut sent_any = false;
-        for tracked in self.state.toplevels.values() {
-            if !matches_saved(tracked.window_id) {
-                continue;
-            }
-            tracked.surface.send_close();
-            sent_any = true;
-            if let Some(pid) = self.client_pid_for_window(tracked.window_id)
-                && pid > 0
-                && !target_pids.contains(&pid)
-            {
-                target_pids.push(pid);
-            }
-        }
-        for x11 in self.state.x11_windows.values() {
-            if let Some(wid) = x11.window_id
-                && matches_saved(wid)
-            {
-                let _ = x11.surface.close();
-                sent_any = true;
-                if let Some(pid) = self.client_pid_for_window(wid)
-                    && pid > 0
-                    && !target_pids.contains(&pid)
-                {
-                    target_pids.push(pid);
-                }
-            }
-        }
-        if !sent_any {
+        let wayland = self.state.toplevels.values().map(|t| t.window_id);
+        let x11 = self.state.x11_windows.values().filter_map(|x| x.window_id);
+        let targets: Vec<u64> = wayland
+            .chain(x11)
+            .filter(|&wid| matches_saved(wid))
+            .collect();
+        if targets.is_empty() {
             return;
+        }
+        let owners: Vec<(&str, i32)> = targets
+            .iter()
+            .filter_map(|&wid| {
+                let app_id = self.state.core.window_app_id(wid)?;
+                Some((
+                    app_id,
+                    self.client_pid_for_window(wid).filter(|pid| *pid > 0)?,
+                ))
+            })
+            .collect();
+        let whole = crate::persistence::quit_as_a_whole(&owners);
+        let mut target_pids: Vec<i32> = owners.into_iter().map(|(_, pid)| pid).collect();
+        target_pids.sort_unstable();
+        target_pids.dedup();
+        for pid in whole
+            .iter()
+            .filter_map(|&pid| rustix::process::Pid::from_raw(pid))
+        {
+            if let Err(err) = rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
+                warn!(error = %err, "could not ask a browser to quit");
+            }
+        }
+        for wid in targets {
+            let pid = self.client_pid_for_window(wid);
+            if !pid.is_some_and(|pid| whole.contains(&pid)) {
+                let _ = self.request_close(wid);
+            }
         }
         let _ = self.display.flush_clients();
 
