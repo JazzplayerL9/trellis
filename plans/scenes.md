@@ -51,5 +51,5 @@ startup on a tag, i3/sway `append_layout` (placeholders waiting for a window), t
   `/workshop` without a folder uses it.
 - `Super+N`: Enter keeps the note in `TRELLIS-NOTES.md` in the project (left out of git), Ctrl+Enter gives it
   to the worker.
-- Open: files of a scene the AI starts (security review first); adding a file to a scene by a command or in
-  a window instead of in the file.
+- Adding a file: `trellis-scene add` writes it into the file and keeps comments. Open: the same from a
+  window; files of a scene the AI starts (security review first).

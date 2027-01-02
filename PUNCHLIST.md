@@ -29,10 +29,9 @@ Running today: readings for widgets (disk room, busiest programs), password mana
 the screen, a paste marked as a password refused.
 
 - [ ] **What is left from the security review of scenes is fixed** · M · partly: the card before the AI starts a scene is on `dev`; missing: see the plan · blocks every AI item under Scenes
-- [ ] **Devices and network state**, without names and addresses, on a card · S · review · partly: failed services and their logs are on `dev`, reviewed; devices are written, on branch `zones`, review to come
-- [ ] **A check of what leaves the computer** · S · partly: written, on branch `zones`, reviewed once and corrected: a message that looks as if it had a secret in it needs a second Enter right after the warning, window titles like that are left out. Pictures and what tools return are not looked at, and it is a guess by the look of words
-- [ ] **A shield for workshop chats too** · S · review · partly: written, on branch `zones`: Claude Code is shielded, the user's own servers run outside and are reached through a relay. Missing: a try with the real CAD program
-- [ ] **`agy` writes only where it needs to** · S · review
+- [ ] **A check of what leaves the computer, the rest** · S · on `dev`, reviewed: a message that looks as if it had a secret in it needs a second Enter, window titles like that are left out. Not looked at: pictures and what tools return; and it is a guess by the look of words
+- [ ] **A try of a workshop chat with the real CAD program** · S · the shield for those chats is on `dev`, reviewed twice; only stand-ins were used so far
+- [ ] **`agy` writes only where it needs to** · S · review · needs its own folder and sign-in, so together with the next line
 - [ ] **A sign-in of its own for the AI**, so that its programs need not reach the folder of the user's own Claude or Gemini program · M · review
 - [ ] **Release of system access**: final review of all of it; afterwards a quiet mark in the bar when something needs attention, before the user asks · S · needs all of the above
 
@@ -46,8 +45,6 @@ the screen, a paste marked as a password refused.
 - [ ] **Processor use at rest is 2.4 % of one core, the goal is 2 %.** The rest is the fixed cost of each frame, so it needs fewer frames · M · [plans/loop.md](plans/loop.md)
 - [ ] **Resizing is not smooth with slow programs** (the border should follow the pointer, the picture catches up) · M · to be designed
 - [ ] **A browser started from a kept terminal could lose its sign-ins, and so could a switch to another desktop** · M · partly: terminals pass the session's environment on, and the launcher finds the password store; missing: one setting for the store, a warning when it is locked, the same for programs started by scenes and reloads · review · [plans/switching-desktops.md](plans/switching-desktops.md)
-- [ ] **Some dialogs are drawn about 20 pixels cut off at the right and bottom** · S · cause not known
-- [ ] **Menus do not follow a window while it animates; click order between floating windows of the two kinds can differ from what is drawn** · S
 - [ ] **A dark screen with stay-awake on: windows keep the keyboard focus**, so programs may think somebody is there · S · read how others do it; games and videos may pause
 - [ ] **Tests that crash on purpose leave lines in the developer's journal** · S · partly: core dumps are gone
 
@@ -63,19 +60,18 @@ and Arch (`.pkg.tar.zst`), installs each on a clean system, and publishes them. 
 ## Next, in the agreed order
 
 ### 1. Smarter layouts ([plans/layouts-with-memory.md](plans/layouts-with-memory.md))
-In `dev`: a tree layout that remembers its shape, also over a reload and in a scene, with dragging, outlines and keys.
+In `dev`: a tree layout that remembers its shape, also over a reload and in a scene, with dragging, outlines and keys;
+zones from files; layout scripts with a memory; the next workspace comes along with three fingers.
+On branch `zones`, for the next version: an editor for zones, menus that move with their window, a moon in the bar.
 
-- [ ] **Zones and layout scripts with a memory reach `dev`** · S · written, on branch `zones`: each file of zones is a layout of its own; scripts remember, resize and take commands
-- [ ] **An editor for zones** on the screen; it also lets borders between zones be dragged and respects the least size of windows · M · needs zones
-- [ ] **The picture follows the fingers** when three of them change the workspace · M · partly: they change it once they lift
+- [ ] **Small things in the editor for zones**: handles at the corners, a name for a set, dragging borders without opening it · S
 
 ### 2. Scenes, second half ([plans/scenes.md](plans/scenes.md))
-In `dev`: start by command, launcher, shortcut or the AI; save what is open; projects with files, folders, pages and notes.
+In `dev`: start by command, launcher, shortcut or the AI; save what is open; add a file by a command; one program on two workspaces; projects with files, folders, pages and notes.
 
 - [ ] **Save a scene by asking the AI, or from the launcher**; the card lists everything that will start · M · review
 - [ ] **A scene the AI starts opens its files too** · S · review
-- [ ] **Add a file to a scene by a command or from its window** · S
-- [ ] **Two windows of one program on two workspaces** · S
+- [ ] **Add a file to a scene from its window** · S · the command is there: `trellis-scene add`
 - [ ] **One question after the start: "Something new, or one you have?"**, with a search in the scene's folders · M · review
 - [ ] **New work from a template** (folder, first file, git) · M
 - [ ] **Settings while a scene is on** (stay awake, notifications off, power mode), put back when it ends; one undo for a start · M
@@ -107,7 +103,6 @@ In `dev`: a small settings window with pages for voices and look.
 
 ## Wanted, no fixed place
 
-- [ ] **Night light in the bar**: a mark that shows whether it is on, a click switches it · S
 - [ ] **A way into the list of shortcuts by mouse** · S
 - [ ] **"Always open here" and "Always float" in a window's menu** write the rule · S
 - [ ] **Screenshots of an area**, on the Print key, to a file and the clipboard · M
@@ -144,7 +139,7 @@ In `dev`: a small settings window with pages for voices and look.
 
 ## Waiting for the owner
 
-- [ ] **Try what is new on `dev` (`c7bbdea`) after the next reload:** three windows in the tree layout come back where they were; the layout menu closes with `Super` + number; the first scene the AI starts shows a card; the AI ends a program that hangs, with a card, and a second one for force; `Super+Shift+E` asks first; "why did it stutter just now?" shows a card; a fullscreen window stays so over a second reload; windows that do not come back are named; in the tree layout `Super+Ctrl+T` and `Super+Alt` + arrows; a scene saved with a tree starts with the same tree; "which services have failed?" shows a card. Then `dev` goes to `main` if it is good · S
+- [ ] **Try what is new on `dev` (`d9f2a92`) after the next reload:** three windows in the tree layout come back where they were; the layout menu closes with `Super` + number; the first scene the AI starts shows a card; the AI ends a program that hangs, with a card, and a second one for force; `Super+Shift+E` asks first; "why did it stutter just now?" shows a card; a fullscreen window stays so over a second reload; windows that do not come back are named; in the tree layout `Super+Ctrl+T` and `Super+Alt` + arrows; a scene saved with a tree starts with the same tree; "which services have failed?" shows a card. New since then: three fingers sideways bring the next workspace along; the zones layout, and `Super+Shift` + arrow into a free zone; "what is this computer made of?" shows a card; a message with something like a PIN in it stops with a warning; a workshop chat with the CAD program still works. Then `dev` goes to `main` if it is good · S
 
 Tests on hardware:
 - [ ] The shape of a tree over a reload, with several browser windows open
@@ -177,4 +172,3 @@ Decisions:
 - [ ] **A form for reports from other people**, later "Report a problem" that shows exactly what is sent · S
 - [ ] **Old work branches and folders that are merged are removed**, each looked at first · S
 - [ ] **`STATUS.md`, the roadmap and the tracker say what is true today**, and point here for what is open · S
-- [ ] **A programs' test mode that sends frame callbacks** (`--headless`) · S
