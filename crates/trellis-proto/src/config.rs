@@ -881,7 +881,7 @@ pub struct InputConfig {
     pub touchpad_natural_scroll: bool,
     /// Clickpad click method (`"default"`, `"button_areas"`, or `"clickfinger"`).
     pub touchpad_click_method: TouchpadClickMethod,
-    /// Enable 3-finger horizontal touchpad swipe for tag navigation. Not used yet.
+    /// Three fingers sideways on the touchpad go to the workspace before or after this one.
     pub three_finger_tag_swipe: bool,
     /// Automatically focus windows when the pointer enters them (sloppy focus-follows-mouse).
     pub focus_follows_mouse: bool,

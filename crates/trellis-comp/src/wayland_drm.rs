@@ -64,6 +64,7 @@ use crate::reload_guard::{ReloadGate, ReloadReply, ReloadRequest};
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::scroll::Scroll;
 use crate::supervisor_bridge::SupervisorBridge;
+use crate::touch_gesture::TouchGesture;
 use crate::wayland_headless::PointerMotion;
 use crate::wayland_headless::user_layout_folder;
 use crate::wayland_headless::{
@@ -1417,7 +1418,14 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 .server
                 .handle_pointer_axis(&Scroll::from_event(&event));
         }
-        other => state.note_other_input(&other),
+        other => match TouchGesture::from_event(&other) {
+            Some(gesture) => {
+                if matches!(state.server.handle_touch_gesture(gesture), Ok(true)) {
+                    state.mark_scene_dirty();
+                }
+            }
+            None => state.note_other_input(&other),
+        },
     }
 }
 

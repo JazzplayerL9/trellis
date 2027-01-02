@@ -146,7 +146,7 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - `on_demand` keyboard focus exists for the chat panel; other layer surfaces need checking.
 - Clients that ignore the size they are told can leave a gap in their frame.
 - One uncaught break: pending layout transactions in `frame_pacing.rs`.
-- Settings accepted without effect: `input.xkb_layout`, `input.three_finger_tag_swipe`, `tiling.focus_policy`, `tiling.warp_pointer`. `bar.enabled = false` does not hide the bar of `trellis-shell`.
+- Settings accepted without effect: `tiling.focus_policy`, `tiling.warp_pointer`. `bar.enabled = false` does not hide the bar of `trellis-shell`.
 
 **Shell**
 - Tray: no SVG icons, tooltips, menu icons or shortcuts; no `org.freedesktop` watcher name; a hung app can stall updates for up to 2 s per call; apps started before the watcher exists may be missed.

@@ -167,6 +167,7 @@ mod daylight_state;
 mod dialogs;
 mod frame_pacing;
 mod fullscreen;
+mod gestures;
 mod idle_inhibit;
 mod kept_title;
 mod key_sheet;
@@ -547,6 +548,7 @@ pub struct HeadlessWaylandState {
     _cursor_shapes: CursorShapeManagerState,
     /// Clients that hold the pointer.
     constraints: pointer_constraint::Constraints,
+    gestures: gestures::Gestures,
     /// The pointer image the client under it chose.
     client_cursor: crate::cursor::CursorShape,
     /// Day or night (see the `daylight_state` submodule).
@@ -659,6 +661,7 @@ impl HeadlessWaylandState {
             activation: activation::Activation::new(dh),
             _cursor_shapes: CursorShapeManagerState::new::<Self>(dh),
             constraints: pointer_constraint::Constraints::new(dh),
+            gestures: gestures::Gestures::new(dh),
             client_cursor: crate::cursor::CursorShape::default(),
             light: daylight_state::Light::default(),
         })

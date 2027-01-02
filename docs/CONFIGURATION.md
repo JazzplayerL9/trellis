@@ -30,7 +30,7 @@ Contents: [look](#look) · [day and night](#day-and-night) · [night light](#nig
 [AI](#ai) · [web lookups](#web-lookups) · [AI memory](#ai-memory) · [widgets](#widgets) ·
 [how the AI answers](#how-the-ai-answers) · [spoken replies](#spoken-replies) · [Workshop](#workshop) ·
 [MCP servers](#mcp-servers) · [3D printers](#3d-printers) · [dark or light programs](#dark-or-light-programs) ·
-[keys without an effect](#keys-without-an-effect) · [diagnostics](#diagnostics)
+[diagnostics](#diagnostics)
 
 ## Look
 
@@ -339,6 +339,7 @@ repeat_delay_ms = 400           # 100 to 2000
 touchpad_tap_to_click = true
 touchpad_natural_scroll = true
 touchpad_click_method = "default"   # "button_areas" or "clickfinger"
+three_finger_tag_swipe = true   # three fingers sideways change the workspace
 focus_follows_mouse = true
 power_button_menu = true        # false: the power button shuts down at once, as without Trellis
 drag_snap_px = 10               # how near a moved window sticks to an edge, 0 (never) to 100
@@ -356,6 +357,16 @@ With several layouts, name a way to switch in `xkb_options`, such as `grp:alt_sh
 Shortcuts follow the letters of the layout in use: `Super+F` is the key that types F. Digits keep their
 place in the top row. Letters that are not Latin count as those of the next layout in the list that has
 Latin ones, or else as the US letter in the same place.
+
+### Touchpad gestures
+
+Move **three fingers sideways** to go to the workspace before or after this one. It changes when you
+lift them, if they went far enough or left quickly; go back with them first and nothing happens. With
+`touchpad_natural_scroll` three fingers to the left go on to the next one, without it to the right. It
+stops at workspaces 1 and 9. `three_finger_tag_swipe = false` turns it off.
+
+All other gestures are the program's under the pointer: pinch with two fingers to zoom in a browser or
+an image viewer.
 
 ### Moving and resizing with the mouse
 
@@ -1407,14 +1418,6 @@ Trellis has no switch of its own; programs follow the desktop settings they know
 - **Qt programs** follow the look chosen in KDE's settings if its theme plugin (package
   `plasma-integration`) is installed: `trellis-session` then sets `QT_QPA_PLATFORMTHEME=kde`. A value
   that is already set stays, for example `qt6ct`.
-
-## Keys without an effect
-
-These keys are accepted, but nothing uses them:
-
-| Key | Today |
-| :-- | :-- |
-| `input.three_finger_tag_swipe` | There are no touchpad gestures. |
 
 ## Diagnostics
 
