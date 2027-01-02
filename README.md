@@ -220,7 +220,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+]` / `Super+[` | The next / previous layout of this workspace (20 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super+Shift+Space` | Float this window, or put it back into the tiling |
-| `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto |
+| `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto; in the tree layout, put it on that side of a tile |
 | `Super` + right drag | Resize a floating window at the nearest corner or side; between tiles, move the borders there |
 | `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
 | `Super+Ctrl+D` | Show the desktop: the windows step out of view, and come back at the next press. Held, each further tap of `D` goes one step on: widgets only, wallpaper only, windows again |
@@ -270,7 +270,8 @@ enabled = true                             # speak replies; choose the voice in 
 | `Ctrl+.` | Stop the reply |
 | `Ctrl+N` | New conversation, and forget the ones before |
 | `Ctrl+O` | The other conversation: go on with the old one after a break, or back to the one before |
-| `Ctrl+C` / `Ctrl+V` | Copy the newest reply / paste |
+| Drag, double or triple click | Select text, a word, a paragraph |
+| `Ctrl+C` / `Ctrl+V` | Copy what is selected, or else the newest reply / paste |
 | `Up` / `Down` | Move, or recall earlier messages |
 | `Page Up` / `Page Down` | Scroll |
 | `Escape` | Close the panel |

@@ -243,6 +243,7 @@ impl CompositorCore {
         }
         trade(&mut self.window_order, before, id);
         trade(&mut self.stacking, before, id);
+        self.trade_in_memories(before, id);
         for out in self.outputs.values_mut() {
             for remembered in out.last_focused_by_tag.values_mut() {
                 if *remembered == before {

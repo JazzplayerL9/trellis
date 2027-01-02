@@ -326,6 +326,11 @@ Hold `Super` and drag anywhere in a window.
 | Floating window | Moves it. It sticks to the edges of the screen and the bar. Let go with the pointer on the tabs of a group, it becomes one of them. | Resizes it at the nearest corner; near the middle of a side, only that side. |
 | Tiled window | Swaps it with the tile you drag it onto. With a group, once you let go; on the tabs of the group it becomes one of them, with all its own if it is a group. | Moves the borders at the nearest corner or side: that of the master area, like `Super+H` and `Super+L`, and those between the other tiles. |
 
+In the `tree` layout a dragged window moves only when you let go of it. Near an edge of another
+window it takes that half of it, in the middle the two trade places, at the edge of the screen it
+takes that half of everything, and on its own place it stays. Faint outlines show where the other
+windows go.
+
 A tiled window stays tiled. While you drag it, an outline shows the place it gets when you let
 go. A tab dragged off its strip, without `Super`, takes its window out of the group in the same
 way. In the one-window layout, and for a fullscreen window, dragging does
@@ -525,6 +530,7 @@ awake_battery_warn_pct = 15
 awake_battery_release_pct = 10  # stay-awake lets a discharging laptop sleep again
 stay_awake_default = "off"      # "idle", "sleep" or "screen"; read at login only
 mask_clipboard_after_blackout = true
+private_windows = []            # more programs that are black in every screenshot, by app_id
 # fingerprint_finger = "right-index-finger"   # for readers that check only one finger
 ```
 
@@ -555,6 +561,17 @@ A time counts on while the computer sleeps and survives `trellis-reload`. After 
 login stay-awake starts from `stay_awake_default`. Clicking the cup or picking another level in its
 menu keeps a time that is running; the keys and `trellis-awake on`, `sleep` or `screen` without `--for` end
 it. If the system refuses to block sleep, the cup shows an exclamation mark and says so.
+
+### Private windows
+
+Windows of password managers (KeePassXC, Bitwarden, 1Password, KWallet and others) and the small
+windows that ask for a passphrase are black in every picture of the screen: what the AI sees, a shared
+screen, and your own screenshots. The AI does not get their titles either. No setting turns this off;
+`private_windows` adds programs by their `app_id`.
+
+A password manager that is an extension of your browser is part of the browser's window, so it is not
+covered. The bar may show the title of the window you are using, in pictures too. A copy that a password
+manager marks as secret cannot be pasted into the chat panel.
 
 ## Low battery
 

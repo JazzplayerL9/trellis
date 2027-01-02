@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
 use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
-use trellis_rhai_host::api::state::{groups_read, publish_desktop, publish_machine, state_map};
+use trellis_rhai_host::api::state::{
+    groups_read, publish_desktop, publish_machine, state_map, without_programs,
+};
 use trellis_rhai_host::sandbox::toggled;
 use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::brief;
@@ -109,6 +111,10 @@ impl Item {
 
     fn reads_system(&self) -> bool {
         self.script.as_ref().is_ok_and(WidgetScript::reads_system)
+    }
+
+    fn reads_programs(&self) -> bool {
+        self.script.as_ref().is_ok_and(WidgetScript::reads_programs)
     }
 
     const fn paused(&self) -> bool {
@@ -399,9 +405,13 @@ impl Desk {
     }
 
     fn input(&self, item: &Item, now: Instant, wall: DateTime<Local>) -> WidgetInput {
+        let mut state = state_map(&self.values, now);
+        if !item.reads_programs() {
+            without_programs(&mut state);
+        }
         WidgetInput {
             blackout: self.snapshot.privacy.hides_content(),
-            state: state_map(&self.values, now),
+            state,
             now: wall,
             twelve_hour: is_twelve_hour_clock(&self.snapshot.config.bar.clock_format),
             storage: item.widget.storage.clone(),
@@ -518,7 +528,10 @@ impl Desk {
 
     fn sample(&mut self, now: Instant) {
         let started = Instant::now();
-        self.sampler.sample();
+        // Not for one that is off the screen: they are read from every process.
+        let programs = |item: &Item| item.reads_programs() && self.is_shown(item);
+        let programs = self.items.iter().any(programs);
+        self.sampler.sample(programs);
         self.record
             .note("reading the sensors", started.elapsed(), MAX_TURN);
         self.sampled = Some(now);
@@ -587,7 +600,16 @@ impl Desk {
                 Some(why)
             }
         };
-        // Recorded for the AI's list_widgets, on a change only.
+        // Recorded for the AI's list_widgets, on a change only. The script chooses the words, so
+        // one that knows what the user runs could tell it there.
+        let error = error.map(|why| {
+            if item.reads_programs() {
+                "It failed; why is only shown on the widget, as it reads the running programs."
+                    .to_owned()
+            } else {
+                why
+            }
+        });
         if item.widget.error != error {
             if let Err(err) = self.store.set_error(item.widget.id, error.as_deref()) {
                 tracing::warn!(error = %err, "could not record a widget's state");
@@ -625,7 +647,8 @@ impl Desk {
         };
         match result {
             Ok(storage) => {
-                if storage != item.widget.storage {
+                // The AI can read what a widget stores.
+                if storage != item.widget.storage && !item.reads_programs() {
                     if let Err(err) = self.store.set_storage(id, &storage) {
                         tracing::warn!(error = %err, "could not save a widget's state");
                     }

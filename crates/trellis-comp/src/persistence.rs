@@ -296,6 +296,30 @@ pub fn should_gracefully_close_on_reload(app_id: &str) -> bool {
     )
 }
 
+/// The programs that have to quit as a whole (`SIGTERM`) before a reload, not window by window.
+///
+/// These are browsers of the Chromium family with several windows. After a reload that closed the
+/// windows one by one, Brave opened only one of three again; told to quit, it saves all of them
+/// (tried 2027-01-01).
+///
+/// `windows` has the app id and the process of each window.
+#[must_use]
+pub fn quit_as_a_whole(windows: &[(&str, i32)]) -> Vec<i32> {
+    let mut pids: Vec<i32> = Vec::new();
+    for (app_id, pid) in windows {
+        let chromium = matches!(
+            app_id.trim().to_ascii_lowercase().as_str(),
+            "brave" | "brave-browser" | "chromium" | "google-chrome" | "google-chrome-stable"
+        );
+        let several = windows.iter().filter(|(_, own)| own == pid).count() > 1;
+        let ours = i32::try_from(std::process::id()) == Ok(*pid);
+        if chromium && several && *pid > 1 && !ours && !pids.contains(pid) {
+            pids.push(*pid);
+        }
+    }
+    pids
+}
+
 /// `true` while process `pid` still exists and is not a zombie.
 ///
 /// Used to delay relaunching an app until its pre-reload instance has fully exited.
@@ -520,6 +544,24 @@ mod tests {
         assert!(!should_gracefully_close_on_reload("org.kde.kcalc"));
         assert!(!should_gracefully_close_on_reload("org.kde.dolphin"));
         assert!(!should_gracefully_close_on_reload("foot"));
+    }
+
+    #[test]
+    fn a_browser_with_several_windows_quits_as_a_whole() {
+        let own = i32::try_from(std::process::id()).unwrap_or(0);
+        let windows = [
+            ("brave-browser", 70),
+            ("vlc", 71),
+            ("vlc", 71),
+            ("Brave-browser", 70),
+            ("chromium", 72),
+            ("google-chrome", 0),
+            ("google-chrome", 0),
+            ("chromium", own),
+            ("chromium", own),
+        ];
+        assert_eq!(quit_as_a_whole(&windows), [70]);
+        assert_eq!(quit_as_a_whole(&[]), [0_i32; 0]);
     }
 
     #[test]

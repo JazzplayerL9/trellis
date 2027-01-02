@@ -32,6 +32,7 @@ use trellis_proto::{Rect, WindowSummary, WmState};
 
 use super::behind::solid_parts;
 use super::layout_txn::{ClosingSnapshot, SnapshotContent};
+use super::private_windows::black_out;
 use super::{
     CapturedShmBuffer, DmabufSurfacePlacement, HeadlessWaylandState, PixelSource,
     build_dmabuf_placement, clipboard_list, layer_shell, shm_physical_size_from_states,
@@ -121,9 +122,12 @@ pub struct SceneNode<'a> {
     pub alpha: f32,
     /// Border on top.
     pub border: Option<BorderPaint>,
+    /// A picture of the screen shows black instead ([`trellis_proto::private_windows`]).
+    pub private: bool,
 }
 
 /// How a window is to be drawn.
+#[allow(clippy::struct_excessive_bools)] // independent facts, not a state
 struct WindowDraw {
     kind: NodeKind,
     window: Option<u64>,
@@ -137,6 +141,8 @@ struct WindowDraw {
     plain: bool,
     /// On black: it is (or was, on its way out) fullscreen.
     backing: bool,
+    /// See [`SceneNode::private`].
+    private: bool,
 }
 
 /// `rect` in physical pixels.
@@ -236,13 +242,14 @@ impl<'a> SceneNode<'a> {
             clip: RoundedRect::new(clip, 0),
             alpha: 1.0,
             border: None,
+            private: false,
         }
     }
 
     /// `true` if it is drawn although it has no surfaces.
     #[must_use]
     pub fn is_outline(&self) -> bool {
-        self.kind == NodeKind::Landing
+        self.kind == NodeKind::Landing || (self.private && self.surfaces.is_empty())
     }
 
     /// `true` if any of its surfaces is a GPU buffer.
@@ -271,9 +278,10 @@ impl HeadlessWaylandState {
         self.leaving_nodes(&wm, &look, false, &mut nodes);
         self.ghost_nodes(&wm, &look, |id| cover != Some(id), &mut nodes);
         self.window_nodes(&wm, &look, |w| !w.floating && !is_cover(w), &mut nodes);
-        let mut landing = self.landing_node(&look);
+        let mut landing = self.landing_nodes(&look);
         if !self.moves_floating() {
-            nodes.extend(landing.take());
+            nodes.extend(self.landing_nodes_of_others(&look));
+            nodes.append(&mut landing);
         }
         if cover.is_none() {
             self.leaving_nodes(&wm, &look, true, &mut nodes);
@@ -306,6 +314,8 @@ impl HeadlessWaylandState {
     /// [`Self::scene`] as screenshots, screen sharing and the AI get it: without the clipboard
     /// list, which shows a line of everything that was copied. Only the window that this
     /// compositor started for it is left out; no other program can hide something that way.
+    /// Private windows are black: that something is there is no secret, and a hole would show
+    /// what is behind it.
     #[must_use]
     pub fn capture_scene(&self) -> Vec<SceneNode<'_>> {
         let private: Vec<ObjectId> = self
@@ -321,6 +331,9 @@ impl HeadlessWaylandState {
                 .iter()
                 .any(|s| s.id.client().is_some_and(|id| private.contains(id)))
         });
+        for node in nodes.iter_mut().filter(|node| node.private) {
+            black_out(node);
+        }
         nodes
     }
 
@@ -401,12 +414,35 @@ impl HeadlessWaylandState {
             .collect()
     }
 
-    fn landing_node(&self, look: &WindowLook) -> Option<SceneNode<'_>> {
+    /// The place of a dragged window: a tint, and the outline on top of it.
+    fn landing_nodes(&self, look: &WindowLook) -> Vec<SceneNode<'_>> {
+        let Some(place) = self.landing_place() else {
+            return Vec::new();
+        };
+        let tint = self.outline_node(place, |rect, _| look.landing_tint(rect));
+        let outline = self.outline_node(place, |rect, scale| look.landing(rect, scale));
+        tint.into_iter().chain(outline).collect()
+    }
+
+    /// The same, fainter, for the tiles that make room for it.
+    fn landing_nodes_of_others(&self, look: &WindowLook) -> Vec<SceneNode<'_>> {
+        let paint = |rect, scale| look.landing_of_others(rect, scale);
+        let places = self.places_of_others().into_iter();
+        places
+            .filter_map(|place| self.outline_node(place, paint))
+            .collect()
+    }
+
+    fn outline_node(
+        &self,
+        place: Rect,
+        paint: impl Fn(Rect, u32) -> Option<BorderPaint>,
+    ) -> Option<SceneNode<'_>> {
         let scale = self.output_scale.max(1);
-        let rect = physical_rect(self.landing_place()?, scale);
+        let rect = physical_rect(place, scale);
         let mut node = SceneNode::bare(NodeKind::Landing, Vec::new(), rect);
-        node.border = look.landing(rect, scale);
-        Some(node)
+        node.border = paint(rect, scale);
+        node.border.is_some().then_some(node)
     }
 
     fn layer_nodes(&self, above: bool) -> Vec<SceneNode<'_>> {
@@ -530,6 +566,7 @@ impl HeadlessWaylandState {
                 floating: window.floating,
                 plain: self.covers_output(window.geometry),
                 backing: cover == Some(window.id),
+                private: self.is_private(&window.app_id),
             };
             let surfaces = self.window_surfaces(window.id, window.geometry);
             let node = self.window_node(look, &draw, surfaces);
@@ -559,6 +596,7 @@ impl HeadlessWaylandState {
         };
         let mut node = SceneNode::bare(NodeKind::Tabs, vec![surface], dst);
         node.alpha = alpha;
+        node.private = self.has_private_tab(draw.window?);
         Some(node)
     }
 
@@ -570,7 +608,7 @@ impl HeadlessWaylandState {
         floating: bool,
         nodes: &mut Vec<SceneNode<'a>>,
     ) {
-        let draw = |rect: Rect, pose: Pose, backing: bool| WindowDraw {
+        let draw = |rect: Rect, pose: Pose, backing: bool, private: bool| WindowDraw {
             kind: NodeKind::Leaving,
             window: None,
             rect,
@@ -579,6 +617,7 @@ impl HeadlessWaylandState {
             floating,
             plain: self.covers_output(rect),
             backing,
+            private,
         };
         for (id, rect, pose) in self.motions.leaving() {
             let Some(window) = wm.windows.iter().find(|w| w.id == id) else {
@@ -586,14 +625,19 @@ impl HeadlessWaylandState {
             };
             if window.floating == floating {
                 let surfaces = self.window_surfaces(id, rect);
-                let draw = draw(rect, pose, window.fullscreen);
+                let draw = draw(
+                    rect,
+                    pose,
+                    window.fullscreen,
+                    self.is_private(&window.app_id),
+                );
                 nodes.extend(self.window_node(look, &draw, surfaces));
             }
         }
         for (snapshot, rect, pose) in self.motions.closing() {
             if snapshot.floating == floating {
                 let surfaces = self.snapshot_surfaces(snapshot, rect);
-                let draw = draw(rect, pose, false);
+                let draw = draw(rect, pose, false, snapshot.private);
                 nodes.extend(self.window_node(look, &draw, surfaces));
             }
         }
@@ -625,6 +669,7 @@ impl HeadlessWaylandState {
                 floating: false,
                 plain: self.covers_output(ghost.rect),
                 backing: cover == Some(ghost.id),
+                private: ghost.snapshot.private,
             };
             let surfaces = self.snapshot_surfaces(&ghost.snapshot, ghost.rect);
             nodes.extend(self.window_node(look, &draw, surfaces));
@@ -716,6 +761,7 @@ impl HeadlessWaylandState {
             },
             alpha,
             border,
+            private: draw.private,
         })
     }
 
@@ -745,7 +791,9 @@ impl HeadlessWaylandState {
                 )
             };
             if !surfaces.is_empty() {
-                nodes.push(SceneNode::bare(NodeKind::X11Menu, surfaces, clip));
+                let mut node = SceneNode::bare(NodeKind::X11Menu, surfaces, clip);
+                node.private = self.has_private_x11_window();
+                nodes.push(node);
             }
         }
     }
@@ -757,6 +805,7 @@ impl HeadlessWaylandState {
         for (root, origin) in self.visible_popups() {
             let surfaces = self.tree_surfaces(&root, origin);
             let mut node = SceneNode::bare(NodeKind::Popup, surfaces, self.output_rect_physical());
+            node.private = self.is_of_private_program(&root);
             let geometry = self.popups.find_popup(&root).map(|p| p.geometry());
             let rect = geometry
                 .and_then(|geo| {

@@ -4,6 +4,44 @@ use std::time::{Duration, Instant};
 
 use crate::record::Record;
 
+/// What takes time within a part, noted where it happens. One may be within another: each counts
+/// only its own time.
+#[derive(Debug, Default)]
+pub struct Within(Vec<(&'static str, Duration)>);
+
+/// Where something within a part began.
+#[derive(Debug, Clone, Copy)]
+pub struct Began {
+    at: Instant,
+    noted: Duration,
+}
+
+impl Within {
+    fn sum(&self) -> Duration {
+        self.0.iter().map(|(_, took)| *took).sum()
+    }
+
+    /// Something begins; [`Self::end`] wants the answer.
+    #[must_use]
+    pub fn begin(&self) -> Began {
+        Began {
+            at: Instant::now(),
+            noted: self.sum(),
+        }
+    }
+
+    /// It is over and was `name`.
+    pub fn end(&mut self, name: &'static str, began: Began) {
+        let inner = self.sum().saturating_sub(began.noted);
+        let own = began.at.elapsed().saturating_sub(inner);
+        if let Some((_, took)) = self.0.iter_mut().find(|(known, _)| *known == name) {
+            *took = took.saturating_add(own);
+        } else {
+            self.0.push((name, own));
+        }
+    }
+}
+
 /// A stopwatch that is read after each part.
 #[derive(Debug, Default)]
 pub struct Laps {
@@ -25,6 +63,21 @@ impl Laps {
             self.parts.push((name, now.saturating_duration_since(last)));
         } else {
             self.last = None;
+        }
+    }
+
+    /// The part `name` is over, and what took time `within` it is a part of its own: `name` gets
+    /// the rest.
+    pub fn lap_with(&mut self, name: &'static str, within: &mut Within) {
+        let before = self.parts.len();
+        self.lap(name);
+        let inner = within.sum();
+        let noted = within.0.drain(..);
+        if self.parts.len() > before {
+            if let Some((_, took)) = self.parts.last_mut() {
+                *took = took.saturating_sub(inner);
+            }
+            self.parts.extend(noted);
         }
     }
 
@@ -68,6 +121,37 @@ mod tests {
         assert_eq!(late(&[("a", 7), ("b", 9)]), [0, 0]);
         assert_eq!(late(&[("a", 8), ("b", 9)]), [0, 1]);
         assert_eq!(late(&[("a", 20), ("b", 9)]), [1, 0]);
+    }
+
+    #[test]
+    fn what_is_within_a_part_counts_once_and_by_itself() {
+        let ms = Duration::from_millis;
+        let (mut laps, mut within) = (Laps::default(), Within::default());
+        // Outside of a round it is forgotten.
+        let began = within.begin();
+        within.end("early", began);
+        laps.lap_with("before any round", &mut within);
+        let all = Instant::now();
+        laps.start();
+        let outer = within.begin();
+        for _ in 0..2 {
+            let inner = within.begin();
+            std::thread::sleep(ms(10));
+            within.end("inner", inner);
+        }
+        std::thread::sleep(ms(5));
+        within.end("outer", outer);
+        laps.lap_with("rest", &mut within);
+        let took = |name| {
+            let found = laps.parts.iter().find(|(own, _)| *own == name);
+            found.map(|(_, took)| *took)
+        };
+        assert_eq!(laps.parts.len(), 3);
+        assert!(took("inner") >= Some(ms(20)));
+        assert!(took("outer") >= Some(ms(5)));
+        let sum: Duration = laps.parts.iter().map(|(_, took)| *took).sum();
+        assert!(sum <= all.elapsed(), "nothing counts twice");
+        assert_eq!(within.sum(), Duration::ZERO, "taken out");
     }
 
     #[test]

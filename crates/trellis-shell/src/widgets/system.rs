@@ -7,10 +7,12 @@
 //! `proc_stat(5)`, `proc_meminfo(5)`, `proc_loadavg(5)`, `proc_uptime(5)`; memory in use is
 //! `MemTotal - MemAvailable`, what `free(1)` and GNOME System Monitor report. The temperature
 //! comes from the processor's hwmon driver (`coretemp`, `k10temp`, `zenpower`, `cpu_thermal`:
-//! kernel `Documentation/hwmon`), the first being the package sensor.
+//! kernel `Documentation/hwmon`), the first being the package sensor. The disk is the one the
+//! system is on, and its free room what an ordinary user may fill (`statvfs(3)`, as `df(1)`).
 
 use std::path::{Path, PathBuf};
 
+use super::processes::Processes;
 use trellis_rhai_host::SystemReadings;
 use trellis_rhai_host::api::state::MAX_HISTORY;
 
@@ -24,6 +26,7 @@ pub struct Sampler {
     /// Busy and total processor time at the last sample, in ticks.
     cpu: (u64, u64),
     sensor: Option<PathBuf>,
+    processes: Processes,
     readings: SystemReadings,
 }
 
@@ -41,6 +44,7 @@ impl Sampler {
             root: root.to_path_buf(),
             cpu: (0, 0),
             sensor: find_sensor(&root.join("sys/class/hwmon")),
+            processes: Processes::default(),
             readings: SystemReadings::default(),
         }
     }
@@ -52,8 +56,9 @@ impl Sampler {
     }
 
     /// Takes a sample. The first one gives the processor's average since boot, so there is
-    /// always a number.
-    pub fn sample(&mut self) {
+    /// always a number. With `programs` also the busiest programs, which means reading about
+    /// every process; those take two samples.
+    pub fn sample(&mut self, programs: bool) {
         let read = |path: &str| std::fs::read_to_string(self.root.join(path)).unwrap_or_default();
         let first_number = |text: &str| text.split_whitespace().next()?.parse::<f64>().ok();
         let r = &mut self.readings;
@@ -65,12 +70,27 @@ impl Sampler {
                 r.cpu_pct = Some(percent(busy.saturating_sub(was_busy), passed));
             }
             self.cpu = (busy, total);
+            r.busy_programs = if programs {
+                self.processes.busiest(&self.root.join("proc"), passed)
+            } else {
+                self.processes.forget();
+                None
+            };
         }
         let memory = memory_kib(&read("proc/meminfo"));
-        let gib = |kib: u64| tenth(ratio(kib, 1024 * 1024));
         r.memory_pct = memory.map(|(used, total)| percent(used, total));
         r.memory_used_gb = memory.map(|(used, _)| gib(used));
         r.memory_total_gb = memory.map(|(_, total)| gib(total));
+        let disk = rustix::fs::statvfs(&self.root).ok();
+        let disk = disk.filter(|disk| disk.f_blocks > 0);
+        let blocks =
+            |disk: &rustix::fs::StatVfs, n: u64| gib(n.saturating_mul(disk.f_frsize) / 1024);
+        r.disk_free_gb = disk.as_ref().map(|disk| blocks(disk, disk.f_bavail));
+        r.disk_total_gb = disk.as_ref().map(|disk| blocks(disk, disk.f_blocks));
+        r.disk_pct = disk.as_ref().map(|disk| {
+            let used = disk.f_blocks.saturating_sub(disk.f_bfree);
+            percent(used, used.saturating_add(disk.f_bavail))
+        });
         r.load = first_number(&read("proc/loadavg"));
         // Uptimes are far below 2^53.
         #[allow(clippy::cast_possible_truncation)]
@@ -103,8 +123,13 @@ fn ratio(part: u64, whole: u64) -> f64 {
     part as f64 / whole.max(1) as f64
 }
 
-fn percent(part: u64, whole: u64) -> f64 {
+pub(super) fn percent(part: u64, whole: u64) -> f64 {
     tenth((ratio(part, whole) * 100.0).clamp(0.0, 100.0))
+}
+
+/// `kib` KiB in GiB.
+pub(super) fn gib(kib: u64) -> f64 {
+    tenth(ratio(kib, 1024 * 1024))
 }
 
 /// `value` to one decimal, so readings that barely move do not cause redraws.
@@ -188,7 +213,7 @@ mod tests {
         write("sys/class/hwmon/hwmon3/name", "coretemp\n")?;
         write("sys/class/hwmon/hwmon3/temp1_input", "61250\n")?;
         let mut sampler = Sampler::new(&root);
-        sampler.sample();
+        sampler.sample(false);
         let r = sampler.readings().clone();
         assert_eq!(r.cpu_pct, Some(20.0), "average since boot");
         assert_eq!(r.memory_pct, Some(25.0));
@@ -198,9 +223,12 @@ mod tests {
         );
         assert_eq!((r.load, r.uptime_secs), (Some(1.25), Some(7509)));
         assert_eq!(r.temperature_c, Some(61.3));
+        assert!(r.disk_free_gb <= r.disk_total_gb && r.disk_total_gb.is_some());
+        assert!(r.disk_pct.is_some_and(|pct| (0.0..=100.0).contains(&pct)));
+        assert_eq!(r.busy_programs, None, "nobody asked");
 
         write("proc/stat", "cpu  150 0 100 750 100 0 0 0 50 0\n")?;
-        sampler.sample();
+        sampler.sample(false);
         assert_eq!(
             sampler.readings().cpu_pct,
             Some(50.0),
@@ -208,13 +236,13 @@ mod tests {
         );
         assert_eq!(sampler.readings().cpu_history, [20.0, 50.0]);
         for _ in 0..100 {
-            sampler.sample();
+            sampler.sample(false);
         }
         assert_eq!(sampler.readings().memory_history.len(), MAX_HISTORY);
         std::fs::remove_dir_all(&root)?;
 
         let mut nothing = Sampler::new(&root);
-        nothing.sample();
+        nothing.sample(false);
         assert_eq!(nothing.readings(), &SystemReadings::default());
         Ok(())
     }

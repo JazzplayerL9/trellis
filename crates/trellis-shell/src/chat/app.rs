@@ -53,6 +53,7 @@ use super::quiet::Quiet;
 use super::render::{Hit, HitArea, View, render};
 use super::resident::{SPEAK_COMMAND_ENV, VoiceNews};
 use super::runner::{Run, RunMessage, ai_program, own_program};
+use super::selection::Clicks;
 use super::settings::Settings;
 use super::voice::Speaker;
 use crate::layer_shell::MAX_BUFFER_SCALE;
@@ -72,6 +73,9 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(50);
 /// Shortest time between two frames that only show more of a reply: about 15 a second, plenty
 /// for reading along. What the user does is shown at once.
 const STREAM_FRAME: Duration = Duration::from_millis(66);
+
+/// The format by which password managers mark a copy (`KeePassXC`, `KWallet`).
+const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
 
 /// Text formats offered and accepted on the clipboard, best first.
 pub(crate) const TEXT_MIMES: [&str; 4] = [
@@ -180,6 +184,9 @@ pub(super) struct App {
     /// When the last frame was drawn.
     drawn: Option<Instant>,
     areas: Vec<HitArea>,
+    /// The button went down on text and is still held.
+    selecting: bool,
+    clicks: Clicks,
     pub(super) model: ChatModel,
     view: View,
     theme: LiveTheme,
@@ -853,7 +860,10 @@ impl App {
             Command::Stop => self.click(Hit::Stop),
             Command::New => self.click(Hit::New),
             Command::Switch => self.switch_thread(),
-            Command::Copy => self.copy(None),
+            Command::Copy => match self.view.selected_text() {
+                Some(text) => self.copy_text(text, "Copied"),
+                None => self.copy(None),
+            },
             Command::Paste => self.paste(),
             Command::MemoryUndo => self.memory(vec!["undo".to_owned()], None),
             Command::Confirm => self.confirm(),
@@ -932,11 +942,29 @@ impl App {
         if let Some(hit) = super::render::hit_test(&self.areas, x * scale, y * scale) {
             self.model.clear_notice();
             self.click(hit);
+            return;
+        }
+        let at = (x * scale, y * scale);
+        if self.model.blackout() || !self.view.is_text_row(at.1) {
+            return;
+        }
+        let clicks = self.clicks.press(at, time, scale);
+        self.view.select_from(at, clicks, &self.fonts);
+        self.selecting = true;
+        self.dirty = true;
+    }
+
+    /// The pointer is at surface position `(x, y)`.
+    pub(super) fn pointer_moved(&mut self, (x, y): (f64, f64)) {
+        let scale = f64::from(self.scale);
+        if self.selecting && self.view.select_to((x * scale, y * scale), &self.fonts) {
+            self.dirty = true;
         }
     }
 
     /// The pointer button went up, wherever it is by now.
     pub(super) fn pointer_released(&mut self, time: u32) {
+        self.selecting = false;
         if let Some(down) = self.held.button.take() {
             self.talk(Talk::release(down, time));
         }
@@ -944,6 +972,7 @@ impl App {
 
     /// The pointer left while its button was down, or there is no pointer any more.
     pub(super) fn pointer_lost(&mut self) {
+        self.selecting = false;
         if self.held.button.take().is_some() {
             self.keep_talk();
         }
@@ -958,9 +987,12 @@ impl App {
     }
 
     fn copy(&mut self, id: Option<u64>) {
-        let Some(text) = self.model.reply_text(id) else {
-            return;
-        };
+        if let Some(text) = self.model.reply_text(id) {
+            self.copy_text(text, "Copied the reply");
+        }
+    }
+
+    fn copy_text(&mut self, text: String, notice: &str) {
         let (Some(manager), Some(device)) = (&self.data_devices, &self.data_device) else {
             self.model.set_notice("The clipboard is not available");
             return;
@@ -968,10 +1000,10 @@ impl App {
         let source = manager.create_copy_paste_source(&self.qh, TEXT_MIMES);
         source.set_selection(device, self.serial);
         self.copied = Some((source, text.into()));
-        self.model.set_notice("Copied the reply");
+        self.model.set_notice(notice);
     }
 
-    fn paste(&self) {
+    fn paste(&mut self) {
         let Some(offer) = self
             .data_device
             .as_ref()
@@ -979,6 +1011,12 @@ impl App {
         else {
             return;
         };
+        if offer.with_mime_types(|offered| offered.iter().any(|o| o == PASSWORD_HINT)) {
+            // What is sent to an online provider cannot be taken back.
+            self.model
+                .set_notice("Not pasted: your password manager marked it as secret");
+            return;
+        }
         let mime = offer.with_mime_types(|offered| {
             TEXT_MIMES
                 .into_iter()
@@ -1228,6 +1266,8 @@ fn connect(
         streamed: false,
         drawn: None,
         areas: Vec::new(),
+        selecting: false,
+        clicks: Clicks::default(),
         model: ChatModel::default(),
         view: View::default(),
         theme: LiveTheme::new(trellis_proto::config::ThemeConfig::default()),

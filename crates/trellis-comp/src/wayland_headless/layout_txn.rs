@@ -99,6 +99,8 @@ pub struct ClosingSnapshot {
     pub(super) surfaces: Vec<SnapshotSurface>,
     /// The window was floating, so it is drawn above tiled ones.
     pub(super) floating: bool,
+    /// No picture of the screen shows it ([`trellis_proto::private_windows`]).
+    pub(super) private: bool,
 }
 
 impl HeadlessWaylandState {
@@ -350,7 +352,9 @@ impl HeadlessWaylandState {
             return;
         };
         let shown = self.layout_txn.shown_tiled_rect(window_id).unwrap_or(rect);
+        let private = self.is_private_window(window_id);
         let mut snapshot = self.take_snapshot(root, shown);
+        snapshot.private = private;
         if snapshot.surfaces.is_empty() {
             return;
         }

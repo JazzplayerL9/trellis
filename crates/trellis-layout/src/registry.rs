@@ -41,6 +41,13 @@ pub trait Layout: Send + Sync {
         None
     }
 
+    /// Tile `at` was dragged and let go of at the point `to`: the new order and memory. `None`: the
+    /// host's default, which swaps the two tiles. Asked for every step of the drag too, to show
+    /// where the tile would land.
+    fn drop_at(&self, _input: &Input<'_>, _at: usize, _to: (i32, i32)) -> Option<Change> {
+        None
+    }
+
     /// A command only this layout knows, like Hyprland's `layoutmsg`.
     ///
     /// # Errors

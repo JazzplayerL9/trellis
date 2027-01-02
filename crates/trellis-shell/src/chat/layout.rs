@@ -32,6 +32,8 @@ pub enum Tone {
 pub struct Span {
     /// Distance from the text column's left edge.
     pub x: u32,
+    /// The spaces before it; they are only room on the screen.
+    pub spaces: usize,
     /// The text.
     pub text: String,
     /// Drawn bold.
@@ -54,6 +56,22 @@ pub enum Fill {
     Code,
 }
 
+/// How a line goes on from the one before it when the text is copied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reads {
+    /// It is a line of its own.
+    #[default]
+    Line,
+    /// It is the same line; a space was where it is broken.
+    AfterSpace,
+    /// It is the same line, broken inside a word.
+    InWord,
+    /// It is no text but sets apart what is around it.
+    Gap,
+    /// It is no text.
+    Nothing,
+}
+
 /// One line of a message.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Line {
@@ -65,6 +83,8 @@ pub struct Line {
     pub fill: Fill,
     /// Carries the reply's "copy" button at its right end.
     pub copy: bool,
+    /// What it is when the text is copied.
+    pub reads: Reads,
 }
 
 /// How a run of text looks.
@@ -82,6 +102,10 @@ struct Wrapper<'f> {
     indent: u32,
     fill: Fill,
     x: u32,
+    /// Spaces since the last word.
+    spaces: usize,
+    /// How the line being filled goes on from the one before.
+    reads: Reads,
     line: Vec<Span>,
     out: Vec<Line>,
 }
@@ -94,6 +118,8 @@ impl<'f> Wrapper<'f> {
             indent: 0,
             fill: Fill::None,
             x: 0,
+            spaces: 0,
+            reads: Reads::Line,
             line: Vec::new(),
             out: Vec::new(),
         }
@@ -105,14 +131,28 @@ impl<'f> Wrapper<'f> {
             height: self.fonts.line_height(),
             fill: self.fill,
             copy: false,
+            reads: std::mem::take(&mut self.reads),
         });
         self.x = self.indent;
+        self.spaces = 0;
+    }
+
+    /// Ends the line only because it is full.
+    fn wrap(&mut self, next: Reads) {
+        self.end_line();
+        self.reads = next;
     }
 
     fn gap(&mut self, logical: u32) {
         self.out.push(Line {
             height: self.fonts.px(logical),
             fill: self.fill,
+            // The items of a list are closer together than that.
+            reads: if logical < 4 {
+                Reads::Nothing
+            } else {
+                Reads::Gap
+            },
             ..Line::default()
         });
     }
@@ -120,6 +160,7 @@ impl<'f> Wrapper<'f> {
     fn place(&mut self, text: &str, width: u32, style: Style) {
         self.line.push(Span {
             x: self.x,
+            spaces: std::mem::take(&mut self.spaces),
             text: text.to_owned(),
             bold: style.bold,
             code: style.code,
@@ -146,14 +187,20 @@ impl<'f> Wrapper<'f> {
                     // Spaces at a wrap disappear; anywhere else they only take room.
                     if self.x.saturating_add(width) <= self.max {
                         self.x = self.x.saturating_add(width);
+                        self.spaces = self.spaces.saturating_add(token.len());
                     } else if !self.line.is_empty() {
-                        self.end_line();
+                        self.wrap(Reads::AfterSpace);
                     }
                 } else if self.x.saturating_add(width) <= self.max {
                     self.place(token, width, style);
                 } else {
                     if !self.line.is_empty() {
-                        self.end_line();
+                        let next = if self.spaces > 0 {
+                            Reads::AfterSpace
+                        } else {
+                            Reads::InWord
+                        };
+                        self.wrap(next);
                     }
                     self.long_word(token, style);
                 }
@@ -174,7 +221,7 @@ impl<'f> Wrapper<'f> {
             let mut from = 0;
             for (end, width) in self.fonts.first_lines(rest, rule).iter() {
                 if from > 0 {
-                    self.end_line();
+                    self.wrap(Reads::InWord);
                 }
                 self.place(rest.get(from..*end).unwrap_or_default(), *width, style);
                 from = *end;
@@ -183,7 +230,7 @@ impl<'f> Wrapper<'f> {
             if rest.is_empty() {
                 return;
             }
-            self.end_line();
+            self.wrap(Reads::InWord);
         }
     }
 
@@ -229,6 +276,7 @@ impl<'f> Wrapper<'f> {
                 );
                 self.indent = base.saturating_add(width.max(self.fonts.px(8)) + self.fonts.px(6));
                 self.x = self.indent;
+                self.spaces = 1;
                 self.inlines(text, false);
                 self.indent = 0;
                 self.x = 0;
@@ -365,6 +413,8 @@ impl MessageLayout {
             w.label(who, Tone::Accent);
             if let Some(header) = w.out.last_mut() {
                 header.copy = has_text;
+                // The AI's name is no part of what it said.
+                header.reads = Reads::Gap;
             }
         })];
         let gap = section(fonts, width, |w| w.gap(4));

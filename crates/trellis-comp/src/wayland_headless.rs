@@ -104,7 +104,7 @@ use thiserror::Error;
 use tracing::{debug, info, warn};
 use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
-use trellis_watch::laps::Laps;
+use trellis_watch::laps::{Laps, Within};
 
 use crate::actions::{
     ActionOutcome, CompositorAction, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID,
@@ -163,6 +163,7 @@ mod pointer_target;
 mod popup_place;
 mod power_menu;
 mod power_press;
+mod private_windows;
 mod scene;
 pub mod scene_windows;
 mod screen_power;
@@ -436,6 +437,8 @@ pub struct HeadlessWaylandState {
     tab_strips: tab_strip::TabStrips,
     /// Frame callbacks owed although nothing will be drawn.
     frame_callbacks: frame_pacing::FrameCallbacks,
+    /// What takes time while messages of programs are read.
+    within: Within,
     /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
     placeholder_ids: Vec<u64>,
     /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
@@ -598,16 +601,14 @@ impl HeadlessWaylandState {
             output,
             output_size: (logical_width, logical_height),
             output_scale: scale,
-            pointer_pos: (
-                f64::from(logical_width) * 0.5,
-                f64::from(logical_height) * 0.5,
-            ),
+            pointer_pos: middle_of(logical_width, logical_height),
             next_serial: 1,
             start_time: Instant::now(),
             surface_dirty: true,
             redraw_hints: RedrawHints::default(),
             tab_strips: tab_strip::TabStrips::default(),
             frame_callbacks: frame_pacing::FrameCallbacks::default(),
+            within: Within::default(),
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
             unmapped_toplevels: HashMap::new(),
@@ -2483,6 +2484,14 @@ impl CompositorHandler for HeadlessWaylandState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let began = self.within.begin();
+        self.take_commit(surface);
+        self.within.end("changes of windows", began);
+    }
+}
+
+impl HeadlessWaylandState {
+    fn take_commit(&mut self, surface: &WlSurface) {
         let surf_id = surface.id();
         debug!(surface_id = %surf_id, "wl_surface commit");
         // Before the buffers are ingested: a null buffer on a shown toplevel unmaps it, and
@@ -2492,7 +2501,9 @@ impl CompositorHandler for HeadlessWaylandState {
         self.popups.commit(surface);
         // The commit that unmapped a toplevel is not its next initial commit.
         if !unmapped_now && let Some(toplevel) = self.unmapped_toplevels.remove(&surf_id) {
+            let began = self.within.begin();
             self.map_toplevel_on_initial_commit(toplevel);
+            self.within.end("placing new windows", began);
         }
         self.newcomer_may_have_drawn(surface);
         self.note_window_commit(surface);
@@ -2965,6 +2976,11 @@ struct IdleNotificationEntry {
     since: Instant,
     is_idle: bool,
     ignore_inhibit: bool,
+}
+
+/// The middle of an area, where the pointer is at first.
+fn middle_of(width: u32, height: u32) -> (f64, f64) {
+    (f64::from(width) * 0.5, f64::from(height) * 0.5)
 }
 
 /// The size in logical pixels, never empty.
@@ -3562,37 +3578,42 @@ impl HeadlessWaylandServer {
             app_id.is_some_and(|app_id| saved_app_ids.contains(&app_id))
         };
 
-        let mut target_pids: Vec<i32> = Vec::new();
-        let mut sent_any = false;
-        for tracked in self.state.toplevels.values() {
-            if !matches_saved(tracked.window_id) {
-                continue;
-            }
-            tracked.surface.send_close();
-            sent_any = true;
-            if let Some(pid) = self.client_pid_for_window(tracked.window_id)
-                && pid > 0
-                && !target_pids.contains(&pid)
-            {
-                target_pids.push(pid);
-            }
-        }
-        for x11 in self.state.x11_windows.values() {
-            if let Some(wid) = x11.window_id
-                && matches_saved(wid)
-            {
-                let _ = x11.surface.close();
-                sent_any = true;
-                if let Some(pid) = self.client_pid_for_window(wid)
-                    && pid > 0
-                    && !target_pids.contains(&pid)
-                {
-                    target_pids.push(pid);
-                }
-            }
-        }
-        if !sent_any {
+        let wayland = self.state.toplevels.values().map(|t| t.window_id);
+        let x11 = self.state.x11_windows.values().filter_map(|x| x.window_id);
+        let targets: Vec<u64> = wayland
+            .chain(x11)
+            .filter(|&wid| matches_saved(wid))
+            .collect();
+        if targets.is_empty() {
             return;
+        }
+        let owners: Vec<(&str, i32)> = targets
+            .iter()
+            .filter_map(|&wid| {
+                let app_id = self.state.core.window_app_id(wid)?;
+                Some((
+                    app_id,
+                    self.client_pid_for_window(wid).filter(|pid| *pid > 0)?,
+                ))
+            })
+            .collect();
+        let whole = crate::persistence::quit_as_a_whole(&owners);
+        let mut target_pids: Vec<i32> = owners.into_iter().map(|(_, pid)| pid).collect();
+        target_pids.sort_unstable();
+        target_pids.dedup();
+        for pid in whole
+            .iter()
+            .filter_map(|&pid| rustix::process::Pid::from_raw(pid))
+        {
+            if let Err(err) = rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
+                warn!(error = %err, "could not ask a browser to quit");
+            }
+        }
+        for wid in targets {
+            let pid = self.client_pid_for_window(wid);
+            if !pid.is_some_and(|pid| whole.contains(&pid)) {
+                let _ = self.request_close(wid);
+            }
         }
         let _ = self.display.flush_clients();
 
@@ -4714,7 +4735,8 @@ impl HeadlessWaylandServer {
         }
         self.laps.lap("own programs");
         let _ = self.display.dispatch_clients(&mut self.state)?;
-        self.laps.lap("reading the programs");
+        self.laps
+            .lap_with("reading the programs", &mut self.state.within);
         self.state.tell_keeper(false);
         self.connect_clipboard_keeper();
         self.drop_copies_of_closed_programs();

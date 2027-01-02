@@ -181,6 +181,27 @@ impl WindowLook {
         thick.border(rect, FrameState::Focused, 1.0)
     }
 
+    /// The inside of [`Self::landing`], lightly tinted: a border as thick as the place.
+    #[must_use]
+    pub fn landing_tint(&self, rect: Rect) -> Option<BorderPaint> {
+        let full = Self {
+            border: u32::MAX,
+            ..*self
+        };
+        full.border(rect, FrameState::Focused, 0.2)
+    }
+
+    /// The outline of the place another tile gets by that: thin and faint, so that it is clear
+    /// which one is dragged.
+    #[must_use]
+    pub fn landing_of_others(&self, rect: Rect, scale: u32) -> Option<BorderPaint> {
+        let thin = Self {
+            border: self.border.max(scale.max(1).saturating_mul(2)),
+            ..*self
+        };
+        thin.border(rect, FrameState::Focused, 0.6)
+    }
+
     /// The shape a window's surfaces are clipped to inside physical `rect`.
     ///
     /// Content never shows through the border: it ends at the border's inner edge, corners
@@ -294,6 +315,9 @@ mod tests {
         let look = WindowLook::from_theme(&theme, 2);
         assert_eq!(look.border(rect, FrameState::Focused, 1.0), None);
         assert_eq!(look.landing(rect, 2).map(|b| b.thickness), Some(8));
+        assert_eq!(look.landing_tint(rect).map(|b| b.thickness), Some(50));
+        let other = look.landing_of_others(rect, 2);
+        assert!(other.is_some_and(|b| b.thickness == 4 && b.alpha < 1.0));
     }
 
     #[test]

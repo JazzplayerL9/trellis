@@ -5,7 +5,13 @@
 //! Only what a widget can sensibly show is here. Window lists, health messages and
 //! configuration are left out: a script has no use for them that would justify the exposure.
 //! So are window titles: a web page chooses its own, and a widget could hand it to the AI.
+//!
+//! The names of running programs ([`BUSY_PROGRAMS`]) say what the user is doing. Only a script
+//! that names them gets them, and the host lets nothing of such a script reach the AI: it cannot
+//! store anything, its error messages are left out, and the picture of it that the AI gets is
+//! made with [`SystemReadings::with_example_programs`].
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use rhai::{Dynamic, Map};
@@ -14,6 +20,35 @@ use trellis_values::{Freshness, Lifetime, Value, Values};
 
 /// Most samples kept in each of [`SystemReadings`]' histories.
 pub const MAX_HISTORY: usize = 60;
+
+/// Most programs in [`SystemReadings::busy_programs`].
+pub const MAX_BUSY_PROGRAMS: usize = 5;
+
+/// The field of `state.system` with the names of running programs.
+pub const BUSY_PROGRAMS: &str = "busy_programs";
+
+/// A program and what it takes, all its processes together.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BusyProgram {
+    /// Its name, as the kernel knows it.
+    pub name: String,
+    /// Its share of the whole processor, in percent.
+    pub cpu_pct: f64,
+    /// Memory it does not share with others, in GiB.
+    pub memory_gb: f64,
+}
+
+impl BusyProgram {
+    fn row(&self) -> BTreeMap<String, Value> {
+        [
+            ("name", Value::Text(self.name.clone())),
+            ("cpu_pct", Value::Number(self.cpu_pct)),
+            ("memory_gb", Value::Number(self.memory_gb)),
+        ]
+        .map(|(name, value)| (name.to_owned(), value))
+        .into()
+    }
+}
 
 /// Machine readings, taken by the host (never by the script). A reading the machine does not
 /// offer is `None` and reaches the script as `()`.
@@ -27,6 +62,14 @@ pub struct SystemReadings {
     pub memory_used_gb: Option<f64>,
     /// Memory installed, in GiB.
     pub memory_total_gb: Option<f64>,
+    /// Room left for the user's files on the system's disk, in GiB.
+    pub disk_free_gb: Option<f64>,
+    /// Size of that disk, in GiB.
+    pub disk_total_gb: Option<f64>,
+    /// How full it is, in percent.
+    pub disk_pct: Option<f64>,
+    /// The programs that keep the processor busiest, the busiest first. `None` unless asked for.
+    pub busy_programs: Option<Vec<BusyProgram>>,
     /// Processor temperature in °C.
     pub temperature_c: Option<f64>,
     /// One-minute load average.
@@ -39,6 +82,26 @@ pub struct SystemReadings {
     pub memory_history: Vec<f64>,
     /// Recent [`Self::temperature_c`] values, oldest first.
     pub temperature_history: Vec<f64>,
+}
+
+impl SystemReadings {
+    /// These readings with made-up programs, for a picture that leaves the machine.
+    #[must_use]
+    pub fn with_example_programs(mut self) -> Self {
+        let example = |name: &str, cpu_pct, memory_gb| BusyProgram {
+            name: name.to_owned(),
+            cpu_pct,
+            memory_gb,
+        };
+        self.busy_programs = Some(vec![
+            example("example-browser", 12.5, 2.4),
+            example("example-editor", 6.0, 0.8),
+            example("example-player", 3.2, 0.3),
+            example("example-mail", 1.1, 0.5),
+            example("example-clock", 0.4, 0.1),
+        ]);
+        self
+    }
 }
 
 /// How long a reading of the machine is good. They are taken every few seconds while somebody
@@ -103,6 +166,16 @@ pub fn publish_machine(values: &mut Values, system: &SystemReadings, now: Instan
         ("system.memory_pct", number(system.memory_pct)),
         ("system.memory_used_gb", number(system.memory_used_gb)),
         ("system.memory_total_gb", number(system.memory_total_gb)),
+        ("system.disk_free_gb", number(system.disk_free_gb)),
+        ("system.disk_total_gb", number(system.disk_total_gb)),
+        ("system.disk_pct", number(system.disk_pct)),
+        (
+            "system.busy_programs",
+            system.busy_programs.as_ref().map(|programs| {
+                let most = programs.iter().take(MAX_BUSY_PROGRAMS);
+                Value::Rows(most.map(BusyProgram::row).collect())
+            }),
+        ),
         ("system.temperature_c", number(system.temperature_c)),
         ("system.load", number(system.load)),
         ("system.uptime_secs", system.uptime_secs.map(Value::Whole)),
@@ -129,6 +202,14 @@ fn to_script(value: &Value) -> Dynamic {
         Value::Series(samples) => samples
             .iter()
             .map(|v| Dynamic::from(*v))
+            .collect::<rhai::Array>()
+            .into(),
+        Value::Rows(rows) => rows
+            .iter()
+            .map(|row| {
+                let fields = row.iter().map(|(name, v)| (name.into(), to_script(v)));
+                Dynamic::from_map(fields.collect())
+            })
             .collect::<rhai::Array>()
             .into(),
     }
@@ -180,7 +261,9 @@ pub fn state_map(values: &Values, now: Instant) -> Dynamic {
             .filter(|entry| entry.freshness(now) == Freshness::Fresh);
         let value = match believed {
             Some(entry) => to_script(entry.value()),
-            None if field.ends_with("_history") => rhai::Array::new().into(),
+            None if field.ends_with("_history") || field == BUSY_PROGRAMS => {
+                rhai::Array::new().into()
+            }
             None => Dynamic::UNIT,
         };
         let fields = state
@@ -191,6 +274,15 @@ pub fn state_map(values: &Values, now: Instant) -> Dynamic {
         }
     }
     state.into()
+}
+
+/// Takes the names of running programs out of `state`, for a script that does not name them.
+pub fn without_programs(state: &mut Dynamic) {
+    if let Some(mut state) = state.write_lock::<Map>()
+        && let Some(mut system) = state.get_mut("system").and_then(Dynamic::write_lock::<Map>)
+    {
+        system.insert(BUSY_PROGRAMS.into(), rhai::Array::new().into());
+    }
 }
 
 /// Every field of `state` as `(path, what it is)`, for the reference.
@@ -223,6 +315,18 @@ pub const STATE_FIELDS: &[(&str, &str)] = &[
     ("state.system.memory_pct", "memory use 0-100"),
     ("state.system.memory_used_gb", "memory in use, GiB"),
     ("state.system.memory_total_gb", "memory installed, GiB"),
+    (
+        "state.system.disk_free_gb",
+        "room left on the system's disk, GiB",
+    ),
+    ("state.system.disk_total_gb", "size of that disk, GiB"),
+    ("state.system.disk_pct", "how full it is 0-100"),
+    (
+        "state.system.busy_programs",
+        "array of up to 5 programs, the busiest first, each #{ name, cpu_pct (of the whole \
+         processor), memory_gb }; empty at first. Private: a script that names this cannot store \
+         anything, and you see example programs in its picture, not the user's",
+    ),
     ("state.system.temperature_c", "processor temperature, °C"),
     ("state.system.load", "one-minute load average"),
     ("state.system.uptime_secs", "seconds since boot"),
@@ -345,6 +449,17 @@ mod tests {
         ] {
             assert_eq!(groups_read(script), parts, "{script}");
         }
+    }
+
+    #[test]
+    fn programs_are_rows_and_can_be_taken_out() {
+        let readings = SystemReadings::default().with_example_programs();
+        let (mut values, now) = (Values::default(), Instant::now());
+        publish_machine(&mut values, &readings, now);
+        let mut state = state_map(&values, now);
+        assert!(format!("{state:?}").contains("example-browser"));
+        without_programs(&mut state);
+        assert!(!format!("{state:?}").contains("example"), "{state:?}");
     }
 
     #[test]

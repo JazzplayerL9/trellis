@@ -32,7 +32,7 @@ chrono.workspace = true
 clap.workspace = true
 eframe = { workspace = true, optional = true }
 egui.workspace = true
-rustix = { workspace = true, features = ["event", "stdio", "time"] }
+rustix = { workspace = true, features = ["event", "fs", "param", "stdio", "time"] }
 smithay-client-toolkit = { workspace = true, features = ["calloop"] }
 thiserror.workspace = true
 tokio.workspace = true

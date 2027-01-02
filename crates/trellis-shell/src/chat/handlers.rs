@@ -288,6 +288,7 @@ impl PointerHandler for App {
                     time,
                     ..
                 } => self.pointer_released(*time),
+                PointerEventKind::Motion { .. } => self.pointer_moved(event.position),
                 PointerEventKind::Leave { .. } => self.pointer_lost(),
                 PointerEventKind::Axis { vertical, .. } => self.scrolled(axis_lines(vertical)),
                 _ => {}
