@@ -79,23 +79,18 @@ fn no_private_place_can_be_opened_and_its_own_can() -> TestResult {
     Ok(())
 }
 
+/// Else a later start would be granted what now has a harmless name.
 #[test]
-fn a_lock_folder_opens_nothing() -> TestResult {
-    let home = Home::new("lock")?;
-    let mut shield = home.shield();
-    shield.locks.push(home.0.clone());
+fn private_places_cannot_be_renamed_moved_or_removed() -> TestResult {
+    let home = Home::new("rename")?;
+    let shield = home.shield();
     let at = home.0.display();
-    assert!(works(
-        &shield,
-        &format!("mkdir '{at}/.a.lock' && rmdir '{at}/.a.lock'")
-    )?);
     for command in [
-        format!("cat '{at}/.ssh/secret'"),
-        format!("ls '{at}'"),
-        format!("rmdir '{at}/.ssh'"),
+        format!("mv -T '{at}/.ssh' '{at}/.fonts'"),
+        format!("mv -T '{at}/.ssh' '{at}/own/ssh'"),
+        format!("mv -T '{at}/own' '{at}/away'"),
         format!("rm '{at}/.ssh/secret'"),
-        format!("touch '{at}/new'"),
-        format!("mv '{at}/.ssh' '{at}/own/ssh'"),
+        format!("mkdir '{at}/new'"),
     ] {
         assert!(!works(&shield, &command)?, "{command}");
     }

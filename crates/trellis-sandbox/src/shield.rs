@@ -179,9 +179,6 @@ pub struct Shield {
     pub write: Vec<PathBuf>,
     /// Sockets to connect to, or folders of them.
     pub sockets: Vec<PathBuf>,
-    /// Folders may be made in here and empty ones removed, which is how some programs lock. It lets
-    /// nothing be read or written, so it may be the home folder.
-    pub locks: Vec<PathBuf>,
 }
 
 /// A granted place, opened. The rule is made from the same opened file that was checked, so what
@@ -324,12 +321,7 @@ impl Shield {
                     .map_err(|e| err(&e))?;
             }
         }
-        let locks = path_beneath_rules(&self.locks, AccessFs::MakeDir | AccessFs::RemoveDir);
-        let status = rules
-            .add_rules(locks)
-            .map_err(|e| err(&e))?
-            .restrict_self()
-            .map_err(|e| err(&e))?;
+        let status = rules.restrict_self().map_err(|e| err(&e))?;
         if status.ruleset == RulesetStatus::NotEnforced {
             return Err(SandboxError::Landlock(
                 "this kernel has no Landlock, or it is switched off (the kernel parameter `lsm=`)"

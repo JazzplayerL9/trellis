@@ -60,7 +60,7 @@
 //! unavailable, so the chain may try the next provider; see [`crate::chain`].
 
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use trellis_proto::claude_cli::{ISOLATION_ENV, ToolCheck, UnexpectedTools, config_dir};
@@ -159,10 +159,10 @@ impl ClaudeProvider {
     }
 
     /// What keeps Claude Code from the user's other files. Not in a workshop chat.
-    fn shield(&self, temporary: PathBuf) -> Option<AiShield> {
+    fn shield(&self, cwd: &Path, temporary: PathBuf) -> Option<AiShield> {
         self.workshop
             .is_none()
-            .then(|| AiShield::claude(&self.claude, temporary, Some(&self.desktop)))
+            .then(|| AiShield::claude(&self.claude, cwd, temporary, Some(&self.desktop)))
     }
 
     /// What the model is told.
@@ -270,7 +270,7 @@ impl Provider for ClaudeProvider {
                     cwd: store.dir(),
                     env: &ISOLATION_ENV,
                     stdin: prompt.as_bytes(),
-                    shield: self.shield(store.temporary(self.kind())),
+                    shield: self.shield(store.dir(), store.temporary(self.kind())),
                 };
                 self.run_once(&run, watch, on_event)
             };

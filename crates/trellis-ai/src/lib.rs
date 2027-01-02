@@ -31,6 +31,7 @@ pub mod action_log;
 pub mod action_tools;
 pub mod chain;
 pub mod claude;
+pub mod claude_sign_in;
 pub mod conjure_cli;
 pub mod conjure_tools;
 pub mod conversations;

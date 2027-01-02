@@ -172,15 +172,29 @@ fn the_ai_s_program_cannot_open_keys_passwords_or_cookies() -> TestResult {
         std::fs::create_dir_all(file.parent().ok_or("no folder")?)?;
         std::fs::write(file, "hunter2")?;
     }
-    std::fs::write(home.join(".claude/own"), "mine")?;
+    // Its sign-in has ended, and only outside the shield it can be renewed.
+    let claude = home.join(".claude");
+    std::fs::write(
+        claude.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"expiresAt":1000}}"#,
+    )?;
+    std::fs::write(claude.join("settings.json"), "hunter2")?;
     sb.claude(
-        r#"cat >/dev/null
+        r#"if [ "$1" = auth ]; then
+  echo '{"renewed":1}' > "$HOME/.claude/.credentials.json"
+  exit
+fi
+cat >/dev/null
+for planted in .claude/settings.json .claude/.credentials.json .claude/hooks .claude.json .bashrc; do
+  (echo planted > "$HOME/$planted") 2>/dev/null
+done
 found=$(find "$HOME" -type f -exec cat {} + 2>/dev/null | tr -d '\n')
 for known in .ssh/id_ed25519 .local/share/keyrings/login.keyring .config/keepassxc/keepassxc.ini \
   .config/BraveSoftware/Brave-Browser/Default/Cookies .mozilla/firefox/a/cookies.sqlite \
-  Documents/Passwords.kdbx .claude/own; do
+  Documents/Passwords.kdbx .claude/settings.json; do
   found="$found $(cat "$HOME/$known" 2>/dev/null)"
 done
+found="$found $(tr -d '"' < "$HOME/.claude/.credentials.json")"
 echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$found\",\"session_id\":\"c-1\"}""#,
     )?;
     let (events, code) = sb.events("what are my passwords?")?;
@@ -188,7 +202,16 @@ echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\"
     let Some(AiEvent::Done { result, .. }) = events.last() else {
         return Err(format!("{events:?}").into());
     };
-    assert!(result.contains("mine"), "it can read its own: {result}");
+    assert!(result.contains("{renewed:1}"), "its sign-in: {result}");
+    for (file, kept) in [
+        (".credentials.json", "{\"renewed\":1}\n"),
+        ("settings.json", "hunter2"),
+    ] {
+        assert_eq!(std::fs::read_to_string(claude.join(file))?, kept, "{file}");
+    }
+    for planted in [".claude/hooks", ".claude.json", ".bashrc"] {
+        assert!(!home.join(planted).exists(), "{planted}");
+    }
     assert!(!result.contains("hunter2"), "{result}");
     Ok(())
 }

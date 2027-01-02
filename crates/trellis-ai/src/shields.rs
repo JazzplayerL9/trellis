@@ -7,7 +7,7 @@
 //!
 //! | program | its own | sockets |
 //! |---|---|---|
-//! | Claude Code | `~/.claude`; reads `~/.claude.json` | the desktop tools' |
+//! | Claude Code | its conversations here; reads its sign-in and `~/.claude.json` | the desktop tools' |
 //! | Claude Code, searching the web | the same | none |
 //! | agy | `~/.gemini`; reads its workspace | the desktop tools', for web lookups |
 //! | the local model's desktop tools | – | the desktop tools' |
@@ -18,26 +18,27 @@
 //! Workshop chats are not shielded: they start the user's own servers, such as CAD programs.
 //!
 //! # What follows from that
-//! - **Claude Code may not change `~/.claude.json`.** It cannot make the new file next to it in the
-//!   home folder, and then writes into the file itself, which the user's own Claude
-//!   Code may be doing as well (seen with 2.1.358, 2027-01-02). It works without.
-//! - **It may write in all of `~/.claude`**, where the settings and hooks of the user's own Claude
-//!   Code are, too. A sign-in is renewed under a lock in that folder; if that failed after the old
-//!   sign-in was used up, the user would be signed out everywhere. Cure: a folder and a sign-in of
-//!   the AI's own.
-//! - **It may make and remove empty folders in the home folder**: `~/.claude.lock` is one of the two
-//!   locks it takes to renew a sign-in.
+//! - **Claude Code sees its sign-in and the conversations of this folder, not the rest of
+//!   `~/.claude`**: neither the user's other conversations nor the settings and hooks there, which
+//!   the user's own Claude Code would follow.
+//! - **It may change neither its sign-in nor `~/.claude.json`.** The sign-in is renewed before,
+//!   outside the shield ([`crate::claude_sign_in`]). Into the other it would write without its
+//!   lock, as the user's own Claude Code may be doing as well. It works without.
+//! - **No right may be given on the home folder itself**, not even to make folders for locks: the
+//!   right to make and remove folders is one to rename them, and `~/.ssh` under a harmless name
+//!   would be granted at the next start.
 //! - **agy cannot ask the password store.** If its sign-in is there, it is not signed in here.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use trellis_proto::claude_cli::config_dir;
+use trellis_proto::claude_cli::{config_dir, conversations_dir};
 use trellis_proto::runtime_paths::runtime_base_dir;
 use trellis_proto::xdg::{BaseDir, base_dir, trellis_path};
 use trellis_sandbox::shield::{Held, Shield};
 
+use crate::claude_sign_in::{self, SignIn};
 use crate::provider::DesktopServer;
 
 /// Where temporary files go, for the usual name and Claude Code's own.
@@ -65,6 +66,7 @@ pub struct AiShield {
     /// Folders it may write in, made if they are not there: what does not exist cannot be
     /// granted.
     own: Vec<PathBuf>,
+    sign_in: Option<SignIn>,
 }
 
 impl AiShield {
@@ -81,17 +83,34 @@ impl AiShield {
             },
             own: vec![temporary.clone()],
             temporary,
+            sign_in: None,
         };
         all.may_run(program);
         all
     }
 
-    /// For Claude Code, with the `desktop` tools if it has them.
+    /// For Claude Code working in `cwd`, with the `desktop` tools if it has them.
     #[must_use]
-    pub fn claude(program: &Path, temporary: PathBuf, desktop: Option<&DesktopServer>) -> Self {
+    pub fn claude(
+        program: &Path,
+        cwd: &Path,
+        temporary: PathBuf,
+        desktop: Option<&DesktopServer>,
+    ) -> Self {
         let mut all = Self::new(program, temporary);
-        all.own.extend(config_dir(|name| std::env::var_os(name)));
-        all.shield.locks.push(all.shield.home.clone());
+        if let Some(config) = config_dir(|name| std::env::var_os(name)) {
+            // Claude Code names the folder after the real place, which has to be there for that.
+            let _ = std::fs::create_dir_all(cwd);
+            let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+            let kept = conversations_dir(&config, &cwd.to_string_lossy());
+            all.own.push(kept);
+            let file = config.join(claude_sign_in::FILE);
+            all.shield.read.push(file.clone());
+            all.sign_in = Some(SignIn {
+                claude: program.to_path_buf(),
+                file,
+            });
+        }
         all.shield.read.push(all.shield.home.join(".claude.json"));
         if let Some(desktop) = desktop {
             all.add_desktop(desktop);
@@ -183,6 +202,9 @@ impl AiShield {
     pub fn start<T: Send>(&self, start: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
         // What a run that was killed has left.
         self.forget_temporary();
+        if let Some(sign_in) = &self.sign_in {
+            sign_in.renew_if_needed();
+        }
         let mut shield = self.shield.clone();
         shield.write.extend(self.own.iter().cloned());
         shield.validate().map_err(io::Error::other)?;
@@ -222,20 +244,24 @@ pub fn secrets_in_environment() -> Vec<OsString> {
 /// Whether the variable `name` leads to a password or key that is not the AI services' own.
 fn is_secret(name: &str) -> bool {
     const THEIRS: [&str; 5] = ["ANTHROPIC_", "CLAUDE_", "GEMINI_", "GOOGLE_", "AWS_"];
-    const PARTS: [&str; 7] = [
+    const PARTS: [&str; 10] = [
         "TOKEN",
         "SECRET",
         "PASSWORD",
         "PASSWD",
         "PASSPHRASE",
-        "API_KEY",
+        "_KEY",
+        "_AUTH",
+        "_PAT",
+        "DATABASE_URL",
         "CREDENTIAL",
     ];
-    const AGENTS: [&str; 4] = [
+    const AGENTS: [&str; 5] = [
         "SSH_AUTH_SOCK",
         "GPG_AGENT_INFO",
         "DBUS_SESSION_BUS_ADDRESS",
         "KEYRING_CONTROL",
+        "KUBECONFIG",
     ];
     let name = name.to_ascii_uppercase();
     AGENTS.contains(&name.as_str())
@@ -287,6 +313,8 @@ mod tests {
             "gh_token",
             "DB_PASSWORD",
             "OPENAI_API_KEY",
+            "KUBECONFIG",
+            "GITHUB_PAT",
             "SSH_AUTH_SOCK",
             "DBUS_SESSION_BUS_ADDRESS",
         ] {
